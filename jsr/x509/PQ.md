@@ -9,7 +9,11 @@ and returns copied signature/public-key octets plus the exact encoded
 `verifyPqCertificateSignature` takes the issuer's ML-DSA algorithm and raw
 public key explicitly. It uses pure FIPS 204 ML-DSA verification with empty
 context over the exact TBS bytes. The key must be the certificate issuer's key;
-the certificate subject key is not implicitly used.
+the certificate subject key is not implicitly used. It checks RFC 9881
+key/signature lengths before invoking the backend, propagates backend errors,
+and returns `false` only when the backend rejects a correctly sized signature.
+An optional verifier override is a trusted cryptographic backend extension
+point; by default the pinned noble primitive is used.
 
 This checks only one signature with an issuer key supplied by the caller. It
 does not establish that key's identity, validate a chain, apply RFC 5280 name,

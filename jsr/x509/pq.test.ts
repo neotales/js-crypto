@@ -109,3 +109,54 @@ test("verifies generated ML-DSA 44, 65, and 87 certificate signatures", async ()
     assert(!(await verifyPqCertificateSignature(changed, name, keys.publicKey)), `${name} modified TBS accepted`);
   }
 });
+
+test("rejects wrong-sized verification inputs before dispatching to a backend", async () => {
+  const keys = ml_dsa87.keygen(new Uint8Array(32).fill(11));
+  const tbsBytes = tbs(PQ_OIDS.mldsa87, PQ_OIDS.mldsa87, keys.publicKey);
+  const parsed = parsePqCertificate(certificate(tbsBytes, PQ_OIDS.mldsa87, ml_dsa87.sign(tbsBytes, keys.secretKey)));
+  let backendCalled = false;
+  const verifier = () => {
+    backendCalled = true;
+    return false;
+  };
+  let rejected = false;
+  try {
+    await verifyPqCertificateSignature(parsed, "mldsa87", keys.publicKey.subarray(1), verifier);
+  } catch (error) {
+    rejected = error instanceof TypeError && error.message.includes("public key must be 2592 bytes");
+  }
+  assert(rejected, "wrong-sized public key was not rejected clearly");
+  assert(!backendCalled, "backend was called with a wrong-sized public key");
+  const shortSignature = { ...parsed, signature: parsed.signature.subarray(1) };
+  rejected = false;
+  try {
+    await verifyPqCertificateSignature(shortSignature, "mldsa87", keys.publicKey, verifier);
+  } catch (error) {
+    rejected = error instanceof TypeError && error.message.includes("signature must be 4627 bytes");
+  }
+  assert(rejected, "wrong-sized signature was not rejected clearly");
+  assert(!backendCalled, "backend was called with a wrong-sized signature");
+});
+
+test("propagates verifier backend failures and reserves false for invalid signatures", async () => {
+  const keys = ml_dsa44.keygen(new Uint8Array(32).fill(12));
+  const tbsBytes = tbs(PQ_OIDS.mldsa44, PQ_OIDS.mldsa44, keys.publicKey);
+  const signature = ml_dsa44.sign(tbsBytes, keys.secretKey);
+  const parsed = parsePqCertificate(certificate(tbsBytes, PQ_OIDS.mldsa44, signature));
+  const backendError = new Error("verification backend unavailable");
+  let propagated = false;
+  try {
+    await verifyPqCertificateSignature(parsed, "mldsa44", keys.publicKey, () => {
+      throw backendError;
+    });
+  } catch (error) {
+    propagated = error === backendError;
+  }
+  assert(propagated, "backend failure was swallowed or replaced");
+  const invalid = { ...parsed, signature: signature.slice() };
+  invalid.signature[0] ^= 1;
+  assert(
+    !(await verifyPqCertificateSignature(invalid, "mldsa44", keys.publicKey)),
+    "valid-sized invalid signature did not return false",
+  );
+});

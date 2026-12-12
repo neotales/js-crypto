@@ -13,6 +13,12 @@ export const PQ_OIDS = Object.freeze({
 export type MlDsaName = "mldsa44" | "mldsa65" | "mldsa87";
 export type MlKemName = "mlkem512" | "mlkem768" | "mlkem1024";
 
+const ML_DSA_LENGTHS: Record<MlDsaName, { publicKey: number; signature: number }> = {
+  mldsa44: { publicKey: 1312, signature: 2420 },
+  mldsa65: { publicKey: 1952, signature: 3309 },
+  mldsa87: { publicKey: 2592, signature: 4627 },
+};
+
 export interface ParsedPqCertificate {
   /** PQ signature algorithm, or null for a non-ML-DSA signature. */
   signatureAlgorithm: MlDsaName | null;
@@ -159,28 +165,53 @@ export function parsePqCertificate(input: Uint8Array): ParsedPqCertificate {
   };
 }
 
+/** A caller-supplied pure ML-DSA verifier; unexpected errors are propagated. */
+export type MlDsaVerifier = (
+  algorithm: MlDsaName,
+  signature: Uint8Array,
+  message: Uint8Array,
+  publicKey: Uint8Array,
+) => boolean | Promise<boolean>;
+
 /**
  * Verifies only a certificate's ML-DSA signature with the supplied issuer key.
  * Uses pinned noble ML-DSA with empty context over the exact DER TBSCertificate.
  * The issuer public key is raw RFC 9881 key data. This does not check issuer
- * identity, validity, extensions, chain, or trust.
+ * identity, validity, extensions, chain, or trust. Throws `TypeError` for
+ * invalid signature/public-key lengths; returns false only when the selected
+ * verifier reports an invalid signature. Backend errors are not suppressed.
+ * An optional verifier override is security-sensitive and must implement pure
+ * ML-DSA with empty context correctly; the pinned noble implementation is the
+ * default.
  */
 export async function verifyPqCertificateSignature(
   certificate: ParsedPqCertificate,
   issuerAlgorithm: MlDsaName,
   issuerPublicKey: Uint8Array,
+  verifier?: MlDsaVerifier,
 ): Promise<boolean> {
   if (!certificate.signatureAlgorithm) throw new TypeError("Certificate does not use an identified ML-DSA signature");
   if (issuerAlgorithm !== certificate.signatureAlgorithm) throw new TypeError("Issuer key algorithm does not match certificate signature algorithm");
-  const primitive = issuerAlgorithm === "mldsa44" ? ml_dsa44 : issuerAlgorithm === "mldsa65" ? ml_dsa65 : ml_dsa87;
-  try {
-    return primitive.verify(
+  const lengths = ML_DSA_LENGTHS[issuerAlgorithm];
+  if (issuerPublicKey.length !== lengths.publicKey) {
+    throw new TypeError(`ML-DSA public key must be ${lengths.publicKey} bytes`);
+  }
+  if (certificate.signature.length !== lengths.signature) {
+    throw new TypeError(`ML-DSA signature must be ${lengths.signature} bytes`);
+  }
+  if (verifier) {
+    return await verifier(
+      issuerAlgorithm,
       certificate.signature.slice(),
       certificate.tbsCertificate.slice(),
       Uint8Array.from(issuerPublicKey),
-      { context: new Uint8Array() },
     );
-  } catch {
-    return false;
   }
+  const primitive = issuerAlgorithm === "mldsa44" ? ml_dsa44 : issuerAlgorithm === "mldsa65" ? ml_dsa65 : ml_dsa87;
+  return primitive.verify(
+    certificate.signature.slice(),
+    certificate.tbsCertificate.slice(),
+    Uint8Array.from(issuerPublicKey),
+    { context: new Uint8Array() },
+  );
 }
