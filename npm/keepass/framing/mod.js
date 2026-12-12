@@ -593,15 +593,14 @@ export async function compressPayload(data, compression, maximum = DEFAULT_MAX, 
         while (true) {
             checkSignal(signal);
             const r = await reader.read();
-            checkSignal(signal);
             if (r.done)
                 break;
+            parts.push(r.value);
+            checkSignal(signal);
             if (r.value.length > maximum - total) {
-                await reader.cancel();
                 throw new FramingError("LIMIT", "Compressed payload exceeds limit.");
             }
             total += r.value.length;
-            parts.push(r.value);
         }
         output = concatParts(parts);
         complete = true;
@@ -625,7 +624,12 @@ export async function compressPayload(data, compression, maximum = DEFAULT_MAX, 
                     // Preserve the operation's original failure.
                 }
             }
-            reader.releaseLock();
+            try {
+                reader.releaseLock();
+            }
+            catch {
+                // Reader cleanup must not prevent owned-buffer wiping.
+            }
         }
         wipe(data);
         for (const part of parts)
@@ -677,15 +681,14 @@ export async function decompressPayload(data, compression, maximum = DEFAULT_MAX
         while (true) {
             checkSignal(signal);
             const r = await reader.read();
-            checkSignal(signal);
             if (r.done)
                 break;
+            parts.push(r.value);
+            checkSignal(signal);
             if (r.value.length > maximum - total) {
-                await reader.cancel();
                 throw new FramingError("LIMIT", "Decompressed payload exceeds limit.");
             }
             total += r.value.length;
-            parts.push(r.value);
         }
         output = concatParts(parts);
         complete = true;
@@ -716,7 +719,12 @@ export async function decompressPayload(data, compression, maximum = DEFAULT_MAX
                     // Preserve the operation's original failure.
                 }
             }
-            reader.releaseLock();
+            try {
+                reader.releaseLock();
+            }
+            catch {
+                // Reader cleanup must not prevent owned-buffer wiping.
+            }
         }
         wipe(data);
         for (const part of parts)

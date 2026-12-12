@@ -186,6 +186,69 @@ Deno.test("gzip helpers cancel an active reader and preserve caller bytes", asyn
   assertEquals(zipped, zippedBefore);
 });
 
+Deno.test("gzip rejected chunks are wiped before post-read cancellation", async () => {
+  const originalCompression = globalThis.CompressionStream;
+  const originalDecompression = globalThis.DecompressionStream;
+  const payload = new Uint8Array([1, 2, 3, 4]);
+  const input = payload.slice();
+  const compressedChunk = new Uint8Array([9, 8, 7]);
+  const decompressedChunk = new Uint8Array([6, 5, 4]);
+  let activeController: AbortController;
+
+  const streamWith = (chunk: Uint8Array) => ({
+    readable: new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(chunk);
+        controller.close();
+        queueMicrotask(() => activeController.abort());
+      },
+    }),
+    writable: new WritableStream<Uint8Array>(),
+  });
+  globalThis.CompressionStream = class {
+    readonly readable = streamWith(compressedChunk).readable;
+    readonly writable = streamWith(compressedChunk).writable;
+    constructor(_format: string) {}
+  } as unknown as typeof CompressionStream;
+  globalThis.DecompressionStream = class {
+    readonly readable = streamWith(decompressedChunk).readable;
+    readonly writable = streamWith(decompressedChunk).writable;
+    constructor(_format: string) {}
+  } as unknown as typeof DecompressionStream;
+
+  try {
+    for (
+      const [run, chunk] of [
+        [
+          (signal: AbortSignal) =>
+            compressPayload(payload, "gzip", payload.length + 10, signal),
+          compressedChunk,
+        ],
+        [
+          (signal: AbortSignal) =>
+            decompressPayload(payload, "gzip", payload.length + 10, payload.length, signal),
+          decompressedChunk,
+        ],
+      ] as const
+    ) {
+      activeController = new AbortController();
+      try {
+        await run(activeController.signal);
+        throw new Error("Expected post-read cancellation.");
+      } catch (error) {
+        if (!(error instanceof FramingError) || error.code !== "CANCELLED") {
+          throw error;
+        }
+      }
+      assertEquals(chunk, new Uint8Array(chunk.length));
+      assertEquals(payload, input);
+    }
+  } finally {
+    globalThis.CompressionStream = originalCompression;
+    globalThis.DecompressionStream = originalDecompression;
+  }
+});
+
 async function assertCancelled(promise: Promise<unknown>): Promise<void> {
   try {
     await promise;
