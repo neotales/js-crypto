@@ -28,7 +28,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             json!({"plaintext": STANDARD.encode(AgeFile::decrypt(&ciphertext, &[identity])?)})
         }
         "pass-encrypt" => {
-            let recipient = AgeRecipient::from_passphrase(value["passphrase"].as_str().ok_or("passphrase")?, 18)?;
+            let recipient = AgeRecipient::from_passphrase(value["passphrase"].as_str().ok_or("passphrase")?, 10)?;
             let plaintext = STANDARD.decode(value["plaintext"].as_str().ok_or("plaintext")?)?;
             json!({"ciphertext": STANDARD.encode(AgeFile::encrypt(&plaintext, &[recipient])?)})
         }
