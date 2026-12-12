@@ -1,15 +1,18 @@
 # `@neotales/age`
 
-Binary age v1 file encryption and decryption for passphrases and native X25519
-identities. The format implementation is delegated to
+Age v1 encryption and decryption for passphrases, X25519, and native
+ML-KEM-768 + X25519 hybrid identities. The format implementation is delegated to
 [`age-encryption@0.3.1`](https://github.com/FiloSottile/typage), pinned in
 `deno.json`; the npm twin receives the same exact dependency pin during build.
 This package does not implement cryptographic primitives itself and has not
 received an independent audit.
 
 Inputs and outputs are `Uint8Array` binary data. The returned ciphertext is a
-standard age file and interoperates with the age CLI. This wrapper does not
-support SSH keys, streaming, ASCII armor, or post-quantum recipients.
+standard age file and interoperates with the age CLI. It supports multiple
+recipients/identities, armor, and upstream Web Streams; SSH/plugin identities
+and random-access readers are not exposed. Mixed classical and hybrid recipient
+sets are rejected. Byte-array operations are limited to 64 MiB, lists to 64
+identities/recipients, and scrypt logN to 10–20 (default 18).
 Passphrase-based age encryption permits offline guessing; use a strong, unique
 passphrase.
 
@@ -80,11 +83,20 @@ edit generated `npm/age` files by hand.
 
 - `generateX25519KeyPair()` generates and returns a private age identity and its
   public recipient string. Keep `identity` secret.
+- `generateHybridKeyPair()` generates an ML-KEM-768 + X25519 identity and never
+  falls back to classical X25519.
 - `encryptForRecipient(plaintext, recipient)` and
   `decryptWithIdentity(ciphertext, identity)` use native X25519.
-- `encryptWithPassphrase(plaintext, passphrase)` and
+- `encryptForRecipients` and `decryptWithIdentities` accept bounded lists.
+- `encryptWithPassphrase(plaintext, passphrase, { scryptLogN })` and
   `decryptWithPassphrase(ciphertext, passphrase)` use age's scrypt passphrase
   stanza.
+- `encodeArmor`/`decodeArmor` convert armor; `encryptStream`/`decryptStream`
+  use Web ReadableStreams. Consume decrypted output through EOF to complete
+  authentication; already-consumed plaintext cannot be rolled back.
 
-Errors from invalid inputs, wrong identities/passphrases, or corrupted files are
-propagated from the upstream implementation.
+Optional `signal` values are checked before and after byte operations, but
+upstream cryptography is not interruptible. Invalid API arguments use
+`AgeError` with a stable code; malformed input and wrong credentials may
+propagate upstream errors. Passphrases permit offline guessing; use a strong,
+unique passphrase.

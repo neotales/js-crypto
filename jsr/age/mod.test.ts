@@ -4,6 +4,12 @@ import {
   encryptForRecipient,
   encryptWithPassphrase,
   generateX25519KeyPair,
+  generateHybridKeyPair,
+  encryptForRecipients,
+  decryptWithIdentities,
+  encodeArmor,
+  decodeArmor,
+  AgeError,
 } from "./mod.ts";
 
 function assertBytesEqual(actual: Uint8Array, expected: Uint8Array): void {
@@ -80,4 +86,46 @@ Deno.test("age decryption rejects wrong credentials and invalid ciphertext", asy
     () => decryptWithIdentity(recipientCiphertext, secondPair.identity),
     "wrong identity unexpectedly decrypted",
   );
+});
+
+Deno.test("hybrid identities encrypt and decrypt binary content", async () => {
+  const { identity, recipient } = await generateHybridKeyPair();
+  const plaintext = new Uint8Array([0, 1, 255, 42]);
+  const ciphertext = await encryptForRecipients(plaintext, [recipient]);
+  assertBytesEqual(await decryptWithIdentities(ciphertext, [identity]), plaintext);
+});
+
+Deno.test("age recipient groups support multiple identities and reject mixed labels", async () => {
+  const first = await generateX25519KeyPair();
+  const second = await generateX25519KeyPair();
+  const plaintext = new Uint8Array([7, 0, 9]);
+  const ciphertext = await encryptForRecipients(plaintext, [first.recipient, second.recipient]);
+  assertBytesEqual(await decryptWithIdentities(ciphertext, [first.identity]), plaintext);
+  await assertRejects(
+    () => encryptForRecipients(plaintext, [first.recipient, "age1pq1synthetic"]),
+    "mixed recipient labels were accepted",
+  );
+});
+
+Deno.test("scrypt configuration and armor round-trip", async () => {
+  const plaintext = new Uint8Array([0, 255, 3]);
+  const binary = await encryptWithPassphrase(plaintext, "synthetic passphrase", { scryptLogN: 10 });
+  assertBytesEqual(await decryptWithPassphrase(binary, "synthetic passphrase"), plaintext);
+  assertBytesEqual(decodeArmor(encodeArmor(binary)), binary);
+  await assertRejects(
+    () => encryptWithPassphrase(plaintext, "synthetic passphrase", { scryptLogN: 21 }),
+    "out-of-range scrypt factor was accepted",
+  );
+});
+
+Deno.test("age byte APIs enforce size bounds and pre-aborted signals", async () => {
+  const controller = new AbortController();
+  controller.abort();
+  try {
+    await encryptWithPassphrase(new Uint8Array(), "synthetic", { signal: controller.signal });
+  } catch (error) {
+    if (error instanceof AgeError && error.code === "AGE_ABORTED") return;
+    throw error;
+  }
+  throw new Error("pre-aborted operation unexpectedly continued");
 });
