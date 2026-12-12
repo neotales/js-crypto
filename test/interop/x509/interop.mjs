@@ -16,6 +16,7 @@ import {
   verifyCertificateSignature,
 } from "../../../npm/x509/mod.js";
 import { Pkcs10CertificateRequest } from "@peculiar/x509";
+import { assertOpenSslCsrVerification } from "./openssl-csr-verification.mjs";
 
 function assert(condition, message) {
   if (!condition) throw new Error(message);
@@ -65,21 +66,12 @@ function asPem(label, bytes) {
   return `-----BEGIN ${label}-----\n${lines.join("\n")}\n-----END ${label}-----\n`;
 }
 
-function verifyCsrWithOpenSsl(pem, expectedSuccess) {
+function verifyCsrWithOpenSsl(pem, expectedSuccess, versionOutput) {
   const result = spawnSync("openssl", ["req", "-in", "-", "-verify", "-noout"], {
     input: pem,
     encoding: "utf8",
   });
-  assert(!result.error, `OpenSSL CSR verification could not run: ${result.error?.message}`);
-  assert(result.status !== null, "OpenSSL CSR verification was terminated without an exit status");
-  const output = `${result.stdout ?? ""}\n${result.stderr ?? ""}`;
-  if (expectedSuccess) {
-    assert(result.status === 0, `OpenSSL rejected a valid CSR: ${output}`);
-    assert(/(?:Certificate request self-signature )?verify OK(?:\r?\n|$)/iu.test(output),
-      `OpenSSL did not report successful CSR signature verification: ${output}`);
-  } else {
-    assert(result.status !== 0, "OpenSSL accepted a CSR with a modified signature");
-  }
+  assertOpenSslCsrVerification(result, expectedSuccess, versionOutput);
 }
 
 const interopExtensionOptions = {
@@ -98,6 +90,7 @@ const interopExtensionOptions = {
 
 const working = await mkdtemp(join(tmpdir(), "neotales-x509-interop-"));
 try {
+  const opensslVersion = execFileSync("openssl", ["version"], { encoding: "utf8" });
   const rustProject = join(fileURLToPath(new URL(".", import.meta.url)), "rust", "Cargo.toml");
   const rustDirectory = fileURLToPath(new URL("./rust/", import.meta.url));
   const rustupBinary = join(homedir(), ".cargo", "bin", process.platform === "win32" ? "rustup.exe" : "rustup");
@@ -218,19 +211,19 @@ try {
     "-untrusted", intermediatePath, leafPath,
   ], { encoding: "utf8" });
   assert(chainOutput.includes("OK"), "OpenSSL did not verify the chain");
-  verifyCsrWithOpenSsl(csrPem, true);
+  verifyCsrWithOpenSsl(csrPem, true, opensslVersion);
   const rustChainOutput = execFileSync("openssl", [
     "verify", "-purpose", "sslserver", "-CAfile", rustRootPath,
     "-untrusted", rustIntermediatePath, rustLeafPath,
   ], { encoding: "utf8" });
   assert(rustChainOutput.includes("OK"), "OpenSSL did not verify the Rust-produced chain");
-  verifyCsrWithOpenSsl(rustCsr.toString("pem"), true);
+  verifyCsrWithOpenSsl(rustCsr.toString("pem"), true, opensslVersion);
   const corruptedCsr = Uint8Array.from(csrDer);
   corruptedCsr[corruptedCsr.length - 1] ^= 1;
   const parsedCorruptedCsr = new Pkcs10CertificateRequest(corruptedCsr.slice().buffer);
   assert(!await verifyCertificateRequest(parsedCorruptedCsr),
     "JS accepted a CSR with only its signature bytes altered");
-  verifyCsrWithOpenSsl(asPem("CERTIFICATE REQUEST", corruptedCsr), false);
+  verifyCsrWithOpenSsl(asPem("CERTIFICATE REQUEST", corruptedCsr), false, opensslVersion);
 
   const dotnetPayload = JSON.stringify({
     root: b64(der(root.certificate)),

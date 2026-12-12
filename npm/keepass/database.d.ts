@@ -26,6 +26,13 @@ export declare class Database {
     removeEntry(group: Group, id: KeePassUuid): boolean;
     removeGroup(parent: Group, id: KeePassUuid): boolean;
     clearHistory(entry: Entry): void;
+    /**
+     * Merges source objects by UUID and strategy while preserving target-only
+     * descendants and history. Replacing a live entry keeps distinct target
+     * snapshots and adds source snapshots; snapshot deduplication compares
+     * content as well as UUID, so multiple versions may share an ID. This is
+     * intentionally unlike Rust's wholesale entry replacement.
+     */
     mergeFrom(source: Database, strategy?: MergeStrategy): void;
     copy(): Database;
     dispose(): void;

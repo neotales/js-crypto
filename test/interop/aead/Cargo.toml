@@ -1,0 +1,10 @@
+[package]
+name = "aead-peer"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+chacha20poly1305 = "=0.10.1"
+hex = "=0.4.3"
+serde = { version = "=1.0.228", features = ["derive"] }
+serde_json = "=1.0.149"

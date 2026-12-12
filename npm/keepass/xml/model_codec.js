@@ -52,7 +52,7 @@ export function databaseToSemantic(database) {
         canSaveLosslessly: database.canSaveLosslessly,
         preservedUnknown: [],
     };
-    result.meta.legacyBinaries = database.meta.legacyBinaries.map((binary) => binary.slice());
+    result.meta.legacyBinaries = database.meta.legacyBinaries.map((binary) => Uint8Array.from(binary));
     return result;
 }
 function metadataFromSemantic(source) {
@@ -67,7 +67,9 @@ function metadataFromSemantic(source) {
     result.defaultUsernameChanged = source.defaultUsernameChanged;
     result.masterKeyChanged = source.masterKeyChanged;
     result.maintenanceHistoryDays = source.maintenanceHistoryDays;
-    result.color = new KeePassColor(source.color === undefined ? undefined : colorTuple(source.color));
+    result.color = new KeePassColor(source.color === undefined || source.color.length === 0
+        ? undefined
+        : colorTuple(source.color));
     result.masterKeyChangeRec = source.masterKeyChangeRec;
     result.masterKeyChangeForce = source.masterKeyChangeForce;
     result.masterKeyChangeForceOnce = source.masterKeyChangeForceOnce;
@@ -98,8 +100,8 @@ function metadataFromSemantic(source) {
     for (const item of source.customData.items) {
         result.customData.set(item.key, item.value, item.lastModification);
     }
-    result.customIcons = source.customIcons.map((icon) => new CustomIcon(icon.id, icon.data.slice(), icon.name, icon.lastModification));
-    result.legacyBinaries = source.legacyBinaries.map((binary) => binary.slice());
+    result.customIcons = source.customIcons.map((icon) => new CustomIcon(icon.id, Uint8Array.from(icon.data), icon.name, icon.lastModification));
+    result.legacyBinaries = source.legacyBinaries.map((binary) => Uint8Array.from(binary));
     return result;
 }
 function groupFromSemantic(source) {
@@ -140,10 +142,10 @@ function entryFromSemantic(source) {
     if (source.customIconId !== undefined) {
         result.customIconId = source.customIconId;
     }
-    if (source.foregroundColor !== undefined) {
+    if (source.foregroundColor !== undefined && source.foregroundColor.length > 0) {
         result.foregroundColor = new KeePassColor(colorTuple(source.foregroundColor));
     }
-    if (source.backgroundColor !== undefined) {
+    if (source.backgroundColor !== undefined && source.backgroundColor.length > 0) {
         result.backgroundColor = new KeePassColor(colorTuple(source.backgroundColor));
     }
     result.qualityCheck = source.qualityCheck;
@@ -210,11 +212,11 @@ function metadataToSemantic(source) {
         customData: customDataToSemantic(source.customData),
         customIcons: source.customIcons.map((icon) => ({
             id: icon.id,
-            data: icon.data.slice(),
+            data: Uint8Array.from(icon.data),
             name: icon.name,
             lastModification: icon.lastModification,
         })),
-        legacyBinaries: source.legacyBinaries.map((binary) => binary.slice()),
+        legacyBinaries: source.legacyBinaries.map((binary) => Uint8Array.from(binary)),
         binaries: [],
     };
 }

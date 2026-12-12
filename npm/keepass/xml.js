@@ -55,7 +55,7 @@ export async function parseSemanticDocument(document, options = {}) {
         stream,
         streamOffset: options.innerStreamOffset ?? 0,
         binaries: options.innerBinaries?.map((binary) => ({
-            data: binary.data.slice(),
+            data: Uint8Array.from(binary.data),
             protected: binary.protected,
         })) ?? [],
         legacyReferences: options.legacyReferences ?? new Map(),
@@ -193,6 +193,9 @@ function writeSemanticXml(database, context) {
     if (!database.canSaveLosslessly) {
         throw unsupported("XML document cannot be saved losslessly");
     }
+    if (!isDefaultMetaTimes(database.meta.times)) {
+        throw unsupported("non-default Meta/Times cannot be represented by standard KeePass XML");
+    }
     if (context.protectedStream === undefined && (database.binaries.some((binary) => binary.protected) ||
         containsProtectedEntry(database.root))) {
         throw unsupported("plain XML cannot represent protected values");
@@ -217,7 +220,6 @@ function writeSemanticXml(database, context) {
     element(output, "MasterKeyChangeRec", String(meta.masterKeyChangeRec));
     element(output, "MasterKeyChangeForce", String(meta.masterKeyChangeForce));
     element(output, "MasterKeyChangeForceOnce", meta.masterKeyChangeForceOnce ? "True" : "False");
-    writeTimes(output, meta.times);
     if (meta.memoryProtection || meta.protectTitle || meta.protectUsername ||
         meta.protectPassword ||
         meta.protectUrl || meta.protectNotes) {
@@ -301,6 +303,15 @@ function writeSemanticXml(database, context) {
     output.push("</Root></KeePassFile>");
     return new TextEncoder().encode(output.join(""));
 }
+function isDefaultMetaTimes(times) {
+    return (times.created === undefined || times.created === 0) &&
+        (times.modified === undefined || times.modified === 0) &&
+        (times.accessed === undefined || times.accessed === 0) &&
+        (times.expires === undefined || times.expires === 0) &&
+        (times.expiresEnabled === undefined || times.expiresEnabled === false) &&
+        (times.usageCount === undefined || times.usageCount === 0) &&
+        (times.locationChanged === undefined || times.locationChanged === 0);
+}
 function writeGroup(output, group, context) {
     output.push("<Group>");
     element(output, "UUID", group.id.toBase64());
@@ -310,7 +321,11 @@ function writeGroup(output, group, context) {
     if (group.customIconId !== undefined) {
         element(output, "CustomIconUUID", group.customIconId.toBase64());
     }
+    writeTimes(output, group.times);
     element(output, "IsExpanded", group.isExpanded ? "True" : "False");
+    if (group.defaultAutoTypeSequence.length > 0) {
+        element(output, "DefaultAutoTypeSequence", group.defaultAutoTypeSequence);
+    }
     if (group.enableAutoType !== undefined) {
         element(output, "EnableAutoType", group.enableAutoType ? "True" : "False");
     }
@@ -323,13 +338,9 @@ function writeGroup(output, group, context) {
     if (group.previousParentGroupId !== undefined) {
         element(output, "PreviousParentGroup", group.previousParentGroupId.toBase64());
     }
-    if (group.defaultAutoTypeSequence.length > 0) {
-        element(output, "DefaultAutoTypeSequence", group.defaultAutoTypeSequence);
-    }
     if (group.tags.length > 0) {
         element(output, "Tags", group.tags.join(";"));
     }
-    writeTimes(output, group.times);
     writeCustomData(output, group.customData, false);
     for (const entry of group.entries) {
         writeEntry(output, entry, context);
@@ -342,9 +353,6 @@ function writeGroup(output, group, context) {
 function writeEntry(output, entry, context) {
     output.push("<Entry>");
     element(output, "UUID", entry.id.toBase64());
-    if (entry.overrideUrl !== undefined) {
-        element(output, "OverrideURL", entry.overrideUrl);
-    }
     element(output, "IconID", String(entry.iconId));
     if (entry.customIconId !== undefined) {
         element(output, "CustomIconUUID", entry.customIconId.toBase64());
@@ -355,14 +363,17 @@ function writeEntry(output, entry, context) {
     if (entry.backgroundColor !== undefined) {
         element(output, "BackgroundColor", entry.backgroundColor);
     }
+    if (entry.overrideUrl !== undefined) {
+        element(output, "OverrideURL", entry.overrideUrl);
+    }
     if (entry.qualityCheck !== undefined) {
         element(output, "QualityCheck", entry.qualityCheck ? "True" : "False");
     }
-    if (entry.previousParentGroupId !== undefined) {
-        element(output, "PreviousParentGroup", entry.previousParentGroupId.toBase64());
-    }
     if (entry.tags.length > 0) {
         element(output, "Tags", entry.tags.join(";"));
+    }
+    if (entry.previousParentGroupId !== undefined) {
+        element(output, "PreviousParentGroup", entry.previousParentGroupId.toBase64());
     }
     writeTimes(output, entry.times);
     writeStandardField(output, entry, "Title", entry.name, true, context);

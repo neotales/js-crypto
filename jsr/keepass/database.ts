@@ -50,6 +50,7 @@ export class Database {
     onGroup: (group: Group) => void,
     onEntry: (entry: Entry) => void,
   ): void {
+    validateTree(this.root);
     walkGroup(this.root, onGroup, onEntry);
   }
 
@@ -96,6 +97,13 @@ export class Database {
     entry.clearHistory();
   }
 
+  /**
+   * Merges source objects by UUID and strategy while preserving target-only
+   * descendants and history. Replacing a live entry keeps distinct target
+   * snapshots and adds source snapshots; snapshot deduplication compares
+   * content as well as UUID, so multiple versions may share an ID. This is
+   * intentionally unlike Rust's wholesale entry replacement.
+   */
   public mergeFrom(
     source: Database,
     strategy: MergeStrategy = MergeStrategy.KeepTarget,
@@ -103,6 +111,9 @@ export class Database {
     if (this.disposed || source.disposed) {
       throw invalidArgument("database is disposed");
     }
+    validateTree(this.root);
+    validateTree(source.root);
+    validateAttachments(source.root, source.binaryPool.length);
     const references = Array.from<number | undefined>({
       length: source.binaryPool.length,
     });
@@ -117,6 +128,7 @@ export class Database {
   }
 
   public copy(): Database {
+    validateTree(this.root);
     const result = new Database(this.binaryPool.clone());
     result.meta = copyMetadata(this.meta);
     result.root = this.root.clone();
@@ -139,7 +151,7 @@ export class Database {
       return;
     }
     this.disposed = true;
-    this.root.dispose();
+    disposeGroupTree(this.root);
     this.binaryPool.dispose();
   }
 
@@ -159,7 +171,9 @@ function copyMetadata(source: Metadata): Metadata {
     times: { ...source.times },
     customData: source.customData.clone(),
     customIcons: source.customIcons.map((icon) => icon.clone()),
-    legacyBinaries: source.legacyBinaries.map((binary) => binary.slice()),
+    legacyBinaries: source.legacyBinaries.map((binary) =>
+      Uint8Array.from(binary)
+    ),
   });
   return result;
 }
@@ -179,8 +193,116 @@ function walkGroup(
 }
 
 function countEntries(group: Group): number {
-  return group.entries.length +
-    group.groups.reduce((total, child) => total + countEntries(child), 0);
+  let count = 0;
+  const seen = new Set<Group>();
+  const groups: Array<{ group: Group; depth: number }> = [{ group, depth: 0 }];
+  while (groups.length) {
+    const { group: current, depth } = groups.pop()!;
+    if (depth > 256 || seen.has(current)) {
+      throw invalidArgument("model tree is cyclic, shared, or too deep");
+    }
+    seen.add(current);
+    count += current.entries.length;
+    for (const child of current.groups) {
+      groups.push({ group: child, depth: depth + 1 });
+    }
+  }
+  return count;
+}
+
+// Public arrays can be edited directly. Reject non-tree ownership and excessive
+// nesting before any recursive operation can overflow or loop indefinitely.
+function validateTree(root: Group): void {
+  const seenGroups = new Set<Group>();
+  const seenEntries = new Set<Entry>();
+  const groups: Array<{ group: Group; depth: number }> = [{
+    group: root,
+    depth: 0,
+  }];
+  while (groups.length > 0) {
+    const { group, depth } = groups.pop()!;
+    if (depth > 256 || seenGroups.has(group)) {
+      throw invalidArgument("model tree is cyclic, shared, or too deep");
+    }
+    seenGroups.add(group);
+    for (const entry of group.entries) {
+      validateHistory(entry, seenEntries);
+    }
+    for (const child of group.groups) {
+      groups.push({ group: child, depth: depth + 1 });
+    }
+  }
+}
+
+function validateHistory(entry: Entry, seen: Set<Entry>): void {
+  const stack: Array<{ entry: Entry; depth: number }> = [{ entry, depth: 0 }];
+  while (stack.length) {
+    const current = stack.pop()!;
+    if (current.depth > 256 || seen.has(current.entry)) {
+      throw invalidArgument("entry history is cyclic, shared, or too deep");
+    }
+    seen.add(current.entry);
+    for (const history of current.entry.history) {
+      stack.push({ entry: history, depth: current.depth + 1 });
+    }
+  }
+}
+
+function validateAttachments(group: Group, binaryCount: number): void {
+  const stack = [group];
+  while (stack.length) {
+    const current = stack.pop()!;
+    for (const entry of current.entries) {
+      validateEntryAttachments(entry, binaryCount);
+    }
+    for (const child of current.groups) stack.push(child);
+  }
+}
+
+function validateEntryAttachments(entry: Entry, binaryCount: number): void {
+  const stack = [entry];
+  while (stack.length) {
+    const current = stack.pop()!;
+    if (
+      current.attachments.some(({ reference }) =>
+        !Number.isInteger(reference) || reference < 0 ||
+        reference >= binaryCount
+      )
+    ) {
+      throw invalidArgument("source attachment reference is invalid");
+    }
+    for (const history of current.history) stack.push(history);
+  }
+}
+
+function disposeGroupTree(root: Group): void {
+  const groups = [root];
+  const seenGroups = new Set<Group>();
+  const seenEntries = new Set<Entry>();
+  while (groups.length) {
+    const group = groups.pop()!;
+    if (seenGroups.has(group)) continue;
+    seenGroups.add(group);
+    for (const entry of group.entries) {
+      if (seenEntries.has(entry)) continue;
+      seenEntries.add(entry);
+      disposeEntryTree(entry);
+    }
+    for (const child of group.groups) groups.push(child);
+  }
+}
+
+function disposeEntryTree(root: Entry): void {
+  const stack = [root];
+  const seen = new Set<Entry>();
+  while (stack.length) {
+    const entry = stack.pop()!;
+    if (seen.has(entry)) continue;
+    seen.add(entry);
+    entry.password.dispose();
+    for (const field of entry.fields) field.dispose();
+    for (const history of entry.history) stack.push(history);
+  }
 }
 
 function findEntry(group: Group, id: KeePassUuid): Entry | undefined {
@@ -234,13 +356,31 @@ function mergeGroup(
         strategy,
       )
     ) {
-      target.entries[index].dispose();
-      target.entries[index] = remapEntry(
+      const previous = target.entries[index];
+      const replacement = remapEntry(
         sourceEntry,
         pool,
         sourcePool,
         references,
       );
+      const historyIndex = new Map<string, Entry[]>();
+      for (const snapshot of replacement.history) {
+        addHistoryCandidate(historyIndex, snapshot);
+      }
+      for (const history of previous.history) {
+        const candidates = historyIndex.get(historyDiscriminator(history)) ??
+          [];
+        if (
+          candidates.some((candidate) =>
+            equivalentSnapshot(candidate, history, pool)
+          )
+        ) continue;
+        const snapshot = history.clone();
+        replacement.history.push(snapshot);
+        addHistoryCandidate(historyIndex, snapshot);
+      }
+      previous.dispose();
+      target.entries[index] = replacement;
     }
   }
   for (const sourceGroup of source.groups) {
@@ -257,13 +397,13 @@ function mergeGroup(
           strategy,
         )
       ) {
-        target.groups[index].dispose();
-        target.groups[index] = remapGroup(
-          sourceGroup,
-          pool,
-          sourcePool,
-          references,
-        );
+        const old = target.groups[index];
+        const replacement = sourceGroup.clone();
+        Object.assign(old, replacement, {
+          groups: old.groups,
+          entries: old.entries,
+        });
+        replacement.dispose();
       }
       mergeGroup(
         target.groups[index],
@@ -275,6 +415,165 @@ function mergeGroup(
       );
     }
   }
+}
+
+function equivalentSnapshot(
+  left: Entry,
+  right: Entry,
+  pool: BinaryPool,
+): boolean {
+  if (
+    !uuidEqual(left.id, right.id) ||
+    left.title !== right.title ||
+    left.username !== right.username ||
+    left.url !== right.url ||
+    left.overrideUrl !== right.overrideUrl ||
+    left.notes !== right.notes ||
+    left.iconId !== right.iconId ||
+    !uuidEqual(left.customIconId, right.customIconId) ||
+    !uuidEqual(left.previousParentGroupId, right.previousParentGroupId) ||
+    left.qualityCheck !== right.qualityCheck ||
+    !sameStrings(left.tags, right.tags) ||
+    !sameTimes(left.times, right.times) ||
+    !sameColor(left.foregroundColor.rgb, right.foregroundColor.rgb) ||
+    !sameColor(left.backgroundColor.rgb, right.backgroundColor.rgb) ||
+    !sameAutoType(left.autoType, right.autoType) ||
+    !sameCustomData(left.customData, right.customData) ||
+    !sameSecret(left.password, right.password) ||
+    left.fields.length !== right.fields.length ||
+    left.attachments.length !== right.attachments.length ||
+    left.history.length !== right.history.length
+  ) {
+    return false;
+  }
+  for (let index = 0; index < left.fields.length; index++) {
+    const leftField = left.fields[index];
+    const rightField = right.fields[index];
+    if (
+      leftField.key !== rightField.key ||
+      leftField.protectedValue !== rightField.protectedValue ||
+      leftField.protectInMemory !== rightField.protectInMemory ||
+      !sameSecret(leftField.value, rightField.value)
+    ) return false;
+  }
+  for (let index = 0; index < left.attachments.length; index++) {
+    const leftAttachment = left.attachments[index];
+    const rightAttachment = right.attachments[index];
+    const leftRecord = pool.get(leftAttachment.reference);
+    const rightRecord = pool.get(rightAttachment.reference);
+    if (
+      leftAttachment.name !== rightAttachment.name ||
+      leftRecord === undefined ||
+      rightRecord === undefined ||
+      leftRecord.protectedValue !== rightRecord.protectedValue ||
+      !sameSecret(leftRecord, rightRecord)
+    ) return false;
+  }
+  for (let index = 0; index < left.history.length; index++) {
+    if (!equivalentSnapshot(left.history[index], right.history[index], pool)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function sameSecret(
+  left: { revealBytes(): Uint8Array },
+  right: { revealBytes(): Uint8Array },
+): boolean {
+  const leftBytes = left.revealBytes();
+  const rightBytes = right.revealBytes();
+  try {
+    return leftBytes.length === rightBytes.length &&
+      leftBytes.every((byte, index) => byte === rightBytes[index]);
+  } finally {
+    leftBytes.fill(0);
+    rightBytes.fill(0);
+  }
+}
+
+function historyDiscriminator(entry: Entry): string {
+  return [
+    entry.id.toBase64(),
+    entry.times.modified,
+    entry.title.length,
+    entry.username.length,
+    entry.url.length,
+    entry.overrideUrl.length,
+    entry.notes.length,
+    entry.password.length,
+    entry.fields.length,
+    entry.attachments.length,
+    entry.history.length,
+    entry.tags.length,
+    entry.autoType.associations.length,
+    entry.customData.items.length,
+  ].join(":");
+}
+
+function addHistoryCandidate(index: Map<string, Entry[]>, entry: Entry): void {
+  const key = historyDiscriminator(entry);
+  const candidates = index.get(key);
+  if (candidates === undefined) index.set(key, [entry]);
+  else candidates.push(entry);
+}
+
+function sameStrings(
+  left: readonly string[],
+  right: readonly string[],
+): boolean {
+  return left.length === right.length &&
+    left.every((value, index) => value === right[index]);
+}
+
+function sameTimes(
+  left: Entry["times"],
+  right: Entry["times"],
+): boolean {
+  return left.created === right.created &&
+    left.modified === right.modified &&
+    left.accessed === right.accessed &&
+    left.expires === right.expires &&
+    left.expiresEnabled === right.expiresEnabled &&
+    left.usageCount === right.usageCount &&
+    left.locationChanged === right.locationChanged;
+}
+
+function sameColor(
+  left: readonly number[] | undefined,
+  right: readonly number[] | undefined,
+): boolean {
+  return left === undefined || right === undefined
+    ? left === right
+    : left.length === right.length &&
+      left.every((value, index) => value === right[index]);
+}
+
+function sameAutoType(
+  left: Entry["autoType"],
+  right: Entry["autoType"],
+): boolean {
+  return left.enabled === right.enabled &&
+    left.obfuscated === right.obfuscated &&
+    left.defaultSequence === right.defaultSequence &&
+    left.associations.length === right.associations.length &&
+    left.associations.every((association, index) =>
+      association.window === right.associations[index].window &&
+      association.keystrokes === right.associations[index].keystrokes
+    );
+}
+
+function sameCustomData(
+  left: Entry["customData"],
+  right: Entry["customData"],
+): boolean {
+  return left.items.length === right.items.length &&
+    left.items.every((item, index) => {
+      const candidate = right.items[index];
+      return item.key === candidate.key &&
+        item.value === candidate.value &&
+        item.lastModification === candidate.lastModification;
+    });
 }
 
 function remapGroup(

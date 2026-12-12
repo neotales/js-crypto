@@ -25,7 +25,8 @@ export type LegacyErrorCode =
   | "TRUNCATED"
   | "UNSUPPORTED"
   | "LIMIT"
-  | "CHECKSUM";
+  | "CHECKSUM"
+  | "CANCELLED";
 
 /** A bounded legacy-frame error. Messages never include input bytes. */
 export class LegacyCodecError extends Error {
@@ -90,7 +91,7 @@ export function readKdbx3Header(
       limit("KDBX header field exceeds the configured limit.");
     }
     if (offset + length > data.length) truncated();
-    const value = new Uint8Array(data.subarray(offset, offset + length));
+    const value = data.subarray(offset, offset + length);
     offset += length;
     if (offset - 12 > limits.maxHeaderBytes) {
       limit("KDBX header exceeds the configured limit.");
@@ -130,14 +131,14 @@ export function readKdbx3Header(
     .map(([id, value]) => ({ id, value: new Uint8Array(value) }));
   return {
     version: rawVersion === 0x00030000 ? "3.0" : "3.1",
-    cipher,
+    cipher: new Uint8Array(cipher),
     compression: compressionBytes[0] as 0 | 1,
-    masterSeed,
-    transformSeed,
+    masterSeed: new Uint8Array(masterSeed),
+    transformSeed: new Uint8Array(transformSeed),
     transformRounds,
-    iv,
-    innerStreamKey,
-    streamStartBytes,
+    iv: new Uint8Array(iv),
+    innerStreamKey: new Uint8Array(innerStreamKey),
+    streamStartBytes: new Uint8Array(streamStartBytes),
     innerStreamId,
     unknownFields,
     bytesRead: offset,
@@ -191,7 +192,7 @@ export function writeKdbx3Header(
       malformed("Invalid or duplicate preserved KDBX header field.");
     }
     usedIds.add(field.id);
-    fields.push([field.id, new Uint8Array(field.value)]);
+    fields.push([field.id, field.value]);
   }
   const bodyLength = fields.reduce(
     (sum, [_, value]) => sum + 3 + value.length,
@@ -243,53 +244,83 @@ export function readStreamStart(
 export async function readHashedBlocks(
   data: Uint8Array,
   options: Partial<LegacyLimits> = {},
+  signal?: AbortSignal,
 ): Promise<Uint8Array> {
   const limits = limitsWith(options);
+  checkCancelled(signal);
   if (data.length > limits.maxInputBytes) {
     limit("KDBX input exceeds the configured limit.");
   }
   const snapshot = new Uint8Array(data);
   let offset = 0, expected = 0, total = 0;
   const chunks: Uint8Array[] = [];
-  while (true) {
-    if (offset + 40 > snapshot.length) truncated();
-    const index = u32(snapshot, offset);
-    const hash = new Uint8Array(snapshot.subarray(offset + 4, offset + 36));
-    const length = i32(snapshot, offset + 36);
-    offset += 40;
-    if (index !== expected || length < 0) {
-      malformed("Invalid KDBX hashed block header.");
-    }
-    if (length > limits.maxBlockBytes) {
-      limit("KDBX block exceeds the configured limit.");
-    }
-    if (length === 0) {
-      if (hash.some((byte) => byte !== 0)) {
-        malformed("Invalid KDBX hashed terminal block.");
+  try {
+    while (true) {
+      checkCancelled(signal);
+      if (offset + 40 > snapshot.length) truncated();
+      const index = u32(snapshot, offset);
+      const hash = new Uint8Array(snapshot.subarray(offset + 4, offset + 36));
+      const length = i32(snapshot, offset + 36);
+      offset += 40;
+      if (index !== expected || length < 0) {
+        wipe(hash);
+        malformed("Invalid KDBX hashed block header.");
       }
-      if (offset !== snapshot.length) {
-        malformed("Trailing KDBX hashed block data.");
+      if (length > limits.maxBlockBytes) {
+        wipe(hash);
+        limit("KDBX block exceeds the configured limit.");
       }
-      return concatenate(chunks, total);
+      if (length === 0) {
+        if (hash.some((byte) => byte !== 0)) {
+          wipe(hash);
+          malformed("Invalid KDBX hashed terminal block.");
+        }
+        wipe(hash);
+        if (offset !== snapshot.length) {
+          malformed("Trailing KDBX hashed block data.");
+        }
+        checkCancelled(signal);
+        return concatenate(chunks, total);
+      }
+      if (
+        expected >= limits.maxBlocks || total + length > limits.maxPayloadBytes
+      ) {
+        wipe(hash);
+        limit("KDBX block count or payload exceeds the configured limit.");
+      }
+      if (offset + length > snapshot.length) {
+        wipe(hash);
+        truncated();
+      }
+      const block = new Uint8Array(snapshot.subarray(offset, offset + length));
+      offset += length;
+      const digestInput = new Uint8Array(block);
+      let digest: Uint8Array | undefined;
+      try {
+        digest = new Uint8Array(
+          await crypto.subtle.digest("SHA-256", digestInput.buffer),
+        );
+        checkCancelled(signal);
+        if (!equal(hash, digest)) {
+          throw new LegacyCodecError(
+            "CHECKSUM",
+            "KDBX block checksum mismatch.",
+          );
+        }
+        chunks.push(block);
+        total += length;
+        expected++;
+      } catch (error) {
+        wipe(block);
+        checkCancelled(signal);
+        throw error;
+      } finally {
+        wipe(hash, digestInput);
+        if (digest) wipe(digest);
+      }
     }
-    if (
-      expected >= limits.maxBlocks || total + length > limits.maxPayloadBytes
-    ) {
-      limit("KDBX block count or payload exceeds the configured limit.");
-    }
-    if (offset + length > snapshot.length) truncated();
-    const block = new Uint8Array(snapshot.subarray(offset, offset + length));
-    offset += length;
-    const digestInput = new Uint8Array(block);
-    const digest = new Uint8Array(
-      await crypto.subtle.digest("SHA-256", digestInput.buffer),
-    );
-    if (!equal(hash, digest)) {
-      throw new LegacyCodecError("CHECKSUM", "KDBX block checksum mismatch.");
-    }
-    chunks.push(block);
-    total += length;
-    expected++;
+  } finally {
+    wipe(snapshot, ...chunks);
   }
 }
 
@@ -298,8 +329,10 @@ export async function writeHashedBlocks(
   data: Uint8Array,
   blockSize: number,
   options: Partial<LegacyLimits> = {},
+  signal?: AbortSignal,
 ): Promise<Uint8Array> {
   const limits = limitsWith(options);
+  checkCancelled(signal);
   if (
     !Number.isSafeInteger(blockSize) || blockSize < 1 ||
     blockSize > limits.maxBlockBytes
@@ -316,24 +349,40 @@ export async function writeHashedBlocks(
   }
   const output = new Uint8Array(snapshot.length + (count + 1) * 40);
   let sourceOffset = 0, targetOffset = 0;
-  for (let index = 0; index < count; index++) {
-    const block = snapshot.subarray(
-      sourceOffset,
-      Math.min(sourceOffset + blockSize, snapshot.length),
-    );
-    putU32(output, targetOffset, index);
-    const digestInput = new Uint8Array(block);
-    output.set(
-      new Uint8Array(await crypto.subtle.digest("SHA-256", digestInput.buffer)),
-      targetOffset + 4,
-    );
-    putU32(output, targetOffset + 36, block.length);
-    output.set(block, targetOffset + 40);
-    sourceOffset += block.length;
-    targetOffset += 40 + block.length;
+  let completed = false;
+  try {
+    for (let index = 0; index < count; index++) {
+      checkCancelled(signal);
+      const block = snapshot.subarray(
+        sourceOffset,
+        Math.min(sourceOffset + blockSize, snapshot.length),
+      );
+      putU32(output, targetOffset, index);
+      const digestInput = new Uint8Array(block);
+      let digest: Uint8Array | undefined;
+      try {
+        digest = new Uint8Array(
+          await crypto.subtle.digest("SHA-256", digestInput.buffer),
+        );
+        checkCancelled(signal);
+        output.set(digest, targetOffset + 4);
+        putU32(output, targetOffset + 36, block.length);
+        output.set(block, targetOffset + 40);
+        sourceOffset += block.length;
+        targetOffset += 40 + block.length;
+      } finally {
+        wipe(digestInput);
+        if (digest) wipe(digest);
+      }
+    }
+    checkCancelled(signal);
+    putU32(output, targetOffset, count);
+    completed = true;
+    return output;
+  } finally {
+    wipe(snapshot);
+    if (!completed) wipe(output);
   }
-  putU32(output, targetOffset, count);
-  return output;
 }
 
 function limitsWith(input: Partial<LegacyLimits>): LegacyLimits {
@@ -428,4 +477,12 @@ function unsupported(message: string): never {
 }
 function limit(message: string): never {
   throw new LegacyCodecError("LIMIT", message);
+}
+function checkCancelled(signal?: AbortSignal): void {
+  if (signal?.aborted) {
+    throw new LegacyCodecError("CANCELLED", "KDBX operation was cancelled.");
+  }
+}
+function wipe(...values: Uint8Array[]): void {
+  for (const value of values) value.fill(0);
 }

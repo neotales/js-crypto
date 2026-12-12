@@ -31,7 +31,7 @@ export class KeePassUuid {
     if (bytes.length !== 16) {
       throw invalidArgument("a KDBX UUID must contain 16 bytes");
     }
-    this.bytes = bytes.slice();
+    this.bytes = Uint8Array.from(bytes);
   }
 
   public static fromBytes(bytes: Uint8Array): KeePassUuid {

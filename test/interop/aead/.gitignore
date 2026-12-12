@@ -1,0 +1,8 @@
+.cargo-home/
+.cargo-target/
+.dotnet-home/
+.dotnet-build/
+.nuget/
+.vjs/
+bin/
+obj/

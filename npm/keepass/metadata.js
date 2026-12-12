@@ -130,12 +130,12 @@ export class BinaryPool {
 }
 export class Entry {
     id;
-    title;
-    username = "";
-    url = "";
+    titleValue;
+    usernameValue = "";
+    urlValue = "";
     overrideUrl = "";
-    notes = "";
-    password;
+    notesValue = "";
+    passwordValue;
     iconId = 48;
     customIconId = KeePassUuid.ZERO;
     foregroundColor = new KeePassColor();
@@ -150,23 +150,137 @@ export class Entry {
     customData = new CustomData();
     history = [];
     constructor(title, id = freshUuid()) {
-        this.title = title;
+        this.titleValue = title;
         this.id = id;
-        this.password = ProtectedValue.fromText("");
+        this.passwordValue = ProtectedValue.fromText("");
+    }
+    get title() {
+        return this.titleValue;
+    }
+    set title(value) {
+        this.setTextProjection("Title", value);
+    }
+    get username() {
+        return this.usernameValue;
+    }
+    set username(value) {
+        this.setTextProjection("UserName", value);
+    }
+    get url() {
+        return this.urlValue;
+    }
+    set url(value) {
+        this.setTextProjection("URL", value);
+    }
+    get notes() {
+        return this.notesValue;
+    }
+    set notes(value) {
+        this.setTextProjection("Notes", value);
+    }
+    get password() {
+        return this.passwordValue;
+    }
+    set password(value) {
+        this.setPassword(value);
+    }
+    /** Updates the canonical Title field and immediately refreshes path lookup. */
+    setTitle(value) {
+        this.title = value;
+    }
+    /** Updates the canonical UserName field and its projection. */
+    setUsername(value) {
+        this.username = value;
+    }
+    /** Updates the canonical URL field and its projection. */
+    setUrl(value) {
+        this.url = value;
+    }
+    /** Updates the canonical Notes field and its projection. */
+    setNotes(value) {
+        this.notes = value;
+    }
+    /**
+     * Updates the canonical Password field and live projection with independent
+     * copies. Existing field protection flags are retained and the input remains
+     * caller-owned.
+     */
+    setPassword(value) {
+        const field = this.fields.find((item) => item.key === "Password");
+        const projection = value.clone();
+        if (field !== undefined) {
+            const replacement = value.clone();
+            const index = this.fields.indexOf(field);
+            this.fields[index] = new Field("Password", replacement, field.protectedValue, field.protectInMemory);
+            field.dispose();
+        }
+        this.passwordValue.dispose();
+        this.passwordValue = projection;
+    }
+    setTextProjection(key, value) {
+        const field = this.fields.find((item) => item.key === key);
+        if (field !== undefined && field.value.revealText() !== value) {
+            this.setField(new Field(key, ProtectedValue.fromText(value), field.protectedValue, field.protectInMemory));
+        }
+        if (key === "Title")
+            this.titleValue = value;
+        else if (key === "UserName")
+            this.usernameValue = value;
+        else if (key === "URL")
+            this.urlValue = value;
+        else
+            this.notesValue = value;
     }
     field(key) {
         return this.fields.find((field) => field.key === key);
     }
+    /**
+     * Takes ownership of `field`, replacing any field with the same key. Known
+     * string fields immediately update their live projection; password projection
+     * receives an independent value copy. Replacing an existing field disposes
+     * the previous field value.
+     */
     setField(field) {
         const index = this.fields.findIndex((existing) => existing.key === field.key);
+        const previous = index < 0 ? undefined : this.fields[index];
+        if (previous === field)
+            return;
+        const replacement = this.fields.some((existing) => existing !== previous && existing.value === field.value) || previous?.value === field.value
+            ? field.clone()
+            : field;
+        let projection;
+        if (field.key === "Password")
+            projection = replacement.value.clone();
+        const projectedText = field.key === "Title" || field.key === "UserName" ||
+            field.key === "URL" || field.key === "Notes"
+            ? replacement.value.revealText()
+            : undefined;
         if (index < 0) {
-            this.fields.push(field);
+            this.fields.push(replacement);
         }
         else {
-            this.fields[index].dispose();
-            this.fields[index] = field;
+            this.fields[index] = replacement;
+            previous.dispose();
+        }
+        if (projectedText !== undefined) {
+            if (field.key === "Title")
+                this.titleValue = projectedText;
+            else if (field.key === "UserName")
+                this.usernameValue = projectedText;
+            else if (field.key === "URL")
+                this.urlValue = projectedText;
+            else
+                this.notesValue = projectedText;
+        }
+        else if (projection !== undefined) {
+            this.passwordValue.dispose();
+            this.passwordValue = projection;
         }
     }
+    /**
+     * Removes and disposes a field. Removing a standard field also clears its
+     * projection so a later serializer fallback cannot restore the removed value.
+     */
     removeField(key) {
         const index = this.fields.findIndex((field) => field.key === key);
         if (index < 0) {
@@ -174,21 +288,32 @@ export class Entry {
         }
         this.fields[index].dispose();
         this.fields.splice(index, 1);
+        if (key === "Title")
+            this.titleValue = "";
+        else if (key === "UserName")
+            this.usernameValue = "";
+        else if (key === "URL")
+            this.urlValue = "";
+        else if (key === "Notes")
+            this.notesValue = "";
+        else if (key === "Password") {
+            this.passwordValue.dispose();
+            this.passwordValue = ProtectedValue.fromText("");
+        }
         return true;
     }
     clearHistory() {
-        for (const history of this.history) {
-            history.dispose();
-        }
+        disposeEntries(this.history);
         this.history.length = 0;
     }
     clone() {
+        validateEntryTree(this);
         const result = new Entry(this.title, this.id);
         result.username = this.username;
         result.url = this.url;
         result.overrideUrl = this.overrideUrl;
         result.notes = this.notes;
-        result.password = this.password.clone();
+        result.password = this.password;
         result.iconId = this.iconId;
         result.customIconId = this.customIconId;
         result.foregroundColor = this.foregroundColor;
@@ -216,13 +341,7 @@ export class Entry {
         return result;
     }
     dispose() {
-        this.password.dispose();
-        for (const field of this.fields) {
-            field.dispose();
-        }
-        for (const history of this.history) {
-            history.dispose();
-        }
+        disposeEntries([this]);
     }
     [inspect]() {
         return `Entry { id: ${this.id.toBase64()}, titleLength: ${this.title.length}, fields: ${this.fields.length}, history: ${this.history.length} }`;
@@ -250,6 +369,7 @@ export class Group {
         this.id = id;
     }
     clone() {
+        validateGroupTree(this);
         const result = new Group(this.name, this.id);
         result.notes = this.notes;
         result.iconId = this.iconId;
@@ -272,16 +392,83 @@ export class Group {
         return result;
     }
     dispose() {
-        for (const entry of this.entries) {
-            entry.dispose();
-        }
-        for (const group of this.groups) {
-            group.dispose();
-        }
+        disposeGroups([this]);
     }
     [inspect]() {
         return `Group { id: ${this.id.toBase64()}, name: ${this.name}, entries: ${this.entries.length}, groups: ${this.groups.length} }`;
     }
+}
+const MAX_MODEL_DEPTH = 256;
+function validateEntryTree(root) {
+    validateEntryGraph(root, new Set());
+}
+function validateEntryGraph(root, seen) {
+    const stack = [{
+            entry: root,
+            depth: 0,
+        }];
+    while (stack.length > 0) {
+        const { entry, depth } = stack.pop();
+        if (depth > MAX_MODEL_DEPTH || seen.has(entry)) {
+            throw invalidArgument("entry history is cyclic, shared, or too deep");
+        }
+        seen.add(entry);
+        for (const history of entry.history) {
+            stack.push({ entry: history, depth: depth + 1 });
+        }
+    }
+}
+function validateGroupTree(root) {
+    const seenGroups = new Set();
+    const seenEntries = new Set();
+    const groups = [{
+            group: root,
+            depth: 0,
+        }];
+    while (groups.length > 0) {
+        const { group, depth } = groups.pop();
+        if (depth > MAX_MODEL_DEPTH || seenGroups.has(group)) {
+            throw invalidArgument("group tree is cyclic, shared, or too deep");
+        }
+        seenGroups.add(group);
+        for (const entry of group.entries) {
+            validateEntryGraph(entry, seenEntries);
+        }
+        for (const child of group.groups) {
+            groups.push({ group: child, depth: depth + 1 });
+        }
+    }
+}
+function disposeEntries(roots) {
+    const seen = new Set();
+    const stack = [...roots];
+    while (stack.length > 0) {
+        const entry = stack.pop();
+        if (seen.has(entry))
+            continue;
+        seen.add(entry);
+        entry.password.dispose();
+        for (const field of entry.fields)
+            field.dispose();
+        for (const history of entry.history)
+            stack.push(history);
+    }
+}
+function disposeGroups(roots) {
+    const seen = new Set();
+    const entries = [];
+    const stack = [...roots];
+    while (stack.length > 0) {
+        const group = stack.pop();
+        if (seen.has(group))
+            continue;
+        seen.add(group);
+        for (const entry of group.entries)
+            entries.push(entry);
+        for (const child of group.groups)
+            stack.push(child);
+    }
+    disposeEntries(entries);
 }
 export class CustomIcon {
     id;
@@ -293,9 +480,10 @@ export class CustomIcon {
         this.data = data;
         this.name = name;
         this.lastModification = lastModification;
+        this.data = Uint8Array.from(data);
     }
     clone() {
-        return new CustomIcon(this.id, this.data.slice(), this.name, this.lastModification);
+        return new CustomIcon(this.id, Uint8Array.from(this.data), this.name, this.lastModification);
     }
     [inspect]() {
         return `CustomIcon { id: ${this.id.toBase64()}, bytes: ${this.data.length}, nameLength: ${this.name?.length ?? 0} }`;

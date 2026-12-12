@@ -25,6 +25,7 @@ export class Database {
         return findGroup(this.root, id);
     }
     walk(onGroup, onEntry) {
+        validateTree(this.root);
         walkGroup(this.root, onGroup, onEntry);
     }
     findGroupByPath(path, options = PathOptions.default()) {
@@ -55,16 +56,27 @@ export class Database {
     clearHistory(entry) {
         entry.clearHistory();
     }
+    /**
+     * Merges source objects by UUID and strategy while preserving target-only
+     * descendants and history. Replacing a live entry keeps distinct target
+     * snapshots and adds source snapshots; snapshot deduplication compares
+     * content as well as UUID, so multiple versions may share an ID. This is
+     * intentionally unlike Rust's wholesale entry replacement.
+     */
     mergeFrom(source, strategy = MergeStrategy.KeepTarget) {
         if (this.disposed || source.disposed) {
             throw invalidArgument("database is disposed");
         }
+        validateTree(this.root);
+        validateTree(source.root);
+        validateAttachments(source.root, source.binaryPool.length);
         const references = Array.from({
             length: source.binaryPool.length,
         });
         mergeGroup(this.root, source.root, strategy, this.binaryPool, source.binaryPool, references);
     }
     copy() {
+        validateTree(this.root);
         const result = new Database(this.binaryPool.clone());
         result.meta = copyMetadata(this.meta);
         result.root = this.root.clone();
@@ -82,7 +94,7 @@ export class Database {
             return;
         }
         this.disposed = true;
-        this.root.dispose();
+        disposeGroupTree(this.root);
         this.binaryPool.dispose();
     }
     [inspect]() {
@@ -96,7 +108,7 @@ function copyMetadata(source) {
         times: { ...source.times },
         customData: source.customData.clone(),
         customIcons: source.customIcons.map((icon) => icon.clone()),
-        legacyBinaries: source.legacyBinaries.map((binary) => binary.slice()),
+        legacyBinaries: source.legacyBinaries.map((binary) => Uint8Array.from(binary)),
     });
     return result;
 }
@@ -110,8 +122,114 @@ function walkGroup(group, onGroup, onEntry) {
     }
 }
 function countEntries(group) {
-    return group.entries.length +
-        group.groups.reduce((total, child) => total + countEntries(child), 0);
+    let count = 0;
+    const seen = new Set();
+    const groups = [{ group, depth: 0 }];
+    while (groups.length) {
+        const { group: current, depth } = groups.pop();
+        if (depth > 256 || seen.has(current)) {
+            throw invalidArgument("model tree is cyclic, shared, or too deep");
+        }
+        seen.add(current);
+        count += current.entries.length;
+        for (const child of current.groups) {
+            groups.push({ group: child, depth: depth + 1 });
+        }
+    }
+    return count;
+}
+// Public arrays can be edited directly. Reject non-tree ownership and excessive
+// nesting before any recursive operation can overflow or loop indefinitely.
+function validateTree(root) {
+    const seenGroups = new Set();
+    const seenEntries = new Set();
+    const groups = [{
+            group: root,
+            depth: 0,
+        }];
+    while (groups.length > 0) {
+        const { group, depth } = groups.pop();
+        if (depth > 256 || seenGroups.has(group)) {
+            throw invalidArgument("model tree is cyclic, shared, or too deep");
+        }
+        seenGroups.add(group);
+        for (const entry of group.entries) {
+            validateHistory(entry, seenEntries);
+        }
+        for (const child of group.groups) {
+            groups.push({ group: child, depth: depth + 1 });
+        }
+    }
+}
+function validateHistory(entry, seen) {
+    const stack = [{ entry, depth: 0 }];
+    while (stack.length) {
+        const current = stack.pop();
+        if (current.depth > 256 || seen.has(current.entry)) {
+            throw invalidArgument("entry history is cyclic, shared, or too deep");
+        }
+        seen.add(current.entry);
+        for (const history of current.entry.history) {
+            stack.push({ entry: history, depth: current.depth + 1 });
+        }
+    }
+}
+function validateAttachments(group, binaryCount) {
+    const stack = [group];
+    while (stack.length) {
+        const current = stack.pop();
+        for (const entry of current.entries) {
+            validateEntryAttachments(entry, binaryCount);
+        }
+        for (const child of current.groups)
+            stack.push(child);
+    }
+}
+function validateEntryAttachments(entry, binaryCount) {
+    const stack = [entry];
+    while (stack.length) {
+        const current = stack.pop();
+        if (current.attachments.some(({ reference }) => !Number.isInteger(reference) || reference < 0 ||
+            reference >= binaryCount)) {
+            throw invalidArgument("source attachment reference is invalid");
+        }
+        for (const history of current.history)
+            stack.push(history);
+    }
+}
+function disposeGroupTree(root) {
+    const groups = [root];
+    const seenGroups = new Set();
+    const seenEntries = new Set();
+    while (groups.length) {
+        const group = groups.pop();
+        if (seenGroups.has(group))
+            continue;
+        seenGroups.add(group);
+        for (const entry of group.entries) {
+            if (seenEntries.has(entry))
+                continue;
+            seenEntries.add(entry);
+            disposeEntryTree(entry);
+        }
+        for (const child of group.groups)
+            groups.push(child);
+    }
+}
+function disposeEntryTree(root) {
+    const stack = [root];
+    const seen = new Set();
+    while (stack.length) {
+        const entry = stack.pop();
+        if (seen.has(entry))
+            continue;
+        seen.add(entry);
+        entry.password.dispose();
+        for (const field of entry.fields)
+            field.dispose();
+        for (const history of entry.history)
+            stack.push(history);
+    }
 }
 function findEntry(group, id) {
     for (const entry of group.entries) {
@@ -146,8 +264,23 @@ function mergeGroup(target, source, strategy, pool, sourcePool, references) {
             target.entries.push(remapEntry(sourceEntry, pool, sourcePool, references));
         }
         else if (shouldReplace(target.entries[index].times.modified, sourceEntry.times.modified, strategy)) {
-            target.entries[index].dispose();
-            target.entries[index] = remapEntry(sourceEntry, pool, sourcePool, references);
+            const previous = target.entries[index];
+            const replacement = remapEntry(sourceEntry, pool, sourcePool, references);
+            const historyIndex = new Map();
+            for (const snapshot of replacement.history) {
+                addHistoryCandidate(historyIndex, snapshot);
+            }
+            for (const history of previous.history) {
+                const candidates = historyIndex.get(historyDiscriminator(history)) ??
+                    [];
+                if (candidates.some((candidate) => equivalentSnapshot(candidate, history, pool)))
+                    continue;
+                const snapshot = history.clone();
+                replacement.history.push(snapshot);
+                addHistoryCandidate(historyIndex, snapshot);
+            }
+            previous.dispose();
+            target.entries[index] = replacement;
         }
     }
     for (const sourceGroup of source.groups) {
@@ -157,12 +290,142 @@ function mergeGroup(target, source, strategy, pool, sourcePool, references) {
         }
         else {
             if (shouldReplace(target.groups[index].times.modified, sourceGroup.times.modified, strategy)) {
-                target.groups[index].dispose();
-                target.groups[index] = remapGroup(sourceGroup, pool, sourcePool, references);
+                const old = target.groups[index];
+                const replacement = sourceGroup.clone();
+                Object.assign(old, replacement, {
+                    groups: old.groups,
+                    entries: old.entries,
+                });
+                replacement.dispose();
             }
             mergeGroup(target.groups[index], sourceGroup, strategy, pool, sourcePool, references);
         }
     }
+}
+function equivalentSnapshot(left, right, pool) {
+    if (!uuidEqual(left.id, right.id) ||
+        left.title !== right.title ||
+        left.username !== right.username ||
+        left.url !== right.url ||
+        left.overrideUrl !== right.overrideUrl ||
+        left.notes !== right.notes ||
+        left.iconId !== right.iconId ||
+        !uuidEqual(left.customIconId, right.customIconId) ||
+        !uuidEqual(left.previousParentGroupId, right.previousParentGroupId) ||
+        left.qualityCheck !== right.qualityCheck ||
+        !sameStrings(left.tags, right.tags) ||
+        !sameTimes(left.times, right.times) ||
+        !sameColor(left.foregroundColor.rgb, right.foregroundColor.rgb) ||
+        !sameColor(left.backgroundColor.rgb, right.backgroundColor.rgb) ||
+        !sameAutoType(left.autoType, right.autoType) ||
+        !sameCustomData(left.customData, right.customData) ||
+        !sameSecret(left.password, right.password) ||
+        left.fields.length !== right.fields.length ||
+        left.attachments.length !== right.attachments.length ||
+        left.history.length !== right.history.length) {
+        return false;
+    }
+    for (let index = 0; index < left.fields.length; index++) {
+        const leftField = left.fields[index];
+        const rightField = right.fields[index];
+        if (leftField.key !== rightField.key ||
+            leftField.protectedValue !== rightField.protectedValue ||
+            leftField.protectInMemory !== rightField.protectInMemory ||
+            !sameSecret(leftField.value, rightField.value))
+            return false;
+    }
+    for (let index = 0; index < left.attachments.length; index++) {
+        const leftAttachment = left.attachments[index];
+        const rightAttachment = right.attachments[index];
+        const leftRecord = pool.get(leftAttachment.reference);
+        const rightRecord = pool.get(rightAttachment.reference);
+        if (leftAttachment.name !== rightAttachment.name ||
+            leftRecord === undefined ||
+            rightRecord === undefined ||
+            leftRecord.protectedValue !== rightRecord.protectedValue ||
+            !sameSecret(leftRecord, rightRecord))
+            return false;
+    }
+    for (let index = 0; index < left.history.length; index++) {
+        if (!equivalentSnapshot(left.history[index], right.history[index], pool)) {
+            return false;
+        }
+    }
+    return true;
+}
+function sameSecret(left, right) {
+    const leftBytes = left.revealBytes();
+    const rightBytes = right.revealBytes();
+    try {
+        return leftBytes.length === rightBytes.length &&
+            leftBytes.every((byte, index) => byte === rightBytes[index]);
+    }
+    finally {
+        leftBytes.fill(0);
+        rightBytes.fill(0);
+    }
+}
+function historyDiscriminator(entry) {
+    return [
+        entry.id.toBase64(),
+        entry.times.modified,
+        entry.title.length,
+        entry.username.length,
+        entry.url.length,
+        entry.overrideUrl.length,
+        entry.notes.length,
+        entry.password.length,
+        entry.fields.length,
+        entry.attachments.length,
+        entry.history.length,
+        entry.tags.length,
+        entry.autoType.associations.length,
+        entry.customData.items.length,
+    ].join(":");
+}
+function addHistoryCandidate(index, entry) {
+    const key = historyDiscriminator(entry);
+    const candidates = index.get(key);
+    if (candidates === undefined)
+        index.set(key, [entry]);
+    else
+        candidates.push(entry);
+}
+function sameStrings(left, right) {
+    return left.length === right.length &&
+        left.every((value, index) => value === right[index]);
+}
+function sameTimes(left, right) {
+    return left.created === right.created &&
+        left.modified === right.modified &&
+        left.accessed === right.accessed &&
+        left.expires === right.expires &&
+        left.expiresEnabled === right.expiresEnabled &&
+        left.usageCount === right.usageCount &&
+        left.locationChanged === right.locationChanged;
+}
+function sameColor(left, right) {
+    return left === undefined || right === undefined
+        ? left === right
+        : left.length === right.length &&
+            left.every((value, index) => value === right[index]);
+}
+function sameAutoType(left, right) {
+    return left.enabled === right.enabled &&
+        left.obfuscated === right.obfuscated &&
+        left.defaultSequence === right.defaultSequence &&
+        left.associations.length === right.associations.length &&
+        left.associations.every((association, index) => association.window === right.associations[index].window &&
+            association.keystrokes === right.associations[index].keystrokes);
+}
+function sameCustomData(left, right) {
+    return left.items.length === right.items.length &&
+        left.items.every((item, index) => {
+            const candidate = right.items[index];
+            return item.key === candidate.key &&
+                item.value === candidate.value &&
+                item.lastModification === candidate.lastModification;
+        });
 }
 function remapGroup(source, pool, sourcePool, references) {
     const result = source.clone();

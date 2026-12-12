@@ -26,7 +26,8 @@ export interface LegacyDocument {
   readonly version: "3.0" | "3.1";
   /** XML bytes after decompression; returned as an owned copy. */
   readonly xml: Uint8Array;
-  /** Parsed, public-format inner-stream settings. Byte arrays are owned copies. */
+  /** Integration context. `key` is key material, not a reusable save setting;
+   * every byte array is a caller-owned copy. */
   readonly innerStream: {
     readonly id: number;
     readonly key: Uint8Array;
@@ -38,9 +39,28 @@ export interface LegacyDocument {
   }[];
   readonly compression: 0 | 1;
   readonly transformRounds: bigint;
+  /** Nonsecret settings sufficient for an explicit KDBX 3.1 save.
+   * Per-file seeds, IVs and inner stream keys are deliberately excluded. */
+  readonly saveSettings: LegacySaveSettings;
+}
+
+/** Nonsecret KDBX 3.1 conversion settings. `blockBytes` is the largest
+ * observed source block size (or 1 for an empty stream), not guaranteed to be
+ * the historical writer's configured block size. */
+export interface LegacySaveSettings {
+  readonly version: "3.1";
+  readonly cipher: "aes-256-cbc";
+  readonly compression: 0 | 1;
+  readonly transformRounds: number;
+  readonly blockBytes: number;
+  readonly innerStreamId: number;
 }
 
 export interface LegacySaveOptions {
+  /** Must be "3.1" when supplied; saving never implicitly writes KDBX 3.0. */
+  readonly version?: "3.1";
+  /** Only AES-256-CBC is supported by this KDBX3 codec. */
+  readonly cipher?: "aes-256-cbc";
   /** A 32-byte KeePass composite key, supplied by the caller. */
   readonly compositeKey: Uint8Array;
   /** Transform seed, master seed and CBC IV are caller-controlled synthetic or application data. */
@@ -60,112 +80,148 @@ export interface LegacySaveOptions {
   }[];
 }
 
-/** Reads KDBX 3.0/3.1 AES-CBC documents using caller-supplied composite bytes.
+/** Reads KDBX 3.0/3.1 documents using caller-supplied composite bytes.
  * It verifies the stream-start marker, hashed blocks, bounded decompression,
- * and XML `HeaderHash` binding. It is not an authentication oracle: legacy
- * CBC/hashed-block framing is not cryptographic authentication. */
+ * and XML `HeaderHash` binding; these format checks do not authenticate the
+ * file. Cancellation is cooperative: AES-KDF and crypto digest/decrypt steps
+ * cannot be interrupted, so an abort waits for the active step and is checked
+ * immediately afterward. Returned byte arrays are caller-owned. Temporary
+ * buffer wiping is best-effort in a managed runtime. */
 export async function readLegacyDocument(
   input: Uint8Array,
   compositeKey: Uint8Array,
   overrides: Partial<LegacyDocumentLimits> = {},
+  signal?: AbortSignal,
 ): Promise<LegacyDocument> {
+  checkCancelled(signal);
   const limits = documentLimits(overrides);
   if (input.length > limits.maxInputBytes) {
     limit("KDBX input exceeds the configured limit.");
   }
-  const source = new Uint8Array(input);
-  const composite = new Uint8Array(compositeKey);
-  const header = readKdbx3Header(source, limits);
-  if (!equal(header.cipher, AES_CIPHER)) {
-    unsupported("Only KDBX 3 AES-256-CBC is supported.");
-  }
-  if (header.transformRounds > BigInt(limits.maxAesKdfRounds)) {
-    limit("KDBX AES-KDF rounds exceed the configured limit.");
-  }
-  if (header.transformRounds === 0n) {
-    malformed("KDBX AES-KDF rounds must be positive.");
-  }
   if (compositeKey.length !== 32) {
     malformed("Composite key must be exactly 32 bytes.");
   }
-  const encrypted = source.subarray(header.bytesRead);
-  if (encrypted.length === 0 || encrypted.length % 16 !== 0) {
-    malformed("KDBX AES-CBC payload length is invalid.");
-  }
-  let transformed: Uint8Array;
-  try {
-    transformed = await aesKdf(
-      composite,
-      new Uint8Array(header.transformSeed),
-      Number(header.transformRounds),
-    );
-  } finally {
-    wipe(composite);
-  }
-  const cipherKey = await digest(concat(header.masterSeed, transformed));
-  wipe(transformed);
-  let plaintext: Uint8Array;
-  const aesKey = new Uint8Array(cipherKey);
-  const aesIv = new Uint8Array(header.iv);
-  const ciphertext = new Uint8Array(encrypted);
-  try {
-    plaintext = await aesCbcDecrypt(aesKey, aesIv, ciphertext);
-  } catch {
-    throw new LegacyCodecError(
-      "MALFORMED",
-      "KDBX AES-CBC payload could not be decoded.",
-    );
-  } finally {
-    wipe(cipherKey, aesKey, aesIv, ciphertext);
-  }
-  let framed: Uint8Array;
-  try {
-    framed = readStreamStart(plaintext, header.streamStartBytes);
-  } finally {
-    wipe(plaintext);
-  }
-  const compressedOrXml = await readHashedBlocks(framed, limits);
-  wipe(framed);
-  const xml = header.compression === 1
-    ? await decompressGzip(compressedOrXml, limits.maxGzipBytes)
-    : compressedOrXml.slice();
-  wipe(compressedOrXml);
-  if (xml.length > limits.maxGzipBytes) {
-    wipe(xml);
-    limit("KDBX XML exceeds the configured limit.");
-  }
-  const headerHash = await digest(source.subarray(0, header.bytesRead));
-  try {
-    verifyXmlHeaderHash(xml, headerHash);
-  } finally {
-    wipe(headerHash);
-  }
-  return {
-    version: header.version,
-    xml,
-    innerStream: {
-      id: header.innerStreamId,
-      key: header.innerStreamKey.slice(),
-      startBytes: header.streamStartBytes.slice(),
-    },
-    unknownHeaderFields: header.unknownFields.map(({ id, value }) => ({
-      id,
-      value: new Uint8Array(value),
-    })),
-    compression: header.compression,
-    transformRounds: header.transformRounds,
+  const owned = new Set<Uint8Array>();
+  const own = <T extends Uint8Array>(bytes: T): T => {
+    owned.add(bytes);
+    return bytes;
   };
+  let header: Kdbx3Header | undefined;
+  try {
+    const source = own(new Uint8Array(input));
+    const composite = own(new Uint8Array(compositeKey));
+    header = readKdbx3Header(source, limits);
+    own(header.cipher);
+    own(header.masterSeed);
+    own(header.transformSeed);
+    own(header.iv);
+    own(header.innerStreamKey);
+    own(header.streamStartBytes);
+    for (const field of header.unknownFields) own(field.value);
+    checkCancelled(signal);
+    if (!equal(header.cipher, AES_CIPHER)) {
+      unsupported("Only KDBX 3 AES-256-CBC is supported.");
+    }
+    if (header.transformRounds > BigInt(limits.maxAesKdfRounds)) {
+      limit("KDBX AES-KDF rounds exceed the configured limit.");
+    }
+    if (header.transformRounds === 0n) {
+      malformed("KDBX AES-KDF rounds must be positive.");
+    }
+    const encrypted = source.subarray(header.bytesRead);
+    if (encrypted.length === 0 || encrypted.length % 16 !== 0) {
+      malformed("KDBX AES-CBC payload length is invalid.");
+    }
+
+    const kdfSeed = own(new Uint8Array(header.transformSeed));
+    const transformed = own(
+      await aesKdf(
+        composite,
+        kdfSeed,
+        Number(header.transformRounds),
+      ),
+    );
+    checkCancelled(signal);
+    const cipherMaterial = own(concat(header.masterSeed, transformed));
+    const cipherKey = own(await digest(cipherMaterial, signal));
+    checkCancelled(signal);
+    const aesKey = own(new Uint8Array(cipherKey));
+    const aesIv = own(new Uint8Array(header.iv));
+    const ciphertext = own(new Uint8Array(encrypted));
+    const plaintext = own(await decryptCbc(aesKey, aesIv, ciphertext, signal));
+    checkCancelled(signal);
+    const framed = own(readStreamStart(plaintext, header.streamStartBytes));
+    const compressedOrXml = own(await readHashedBlocks(framed, limits, signal));
+    checkCancelled(signal);
+    const blockBytes = maxBlockSize(framed);
+    const xml = own(
+      header.compression === 1
+        ? await decompressGzip(compressedOrXml, limits.maxGzipBytes, signal)
+        : new Uint8Array(compressedOrXml),
+    );
+    checkCancelled(signal);
+    if (xml.length > limits.maxGzipBytes) {
+      limit("KDBX XML exceeds the configured limit.");
+    }
+    const headerHash = own(
+      await digest(source.subarray(0, header.bytesRead), signal),
+    );
+    checkCancelled(signal);
+    verifyXmlHeaderHash(xml, headerHash);
+    checkCancelled(signal);
+
+    const result: LegacyDocument = {
+      version: header.version,
+      xml,
+      innerStream: {
+        id: header.innerStreamId,
+        key: own(new Uint8Array(header.innerStreamKey)),
+        startBytes: own(new Uint8Array(header.streamStartBytes)),
+      },
+      unknownHeaderFields: header.unknownFields.map(({ id, value }) => ({
+        id,
+        value: own(new Uint8Array(value)),
+      })),
+      compression: header.compression,
+      transformRounds: header.transformRounds,
+      saveSettings: {
+        version: "3.1",
+        cipher: "aes-256-cbc",
+        compression: header.compression,
+        transformRounds: Number(header.transformRounds),
+        blockBytes,
+        innerStreamId: header.innerStreamId,
+      },
+    };
+    for (
+      const bytes of [
+        result.xml,
+        result.innerStream.key,
+        result.innerStream.startBytes,
+        ...result.unknownHeaderFields.map(({ value }) => value),
+      ]
+    ) owned.delete(bytes);
+    checkCancelled(signal);
+    return result;
+  } finally {
+    for (const bytes of owned) wipe(bytes);
+  }
 }
 
 /** Writes an explicitly KDBX 3.1 AES-KDF/AES-CBC document. No random values
  * are generated and no legacy-vs-modern format selection is implicit. Input
  * XML must contain exactly one `<HeaderHash>` element; its text is replaced
- * with SHA-256 of the emitted header. */
+ * with SHA-256 of the emitted header. An optional signal cancels cooperatively:
+ * KDF and Web Crypto operations are not interruptible and cancellation waits
+ * for the active stage. Temporary-buffer wiping is best-effort in a managed
+ * runtime. Legacy CBC/block checksums do not authenticate the resulting file. */
 export async function writeLegacyDocument(
   xml: Uint8Array,
   options: LegacySaveOptions,
   overrides: Partial<LegacyDocumentLimits> = {},
+  signal?: AbortSignal,
 ): Promise<Uint8Array> {
+  checkCancelled(signal);
   const limits = documentLimits(overrides);
   if (xml.length > limits.maxGzipBytes) {
     limit("KDBX XML exceeds the configured limit.");
@@ -173,85 +229,96 @@ export async function writeLegacyDocument(
   if (options.compositeKey.length !== 32) {
     malformed("Composite key must be exactly 32 bytes.");
   }
+  if (options.version !== undefined && options.version !== "3.1") {
+    unsupported("The legacy writer only emits KDBX 3.1.");
+  }
+  if (options.cipher !== undefined && options.cipher !== "aes-256-cbc") {
+    unsupported("The legacy writer only supports AES-256-CBC.");
+  }
   if (
     !Number.isSafeInteger(options.transformRounds) ||
     options.transformRounds < 1 ||
     options.transformRounds > limits.maxAesKdfRounds
-  ) {
-    limit("Invalid KDBX AES-KDF rounds.");
-  }
+  ) limit("Invalid KDBX AES-KDF rounds.");
   if (options.compression !== 0 && options.compression !== 1) {
     unsupported("Unsupported KDBX compression.");
   }
-  const xmlSnapshot = new Uint8Array(xml);
-  const composite = new Uint8Array(options.compositeKey);
-  const masterSeed = new Uint8Array(options.masterSeed);
-  const transformSeed = new Uint8Array(options.transformSeed);
-  const iv = new Uint8Array(options.iv);
-  const innerStreamKey = new Uint8Array(options.innerStreamKey);
-  const streamStartBytes = new Uint8Array(options.streamStartBytes);
-  const header: Omit<Kdbx3Header, "bytesRead" | "unknownFields"> & {
-    unknownFields?: LegacySaveOptions["unknownHeaderFields"];
-  } = {
-    version: "3.1",
-    cipher: AES_CIPHER.slice(),
-    compression: options.compression,
-    masterSeed,
-    transformSeed,
-    transformRounds: BigInt(options.transformRounds),
-    iv,
-    innerStreamKey,
-    streamStartBytes,
-    innerStreamId: options.innerStreamId,
-    unknownFields: options.unknownHeaderFields,
+  const owned = new Set<Uint8Array>();
+  const own = <T extends Uint8Array>(bytes: T): T => {
+    owned.add(bytes);
+    return bytes;
   };
-  const headerBytes = writeKdbx3Header(header, limits);
-  if (headerBytes.length > limits.maxHeaderBytes) {
-    limit("KDBX header exceeds the configured limit.");
-  }
-  const headerHash = await digest(headerBytes);
-  const boundXml = bindXmlHeaderHash(xmlSnapshot, headerHash);
-  wipe(headerHash);
-  let payload = options.compression === 1
-    ? await compressGzip(boundXml)
-    : boundXml.slice();
-  wipe(boundXml);
-  if (payload.length > limits.maxPayloadBytes) {
-    wipe(payload);
-    limit("KDBX payload exceeds the configured limit.");
-  }
-  const blocks = await writeHashedBlocks(payload, options.blockBytes, limits);
-  wipe(payload);
-  const plain = concat(streamStartBytes, blocks);
-  wipe(blocks);
-  let transformed: Uint8Array;
+  let result: Uint8Array | undefined;
   try {
-    transformed = await aesKdf(
-      composite,
+    const xmlSnapshot = own(new Uint8Array(xml));
+    const composite = own(new Uint8Array(options.compositeKey));
+    const masterSeed = own(new Uint8Array(options.masterSeed));
+    const transformSeed = own(new Uint8Array(options.transformSeed));
+    const iv = own(new Uint8Array(options.iv));
+    const innerStreamKey = own(new Uint8Array(options.innerStreamKey));
+    const streamStartBytes = own(new Uint8Array(options.streamStartBytes));
+    const header: Omit<Kdbx3Header, "bytesRead" | "unknownFields"> & {
+      unknownFields?: LegacySaveOptions["unknownHeaderFields"];
+    } = {
+      version: "3.1",
+      cipher: AES_CIPHER,
+      compression: options.compression,
+      masterSeed,
       transformSeed,
-      options.transformRounds,
+      transformRounds: BigInt(options.transformRounds),
+      iv,
+      innerStreamKey,
+      streamStartBytes,
+      innerStreamId: options.innerStreamId,
+      unknownFields: options.unknownHeaderFields,
+    };
+    const headerBytes = own(writeKdbx3Header(header, limits));
+    const headerHash = own(await digest(headerBytes, signal));
+    checkCancelled(signal);
+    const boundXml = own(bindXmlHeaderHash(xmlSnapshot, headerHash));
+    const payload = own(
+      options.compression === 1
+        ? await compressGzip(boundXml, signal)
+        : new Uint8Array(boundXml),
     );
+    checkCancelled(signal);
+    if (payload.length > limits.maxPayloadBytes) {
+      limit("KDBX payload exceeds the configured limit.");
+    }
+    const blocks = own(
+      await writeHashedBlocks(
+        payload,
+        options.blockBytes,
+        limits,
+        signal,
+      ),
+    );
+    checkCancelled(signal);
+    const plain = own(concat(streamStartBytes, blocks));
+    const transformed = own(
+      await aesKdf(composite, transformSeed, options.transformRounds),
+    );
+    checkCancelled(signal);
+    const cipherMaterial = own(concat(masterSeed, transformed));
+    const cipherKey = own(await digest(cipherMaterial, signal));
+    checkCancelled(signal);
+    const aesKey = own(new Uint8Array(cipherKey));
+    const aesIv = own(new Uint8Array(iv));
+    const aesPlaintext = own(new Uint8Array(plain));
+    const encrypted = own(
+      await encryptCbc(aesKey, aesIv, aesPlaintext, signal),
+    );
+    checkCancelled(signal);
+    result = own(concat(headerBytes, encrypted));
+    if (result.length > limits.maxInputBytes) {
+      limit("KDBX output exceeds the configured limit.");
+    }
+    checkCancelled(signal);
+    owned.delete(result);
+    return result;
   } finally {
-    wipe(composite);
+    for (const bytes of owned) wipe(bytes);
   }
-  const cipherKey = await digest(concat(masterSeed, transformed));
-  wipe(transformed);
-  let encrypted: Uint8Array;
-  const aesKey = new Uint8Array(cipherKey);
-  const aesIv = new Uint8Array(iv);
-  const aesPlaintext = new Uint8Array(plain);
-  try {
-    encrypted = await aesCbcEncrypt(aesKey, aesIv, aesPlaintext);
-  } finally {
-    wipe(cipherKey, aesKey, aesIv, plain, aesPlaintext);
-  }
-  const output = concat(headerBytes, encrypted);
-  wipe(encrypted);
-  if (output.length > limits.maxInputBytes) {
-    wipe(output);
-    limit("KDBX output exceeds the configured limit.");
-  }
-  return output;
 }
 
 const AES_CIPHER = Uint8Array.of(
@@ -341,33 +408,58 @@ function findBytes(source: Uint8Array, needle: Uint8Array, from = 0): number {
   return -1;
 }
 
-async function compressGzip(input: Uint8Array): Promise<Uint8Array> {
+async function compressGzip(
+  input: Uint8Array,
+  signal?: AbortSignal,
+): Promise<Uint8Array> {
+  checkCancelled(signal);
   if (typeof CompressionStream === "undefined") {
     unsupported("GZip compression is unavailable.");
   }
-  const stream = new Blob([new Uint8Array(input).buffer]).stream().pipeThrough(
-    new CompressionStream("gzip"),
-  );
-  return new Uint8Array(await new Response(stream).arrayBuffer());
+  const snapshot = new Uint8Array(input);
+  let output: Uint8Array | undefined;
+  try {
+    const stream = new Blob([snapshot.buffer]).stream().pipeThrough(
+      new CompressionStream("gzip"),
+      { signal },
+    );
+    output = new Uint8Array(await new Response(stream).arrayBuffer());
+    checkCancelled(signal);
+    return output;
+  } catch (error) {
+    if (output) wipe(output);
+    checkCancelled(signal);
+    throw error;
+  } finally {
+    wipe(snapshot);
+  }
 }
 
 async function decompressGzip(
   input: Uint8Array,
   maximum: number,
+  signal?: AbortSignal,
 ): Promise<Uint8Array> {
+  checkCancelled(signal);
   if (typeof DecompressionStream === "undefined") {
     unsupported("GZip decompression is unavailable.");
   }
+  const snapshot = new Uint8Array(input);
+  const chunks: Uint8Array[] = [];
+  let output: Uint8Array | undefined;
+  let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
   try {
-    const reader = new Blob([new Uint8Array(input).buffer]).stream()
+    reader = new Blob([snapshot.buffer]).stream()
       .pipeThrough(
         new DecompressionStream("gzip"),
+        { signal },
       ).getReader();
-    const chunks: Uint8Array[] = [];
     let size = 0;
     try {
       while (true) {
+        checkCancelled(signal);
         const result = await reader.read();
+        checkCancelled(signal);
         if (result.done) break;
         size += result.value.length;
         if (size > maximum) {
@@ -379,17 +471,115 @@ async function decompressGzip(
     } finally {
       reader.releaseLock();
     }
-    return concat(...chunks);
+    output = concat(...chunks);
+    checkCancelled(signal);
+    return output;
   } catch (error) {
+    if (output) wipe(output);
+    for (const chunk of chunks) wipe(chunk);
+    checkCancelled(signal);
     if (error instanceof LegacyCodecError) throw error;
     throw new LegacyCodecError("MALFORMED", "KDBX GZip payload is invalid.");
+  } finally {
+    try {
+      await reader?.cancel();
+    } catch {
+      // Cleanup failure must not replace the operation's original result/error.
+    }
+    wipe(snapshot, ...chunks);
   }
 }
 
-async function digest(input: Uint8Array): Promise<Uint8Array> {
-  const owned = new Uint8Array(input);
-  return new Uint8Array(await crypto.subtle.digest("SHA-256", owned.buffer));
+async function digest(
+  input: Uint8Array,
+  signal?: AbortSignal,
+): Promise<Uint8Array> {
+  checkCancelled(signal);
+  const copy = new Uint8Array(input);
+  let result: Uint8Array | undefined;
+  try {
+    result = new Uint8Array(await crypto.subtle.digest("SHA-256", copy.buffer));
+    checkCancelled(signal);
+    return result;
+  } catch (error) {
+    if (result) wipe(result);
+    checkCancelled(signal);
+    throw error;
+  } finally {
+    wipe(copy);
+  }
 }
+
+async function decryptCbc(
+  key: Uint8Array,
+  iv: Uint8Array,
+  ciphertext: Uint8Array,
+  signal?: AbortSignal,
+): Promise<Uint8Array> {
+  checkCancelled(signal);
+  let plaintext: Uint8Array | undefined;
+  const aesKey = new Uint8Array(key);
+  const aesIv = new Uint8Array(iv);
+  const aesCiphertext = new Uint8Array(ciphertext);
+  try {
+    plaintext = await aesCbcDecrypt(aesKey, aesIv, aesCiphertext);
+    checkCancelled(signal);
+    return plaintext;
+  } catch (error) {
+    if (plaintext) wipe(plaintext);
+    checkCancelled(signal);
+    throw new LegacyCodecError(
+      "MALFORMED",
+      "KDBX AES-CBC payload could not be decoded.",
+    );
+  } finally {
+    wipe(aesKey, aesIv, aesCiphertext);
+  }
+}
+
+async function encryptCbc(
+  key: Uint8Array,
+  iv: Uint8Array,
+  plaintext: Uint8Array,
+  signal?: AbortSignal,
+): Promise<Uint8Array> {
+  checkCancelled(signal);
+  let ciphertext: Uint8Array | undefined;
+  const aesKey = new Uint8Array(key);
+  const aesIv = new Uint8Array(iv);
+  const aesPlaintext = new Uint8Array(plaintext);
+  try {
+    ciphertext = await aesCbcEncrypt(aesKey, aesIv, aesPlaintext);
+    checkCancelled(signal);
+    return ciphertext;
+  } catch (error) {
+    if (ciphertext) wipe(ciphertext);
+    checkCancelled(signal);
+    throw error;
+  } finally {
+    wipe(aesKey, aesIv, aesPlaintext);
+  }
+}
+
+function maxBlockSize(framed: Uint8Array): number {
+  let offset = 0;
+  let maximum = 0;
+  while (offset + 40 <= framed.length) {
+    const view = new DataView(framed.buffer, framed.byteOffset + offset, 40);
+    const length = view.getInt32(36, true);
+    if (length <= 0) break;
+    maximum = Math.max(maximum, length);
+    offset += 40 + length;
+  }
+  return Math.max(1, maximum);
+}
+
+function checkCancelled(signal?: AbortSignal): void {
+  if (signal?.aborted) {
+    throw new LegacyCodecError("CANCELLED", "KDBX operation was cancelled.");
+  }
+}
+
 function wipe(...values: Uint8Array[]): void {
   for (const value of values) value.fill(0);
 }

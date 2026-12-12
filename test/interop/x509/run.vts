@@ -2,4 +2,8 @@ import { execFileSync } from "node:child_process";
 
 // Native Node executes the portable compiled twin and owns all temp files and
 // CLI pipes; VaelJS remains the repository's automation entrypoint.
+execFileSync("node", [
+  "--test",
+  "test/interop/x509/openssl-csr-verification.test.mjs",
+], { stdio: "inherit" });
 execFileSync("node", ["test/interop/x509/interop.mjs"], { stdio: "inherit" });

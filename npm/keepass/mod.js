@@ -123,10 +123,10 @@ export { VariantDictionary } from "./variant_dictionary.js";
 export { KeePassError } from "./errors.js";
 export { DEFAULT_LIMITS, resolveLimits } from "./limits.js";
 export { ProtectedValue } from "./secrets.js";
-export { createInnerStream, InnerRandomStream } from "./inner_stream.js";
 export { decodeOtpSecret, encodeOtpSecret, formatOtpUri, hotp, OtpError, parseOtpUri, totp, } from "./otp.js";
 export { exportSemanticXml, exportXml, importXml, parseSemanticDocument, parseSemanticXml, } from "./xml.js";
-export { databaseToSemantic, semanticToDatabase } from "./xml/model_codec.js";
+export { openDatabase, saveDatabase, } from "./file/kdbx4.js";
+export { readLegacyDatabase, writeLegacyDatabase, } from "./file/legacy.js";
 function readKdf(bytes) {
     // KDBX VariantDictionary v1: version bytes, typed key/value pairs, terminator.
     if (bytes.length < 3 || bytes[0] !== 0 || bytes[1] !== 1) {

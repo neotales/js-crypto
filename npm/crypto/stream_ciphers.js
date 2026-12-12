@@ -1,3 +1,4 @@
+import { chacha20poly1305 } from "@noble/ciphers/chacha.js";
 const rotl = (value, count) => (value << count | value >>> (32 - count)) >>> 0;
 const read32 = (bytes, offset) => (bytes[offset] | bytes[offset + 1] << 8 | bytes[offset + 2] << 16 | bytes[offset + 3] << 24) >>> 0;
 const write32 = (bytes, offset, value) => {
@@ -140,77 +141,49 @@ export function salsa20(key, nonce, input, counter = 0) {
     }
     return output;
 }
-function poly1305(key, message) {
-    length(key, 32, "Poly1305 key");
-    const little = (bytes) => {
-        let value = 0n;
-        for (let i = bytes.length - 1; i >= 0; i--)
-            value = value << 8n | BigInt(bytes[i]);
-        return value;
-    };
-    const rBytes = key.slice(0, 16);
-    rBytes[3] &= 15;
-    rBytes[4] &= 252;
-    rBytes[7] &= 15;
-    rBytes[8] &= 252;
-    rBytes[11] &= 15;
-    rBytes[12] &= 252;
-    rBytes[15] &= 15;
-    const r = little(rBytes);
-    let acc = 0n;
-    for (let offset = 0; offset < message.length; offset += 16) {
-        const part = message.subarray(offset, Math.min(offset + 16, message.length));
-        acc = ((acc + little(concat(part, Uint8Array.of(1)))) * r) % ((1n << 130n) - 5n);
-    }
-    const tagValue = (acc + little(key.subarray(16))) & ((1n << 128n) - 1n);
-    const tag = new Uint8Array(16);
-    for (let i = 0; i < tag.length; i++)
-        tag[i] = Number(tagValue >> BigInt(8 * i) & 255n);
-    return tag;
-}
-function macInput(ciphertext, aad) {
-    const pad = (n) => new Uint8Array((16 - n % 16) % 16);
-    const sizes = new Uint8Array(16);
-    const view = new DataView(sizes.buffer);
-    view.setBigUint64(0, BigInt(aad.length), true);
-    view.setBigUint64(8, BigInt(ciphertext.length), true);
-    return concat(aad, pad(aad.length), ciphertext, pad(ciphertext.length), sizes);
-}
 /**
  * Encrypts and authenticates with RFC 8439 ChaCha20-Poly1305; output is ciphertext followed by its 16-byte tag.
  * `key` is 32 bytes; `nonce` is 12 bytes and must never repeat under the same key.
  * The internal ChaCha block counter starts at 1, leaving at most 0xffffffff data
  * blocks (64 bytes each). Output allocation is proportional to plaintext size and
- * remains subject to the runtime's typed-array limit. JavaScript BigInt arithmetic
- * is not guaranteed constant-time; do not use this implementation where local timing
- * attacks are in scope without a separately audited, suitable implementation.
+ * remains subject to the runtime's typed-array limit. Inputs are borrowed
+ * synchronously, never modified, and may be non-overlapping views of shared
+ * storage. Do not mutate shared input memory concurrently with this call. The
+ * returned bytes have independent storage. Wrong key or nonce lengths throw
+ * `RangeError`; other backend validation failures propagate. JavaScript
+ * execution is not guaranteed constant-time.
  */
 export function chacha20Poly1305Encrypt(key, nonce, plaintext, aad = new Uint8Array()) {
     length(key, 32, "ChaCha20-Poly1305 key");
     length(nonce, 12, "ChaCha20-Poly1305 nonce");
-    const oneTimeKey = chachaBlock(key, nonce, 0).slice(0, 32);
-    const ciphertext = chacha20(key, nonce, plaintext, 1);
-    return concat(ciphertext, poly1305(oneTimeKey, macInput(ciphertext, aad)));
+    // Noble consumes these borrowed views synchronously and allocates its own output.
+    return chacha20poly1305(key, nonce, aad).encrypt(plaintext);
 }
 /**
  * Authenticates before decrypting; rejects truncated or modified ciphertext.
  * `key` is 32 bytes and `nonce` is 12 bytes; the nonce must match the encryption
- * call and must not be reused under the same key. JavaScript BigInt arithmetic and
- * runtime execution are not guaranteed constant-time.
+ * call and must not be reused under the same key. Inputs are borrowed
+ * synchronously, never modified, and may be non-overlapping views of shared
+ * storage. Do not mutate shared input memory concurrently with this call. The
+ * returned bytes have independent storage. Wrong key or nonce lengths and
+ * ciphertext shorter than the 16-byte tag throw `RangeError`; an authentication
+ * failure throws `Error` with message `ChaCha20-Poly1305 authentication failed.`
+ * Other backend validation failures propagate. JavaScript execution is not
+ * guaranteed constant-time.
  */
 export function chacha20Poly1305Decrypt(key, nonce, input, aad = new Uint8Array()) {
     length(key, 32, "ChaCha20-Poly1305 key");
     length(nonce, 12, "ChaCha20-Poly1305 nonce");
     if (input.length < 16)
         throw new RangeError("ChaCha20-Poly1305 input is truncated.");
-    const ciphertext = input.subarray(0, -16);
-    const tag = input.subarray(-16);
-    const oneTimeKey = chachaBlock(key, nonce, 0).slice(0, 32);
-    const expected = poly1305(oneTimeKey, macInput(ciphertext, aad));
-    let diff = 0;
-    for (let i = 0; i < 16; i++)
-        diff |= expected[i] ^ tag[i];
-    if (diff !== 0)
-        throw new Error("ChaCha20-Poly1305 authentication failed.");
-    return chacha20(key, nonce, ciphertext, 1);
+    try {
+        return chacha20poly1305(key, nonce, aad).decrypt(input);
+    }
+    catch (error) {
+        // Noble 2.5.0's ChaCha20-Poly1305 tag comparison throws exactly this error.
+        if (error instanceof Error && error.message === "invalid tag") {
+            throw new Error("ChaCha20-Poly1305 authentication failed.", { cause: error });
+        }
+        throw error;
+    }
 }

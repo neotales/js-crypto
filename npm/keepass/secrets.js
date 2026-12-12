@@ -17,7 +17,7 @@ export class SecretBytes {
         this.nonce = new Uint8Array(12);
         crypto.getRandomValues(this.key);
         crypto.getRandomValues(this.nonce);
-        this.encrypted = plaintext.slice();
+        this.encrypted = Uint8Array.from(plaintext);
         const cipher = new ChaCha20StreamCipher(this.key, this.nonce);
         try {
             cipher.transform(this.encrypted);
@@ -37,7 +37,7 @@ export class SecretBytes {
         if (this.disposed) {
             throw invalidArgument("secret has been disposed");
         }
-        const output = this.encrypted.slice();
+        const output = Uint8Array.from(this.encrypted);
         const cipher = new ChaCha20StreamCipher(this.key, this.nonce);
         try {
             cipher.transform(output);
@@ -57,7 +57,7 @@ export class SecretBytes {
         }
     }
     clone() {
-        return new SecretBytes(this.reveal(), { onDispose: this.onDispose });
+        return this.withRevealed((value) => new SecretBytes(value, { onDispose: this.onDispose }));
     }
     dispose() {
         if (this.disposed) {
@@ -69,6 +69,10 @@ export class SecretBytes {
     }
     [inspect]() {
         return `SecretBytes { length: ${this.plaintextLength}, disposed: ${this.disposed} }`;
+    }
+    /** Returns a diagnostic summary without serializing encrypted storage bytes. */
+    toJSON() {
+        return this[inspect]();
     }
 }
 export class SecretString {
@@ -130,13 +134,17 @@ export class ProtectedValue {
         return this.value.withRevealed((value) => operation(new TextDecoder("utf-8", { fatal: true }).decode(value)));
     }
     clone() {
-        return new ProtectedValue(this.revealBytes());
+        return this.value.withRevealed((value) => new ProtectedValue(value));
     }
     dispose() {
         this.value.dispose();
     }
     [inspect]() {
         return `ProtectedValue { length: ${this.length}, disposed: ${this.isDisposed} }`;
+    }
+    /** Returns a diagnostic summary; use `revealBytes` for intentional access. */
+    toJSON() {
+        return this[inspect]();
     }
 }
 export { SecretBytes as Secret };

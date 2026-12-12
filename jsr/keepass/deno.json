@@ -5,14 +5,13 @@
   "exports": "./mod.ts",
   "publish": {
     "exclude": [
-      "legacy/**",
-      "xml/encrypted_writer.ts",
       "*.test.ts",
       "*_test.ts",
       "**/*.test.ts",
       "**/*_test.ts",
       "*.spec.ts",
-      "**/*.spec.ts"
+      "**/*.spec.ts",
+      "**/*.node.mjs"
     ]
   }
 }

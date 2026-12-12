@@ -2,7 +2,9 @@
  * MIT-licensed Neotales Shamir secret sharing implementation.
  * GF(256) arithmetic uses the AES polynomial and generator 3.
  */
-import { type Bytes, randomBytes, wipeBytes } from "./utils.ts";
+import { type Bytes, wipeBytes } from "./utils.ts";
+
+const MAX_ENTROPY_BYTES = 65_536;
 
 export interface ShamirShare {
   readonly index: number;
@@ -48,43 +50,102 @@ function evaluate(coefficients: Bytes, x: number): number {
   return result & 255;
 }
 
+function viewsOverlap(left: Uint8Array, right: Uint8Array): boolean {
+  return left.buffer === right.buffer &&
+    left.byteOffset < right.byteOffset + right.byteLength &&
+    right.byteOffset < left.byteOffset + left.byteLength;
+}
+
 /**
  * Splits non-empty secret bytes into shares recoverable with `threshold` shares.
  * Threshold and split identity are not encoded or authenticated in each share;
  * retain those facts out of band and authenticate shares independently. GF(256)
  * table lookups and JavaScript execution are not guaranteed constant-time.
+ * With no provider, fresh cryptographically secure Web Crypto entropy is used.
+ * A supplied provider must return fresh, independently generated CSPRNG bytes
+ * on every call; deterministic providers are for tests only. It is called once
+ * per secret byte with `threshold - 1`. Correctly sized, non-overlapping results
+ * transfer to this function and are wiped after copying. A result that overlaps
+ * `secret` or an output share is rejected before wiping to avoid clobbering
+ * caller-owned views.
  */
 export function shamirSplit(
   secret: Bytes,
   threshold: number,
   shareCount: number,
-  randomProvider: (length: number) => Bytes = randomBytes,
+  randomProvider?: (length: number) => Bytes,
 ): ShamirShare[] {
   if (!secret.length) throw new RangeError("Shamir secret must not be empty.");
   if (!Number.isInteger(threshold) || threshold < 2) throw new RangeError("Shamir threshold must be at least two.");
   if (!Number.isInteger(shareCount) || shareCount < threshold || shareCount > 255) {
     throw new RangeError("Shamir share count is invalid.");
   }
-  const shares = Array.from({ length: shareCount }, (_, index) => ({
-    index: index + 1,
-    value: new Uint8Array(secret.length),
-  }));
+  const shares: ShamirShare[] = [];
   const coefficients = new Uint8Array(threshold);
-  const noise = new Uint8Array(threshold - 1);
+  const noiseLength = threshold - 1;
+  const preservedOnFailure = new Set<Bytes>();
+  let completed = false;
   try {
-    for (let byteIndex = 0; byteIndex < secret.length; byteIndex++) {
-      coefficients[0] = secret[byteIndex];
-      const generated = randomProvider(noise.length);
-      if (generated.length !== noise.length) throw new Error("Random provider returned the wrong length.");
-      noise.set(generated);
-      wipeBytes(generated);
-      coefficients.set(noise, 1);
-      for (const share of shares) share.value[byteIndex] = evaluate(coefficients, share.index);
-      wipeBytes(noise);
+    for (let index = 0; index < shareCount; index++) {
+      shares.push({
+        index: index + 1,
+        value: new Uint8Array(secret.length),
+      });
     }
+    if (randomProvider === undefined) {
+      const bytesPerBatch = Math.floor(MAX_ENTROPY_BYTES / noiseLength);
+      for (let offset = 0; offset < secret.length; offset += bytesPerBatch) {
+        const byteCount = Math.min(bytesPerBatch, secret.length - offset);
+        const entropy = new Uint8Array(byteCount * noiseLength);
+        try {
+          globalThis.crypto.getRandomValues(entropy);
+          for (let byteOffset = 0; byteOffset < byteCount; byteOffset++) {
+            const byteIndex = offset + byteOffset;
+            coefficients[0] = secret[byteIndex];
+            const noiseOffset = byteOffset * noiseLength;
+            for (let index = 0; index < noiseLength; index++) {
+              coefficients[index + 1] = entropy[noiseOffset + index];
+            }
+            for (const share of shares) {
+              share.value[byteIndex] = evaluate(coefficients, share.index);
+            }
+          }
+        } finally {
+          wipeBytes(entropy);
+        }
+      }
+    } else {
+      for (let byteIndex = 0; byteIndex < secret.length; byteIndex++) {
+        coefficients[0] = secret[byteIndex];
+        const generated = randomProvider(noiseLength);
+        if (generated.length !== noiseLength) {
+          throw new Error("Random provider returned the wrong length.");
+        }
+        const overlappingShares = shares.filter((share) =>
+          viewsOverlap(generated, share.value)
+        );
+        if (viewsOverlap(generated, secret) || overlappingShares.length > 0) {
+          for (const share of overlappingShares) {
+            preservedOnFailure.add(share.value);
+          }
+          throw new Error("Random provider returned overlapping bytes.");
+        }
+        coefficients.set(generated, 1);
+        wipeBytes(generated);
+        for (const share of shares) {
+          share.value[byteIndex] = evaluate(coefficients, share.index);
+        }
+      }
+    }
+    completed = true;
     return shares;
   } finally {
-    wipeBytes(coefficients, noise);
+    wipeBytes(coefficients);
+    if (!completed) {
+      for (const share of shares) {
+        if (!preservedOnFailure.has(share.value)) wipeBytes(share.value);
+      }
+    }
   }
 }
 
@@ -106,16 +167,32 @@ export function shamirCombine(shares: readonly ShamirShare[]): Bytes {
     if (share.value.length !== length) throw new RangeError("Shamir shares must have equal lengths.");
   }
   const secret = new Uint8Array(length);
-  for (let byteIndex = 0; byteIndex < length; byteIndex++) {
-    let result = 0;
+  const basisWeights = new Uint8Array(shares.length);
+  let completed = false;
+  try {
     for (let i = 0; i < shares.length; i++) {
       let basis = 1;
       for (let j = 0; j < shares.length; j++) {
-        if (i !== j) basis = multiply(basis, divide(shares[j].index, shares[i].index ^ shares[j].index));
+        if (i !== j) {
+          basis = multiply(
+            basis,
+            divide(shares[j].index, shares[i].index ^ shares[j].index),
+          );
+        }
       }
-      result ^= multiply(shares[i].value[byteIndex], basis);
+      basisWeights[i] = basis;
     }
-    secret[byteIndex] = result & 255;
+    for (let byteIndex = 0; byteIndex < length; byteIndex++) {
+      let result = 0;
+      for (let i = 0; i < shares.length; i++) {
+        result ^= multiply(shares[i].value[byteIndex], basisWeights[i]);
+      }
+      secret[byteIndex] = result & 255;
+    }
+    completed = true;
+    return secret;
+  } finally {
+    wipeBytes(basisWeights);
+    if (!completed) wipeBytes(secret);
   }
-  return secret;
 }

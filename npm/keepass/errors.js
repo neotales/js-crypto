@@ -1,7 +1,7 @@
 export class KeePassError extends Error {
     kind;
-    constructor(kind, message) {
-        super(message);
+    constructor(kind, message, options) {
+        super(message, options);
         this.name = "KeePassError";
         this.kind = kind;
     }

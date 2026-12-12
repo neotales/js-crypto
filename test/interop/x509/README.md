@@ -18,11 +18,14 @@ confined to one temporary directory and removed on completion.
 
 OpenSSL independently inspects leaf subject, issuer, validity, DNS/IP SAN,
 key usage and EKU; verifies the certificate chain for server authentication;
-and checks CSR proof of possession. CSR verification requires both a zero
-exit status and the success diagnostic, searched across stdout and stderr
-(OpenSSL 3.x and 4.x have differed in which stream carries it). A CSR with a
-mutated signature must exit nonzero; JS and Rust independently parse that
-altered request and reject its cryptographic signature. A small .NET
+and checks CSR proof of possession. CSR verification recognizes the explicit
+self-signature success/failure diagnostics across stdout and stderr, because
+OpenSSL versions differ in both channel and exit-status behavior. The only
+zero status accepted for a failure is OpenSSL 3.0.13's verified `-noout`
+behavior, and only alongside its exact failure diagnostic. Synthetic
+classification tests cover OpenSSL 3.0.13 and 4.0.0 output and reject unrelated
+nonzero exits, spawn errors, crashes and contradictory messages. JS and Rust
+independently reject the altered CSR signature. A small .NET
 `X509Certificate2` program
 builds the chain against an explicitly supplied in-memory custom root (no
 system roots or revocation lookups), checks SAN/EKU/key usage and validity,
@@ -52,3 +55,9 @@ bytes and criticality in both the issued certificate and CSR request; the AIA
 URIs are parsed only and never fetched.
 It validates signature and chain interoperability for these synthetic
 profiles, not broad PKIX policy or compatibility with production certificates.
+
+The version-specific classification is grounded in upstream
+[`req.c` for OpenSSL 3.0.13](https://github.com/openssl/openssl/blob/openssl-3.0.13/apps/req.c)
+and [`req.c` for OpenSSL 4.0.0](https://github.com/openssl/openssl/blob/openssl-4.0.0/apps/req.c):
+both emit the exact self-signature failure diagnostic, while the `-noout`
+control flow leaves a zero status in 3.0.13 and returns failure in 4.0.0.

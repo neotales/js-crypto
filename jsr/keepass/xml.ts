@@ -248,7 +248,7 @@ export async function parseSemanticDocument(
     stream,
     streamOffset: options.innerStreamOffset ?? 0,
     binaries: options.innerBinaries?.map((binary) => ({
-      data: binary.data.slice(),
+      data: Uint8Array.from(binary.data),
       protected: binary.protected,
     })) ?? [],
     legacyReferences: options.legacyReferences ?? new Map(),
@@ -414,6 +414,11 @@ function writeSemanticXml(
   if (!database.canSaveLosslessly) {
     throw unsupported("XML document cannot be saved losslessly");
   }
+  if (!isDefaultMetaTimes(database.meta.times)) {
+    throw unsupported(
+      "non-default Meta/Times cannot be represented by standard KeePass XML",
+    );
+  }
   if (
     context.protectedStream === undefined && (
       database.binaries.some((binary) => binary.protected) ||
@@ -454,7 +459,6 @@ function writeSemanticXml(
     "MasterKeyChangeForceOnce",
     meta.masterKeyChangeForceOnce ? "True" : "False",
   );
-  writeTimes(output, meta.times);
   if (
     meta.memoryProtection || meta.protectTitle || meta.protectUsername ||
     meta.protectPassword ||
@@ -551,6 +555,16 @@ function writeSemanticXml(
   return new TextEncoder().encode(output.join(""));
 }
 
+function isDefaultMetaTimes(times: SemanticTimes): boolean {
+  return (times.created === undefined || times.created === 0) &&
+    (times.modified === undefined || times.modified === 0) &&
+    (times.accessed === undefined || times.accessed === 0) &&
+    (times.expires === undefined || times.expires === 0) &&
+    (times.expiresEnabled === undefined || times.expiresEnabled === false) &&
+    (times.usageCount === undefined || times.usageCount === 0) &&
+    (times.locationChanged === undefined || times.locationChanged === 0);
+}
+
 function writeGroup(
   output: string[],
   group: SemanticGroup,
@@ -564,7 +578,11 @@ function writeGroup(
   if (group.customIconId !== undefined) {
     element(output, "CustomIconUUID", group.customIconId.toBase64());
   }
+  writeTimes(output, group.times);
   element(output, "IsExpanded", group.isExpanded ? "True" : "False");
+  if (group.defaultAutoTypeSequence.length > 0) {
+    element(output, "DefaultAutoTypeSequence", group.defaultAutoTypeSequence);
+  }
   if (group.enableAutoType !== undefined) {
     element(output, "EnableAutoType", group.enableAutoType ? "True" : "False");
   }
@@ -589,13 +607,9 @@ function writeGroup(
       group.previousParentGroupId.toBase64(),
     );
   }
-  if (group.defaultAutoTypeSequence.length > 0) {
-    element(output, "DefaultAutoTypeSequence", group.defaultAutoTypeSequence);
-  }
   if (group.tags.length > 0) {
     element(output, "Tags", group.tags.join(";"));
   }
-  writeTimes(output, group.times);
   writeCustomData(output, group.customData, false);
   for (const entry of group.entries) {
     writeEntry(output, entry, context);
@@ -613,9 +627,6 @@ function writeEntry(
 ): void {
   output.push("<Entry>");
   element(output, "UUID", entry.id.toBase64());
-  if (entry.overrideUrl !== undefined) {
-    element(output, "OverrideURL", entry.overrideUrl);
-  }
   element(output, "IconID", String(entry.iconId));
   if (entry.customIconId !== undefined) {
     element(output, "CustomIconUUID", entry.customIconId.toBase64());
@@ -626,8 +637,14 @@ function writeEntry(
   if (entry.backgroundColor !== undefined) {
     element(output, "BackgroundColor", entry.backgroundColor);
   }
+  if (entry.overrideUrl !== undefined) {
+    element(output, "OverrideURL", entry.overrideUrl);
+  }
   if (entry.qualityCheck !== undefined) {
     element(output, "QualityCheck", entry.qualityCheck ? "True" : "False");
+  }
+  if (entry.tags.length > 0) {
+    element(output, "Tags", entry.tags.join(";"));
   }
   if (entry.previousParentGroupId !== undefined) {
     element(
@@ -635,9 +652,6 @@ function writeEntry(
       "PreviousParentGroup",
       entry.previousParentGroupId.toBase64(),
     );
-  }
-  if (entry.tags.length > 0) {
-    element(output, "Tags", entry.tags.join(";"));
   }
   writeTimes(output, entry.times);
   writeStandardField(output, entry, "Title", entry.name, true, context);

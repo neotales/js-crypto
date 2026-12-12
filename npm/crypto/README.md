@@ -15,8 +15,9 @@ The stream ciphers are unauthenticated XOR primitives, not safe standalone
 encryption formats. **Never reuse a nonce with the same key.** Prefer
 ChaCha20-Poly1305 for new encryption, with appropriate framing and replay
 controls. It uses a 32-byte key, a 12-byte nonce that must never repeat under
-that key, and a 16-byte appended tag. Authentication failures throw. JavaScript
-execution and Poly1305 `BigInt` arithmetic are not guaranteed constant-time.
+that key, and a 16-byte appended tag. Authentication failures throw. The
+ChaCha20-Poly1305 implementation delegates to the pinned Noble cipher library;
+JavaScript execution is not guaranteed constant-time.
 
 ```ts
 import {

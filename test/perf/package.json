@@ -1,0 +1,8 @@
+{
+  "name": "js-crypto-perf-scratch",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@noble/ciphers": "2.5.0"
+  }
+}

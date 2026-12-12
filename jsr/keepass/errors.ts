@@ -10,8 +10,8 @@ export type KeePassFailureKind =
 export class KeePassError extends Error {
   public readonly kind: KeePassFailureKind;
 
-  public constructor(kind: KeePassFailureKind, message: string) {
-    super(message);
+  public constructor(kind: KeePassFailureKind, message: string, options?: ErrorOptions) {
+    super(message, options);
     this.name = "KeePassError";
     this.kind = kind;
   }

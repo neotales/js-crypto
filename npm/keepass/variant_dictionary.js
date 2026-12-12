@@ -91,7 +91,7 @@ class Reader {
         if (length < 0 || length > maximum || this.offset + length > this.data.length) {
             throw malformed("invalid variant dictionary value length");
         }
-        const value = this.data.slice(this.offset, this.offset + length);
+        const value = Uint8Array.from(this.data.subarray(this.offset, this.offset + length));
         this.offset += length;
         return value;
     }
@@ -159,7 +159,7 @@ function decodeValue(type, data) {
         }
     }
     if (type === 0x42) {
-        return { type, value: data.slice() };
+        return { type, value: Uint8Array.from(data) };
     }
     if (type === 0x04 || type === 0x05 || type === 0x08 || type === 0x0c ||
         type === 0x0d ||
@@ -195,7 +195,7 @@ function encodeValue(value) {
     if (value.type === 0x18) {
         return textEncoder.encode(value.value);
     }
-    return value.value.slice();
+    return Uint8Array.from(value.value);
 }
 function readUint32(data) {
     return (data[0] | (data[1] << 8) | (data[2] << 16) | (data[3] << 24)) >>> 0;
@@ -238,7 +238,7 @@ function writeInt64(data, value) {
 }
 function copyValue(value) {
     if (value.type === 0x42) {
-        return { type: value.type, value: value.value.slice() };
+        return { type: value.type, value: Uint8Array.from(value.value) };
     }
     return value;
 }

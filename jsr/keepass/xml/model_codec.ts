@@ -79,7 +79,7 @@ export function databaseToSemantic(database: Database): SemanticDatabase {
     preservedUnknown: [],
   };
   result.meta.legacyBinaries = database.meta.legacyBinaries.map((binary) =>
-    binary.slice()
+    Uint8Array.from(binary)
   );
   return result;
 }
@@ -97,7 +97,9 @@ function metadataFromSemantic(source: SemanticDatabase["meta"]): Metadata {
   result.masterKeyChanged = source.masterKeyChanged;
   result.maintenanceHistoryDays = source.maintenanceHistoryDays;
   result.color = new KeePassColor(
-    source.color === undefined ? undefined : colorTuple(source.color),
+    source.color === undefined || source.color.length === 0
+      ? undefined
+      : colorTuple(source.color),
   );
   result.masterKeyChangeRec = source.masterKeyChangeRec;
   result.masterKeyChangeForce = source.masterKeyChangeForce;
@@ -130,9 +132,16 @@ function metadataFromSemantic(source: SemanticDatabase["meta"]): Metadata {
     result.customData.set(item.key, item.value, item.lastModification);
   }
   result.customIcons = source.customIcons.map((icon) =>
-    new CustomIcon(icon.id, icon.data.slice(), icon.name, icon.lastModification)
+    new CustomIcon(
+      icon.id,
+      Uint8Array.from(icon.data),
+      icon.name,
+      icon.lastModification,
+    )
   );
-  result.legacyBinaries = source.legacyBinaries.map((binary) => binary.slice());
+  result.legacyBinaries = source.legacyBinaries.map((binary) =>
+    Uint8Array.from(binary)
+  );
   return result;
 }
 
@@ -175,12 +184,12 @@ function entryFromSemantic(source: SemanticEntry): Entry {
   if (source.customIconId !== undefined) {
     result.customIconId = source.customIconId;
   }
-  if (source.foregroundColor !== undefined) {
+  if (source.foregroundColor !== undefined && source.foregroundColor.length > 0) {
     result.foregroundColor = new KeePassColor(
       colorTuple(source.foregroundColor),
     );
   }
-  if (source.backgroundColor !== undefined) {
+  if (source.backgroundColor !== undefined && source.backgroundColor.length > 0) {
     result.backgroundColor = new KeePassColor(
       colorTuple(source.backgroundColor),
     );
@@ -257,11 +266,13 @@ function metadataToSemantic(source: Metadata): SemanticDatabase["meta"] {
     customData: customDataToSemantic(source.customData),
     customIcons: source.customIcons.map((icon) => ({
       id: icon.id,
-      data: icon.data.slice(),
+      data: Uint8Array.from(icon.data),
       name: icon.name,
       lastModification: icon.lastModification,
     })),
-    legacyBinaries: source.legacyBinaries.map((binary) => binary.slice()),
+    legacyBinaries: source.legacyBinaries.map((binary) =>
+      Uint8Array.from(binary)
+    ),
     binaries: [],
   };
 }

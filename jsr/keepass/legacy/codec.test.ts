@@ -110,6 +110,38 @@ Deno.test("hashed block APIs snapshot inputs before async hashing", async () => 
   assertEquals(await reading, Uint8Array.of(5, 6, 7));
 });
 
+Deno.test("hashed block operations report deterministic cancellation across digest awaits", async () => {
+  const controller = new AbortController();
+  const pendingWrite = writeHashedBlocks(
+    Uint8Array.of(1, 2, 3),
+    3,
+    {},
+    controller.signal,
+  );
+  controller.abort();
+  try {
+    await pendingWrite;
+    throw new Error("Expected cancelled block write.");
+  } catch (error) {
+    if (!(error instanceof LegacyCodecError) || error.code !== "CANCELLED") {
+      throw error;
+    }
+  }
+
+  const framed = await writeHashedBlocks(Uint8Array.of(4, 5, 6), 3);
+  const readController = new AbortController();
+  const pendingRead = readHashedBlocks(framed, {}, readController.signal);
+  readController.abort();
+  try {
+    await pendingRead;
+    throw new Error("Expected cancelled block read.");
+  } catch (error) {
+    if (!(error instanceof LegacyCodecError) || error.code !== "CANCELLED") {
+      throw error;
+    }
+  }
+});
+
 Deno.test("hashed blocks reject sequence mismatch, checksum mismatch and signed negative size", async () => {
   const framed = await writeHashedBlocks(Uint8Array.of(8, 9), 2);
   const wrongIndex = framed.slice();

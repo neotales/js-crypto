@@ -1,4 +1,4 @@
-# `@neotales/keepass`: KDBX4 header inspection and XML document model
+# `@neotales/keepass`: in-memory KeePass database operations
 
 The header reader reads public outer-header metadata from KDBX4.0/4.1 bytes:
 version, outer cipher, compression, and KDF identifier. Header parsing is capped
@@ -11,10 +11,64 @@ KeePass XML, not an encrypted KDBX save. Unknown XML is retained only when
 `preserveUnknown: true` is supplied; documents with unknown or duplicate
 extensions are marked `canSaveLosslessly: false` and export fails closed.
 Protected XML requires a supplied inner stream or the stream ID and key provided
-in the XML import options. This package does **not** create or save encrypted
-KDBX files, authenticate or decrypt KDBX payloads, or establish password
-validity, file integrity, or safety. No keyring, credential source, filesystem
-integration, or system integration is included.
+in the XML import options. High-level APIs open and save KDBX4 in memory using
+an already-derived 32-byte composite key. They do not process passwords, read
+files, or obtain credentials. No keyring or system integration is included.
+
+## Open, edit, save
+
+```ts
+import { openDatabase, saveDatabase, KeePassError } from "jsr:@neotales/keepass";
+
+const key = new Uint8Array(32); // Supply already-derived key material.
+let opened: Awaited<ReturnType<typeof openDatabase>> | undefined;
+try {
+  opened = await openDatabase(inputBytes, key, { signal: abortController.signal });
+  opened.database.root.entries[0].setTitle("Updated title");
+  const output = await saveDatabase(opened.database, key, opened.settings);
+  // Persist output using the caller's chosen I/O layer.
+} catch (error) {
+  if (error instanceof KeePassError && error.kind === "cancelled") {
+    // Cancellation waits for any active, uninterruptible crypto step.
+  }
+  throw error;
+} finally {
+  opened?.database.dispose();
+  key.fill(0);
+}
+```
+
+`openDatabase` returns a caller-owned mutable database and a versioned,
+nonsecret settings snapshot. Passing it to `saveDatabase` retains the KDBX
+version, cipher, compression, KDF kind/cost and protected-stream identifier;
+fresh salts, IVs and stream keys are generated for every save. Operations are
+bounded and accept an `AbortSignal`; cancellation is cooperative, and failures
+do not return partial output.
+
+KDBX3 uses separate explicit opt-in functions:
+`readLegacyDatabase(bytes, key, { allowLegacyKdbx3: true })` returns a database
+and nonsecret settings, while `writeLegacyDatabase(database, key,
+{ allowLegacyKdbx3: true, settings })` writes KDBX 3.1. Legacy CBC and
+hashed-block checks are not cryptographic authentication; successful parsing
+does not establish file integrity or password validity. Unknown state is
+rejected rather than silently discarded.
+
+### Editing the in-memory model
+
+The model preserves explicit KeePass string fields as the serialization source
+of truth. Use `Entry.setTitle`, `setUsername`, `setUrl`, `setNotes`, and
+`setPassword` (or the corresponding projection property setters) to update both
+the explicit field and its live projection. `Entry.setField` also immediately
+refreshes the matching projection, so path lookup observes title changes without
+a conversion or export step. Replacements retain the field's `protectedValue`
+and `protectInMemory` flags. `overrideUrl` is a separate XML element and is not
+an alias for the `URL` string field.
+
+Password values passed to `setPassword` remain caller-owned; the entry retains
+independent copies for its field and projection. `Entry.clone()` likewise owns
+independent values. Removing or disposing an entry disposes its own values;
+clones remain usable. History snapshots are independent entries and are not
+rewritten when the live entry is edited.
 
 ## HOTP and TOTP
 

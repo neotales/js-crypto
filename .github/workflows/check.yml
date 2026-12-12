@@ -29,16 +29,25 @@ jobs:
           mkdir -p "$RUNNER_TEMP/vjs"
           tar -xzf "$RUNNER_TEMP/${archive}" -C "$RUNNER_TEMP/vjs"
           echo "$RUNNER_TEMP/vjs" >> "$GITHUB_PATH"
-      - name: Validate and build
+      - name: Install dependencies and build
         run: |
           vjs --version
           npm ci
+          npm run build
+      - name: Validate package manifests and imports
+        run: |
           vjs eng/npm-imports.test.vts
           vjs eng/check-packages.vts
+      - name: Check and test Deno sources
+        run: |
           deno check jsr/crypto/mod.ts jsr/age/mod.ts jsr/keepass/mod.ts jsr/x509/mod.ts
           deno test jsr/
-          node --test test/node_envelope.test.mjs test/age-buffer.test.mjs
-          npm run build
+      - name: Test Node consumers
+        run: node --test test/*.test.mjs
+      - name: Verify packed offline consumers
+        run: vjs eng/packed-consumer-smoke.vts
+      - name: Verify generated npm files
+        run: |
           if [[ -n "$(git status --porcelain -- npm)" ]]; then
             echo "Generated npm package files are out of date."
             git status --short -- npm

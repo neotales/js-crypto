@@ -69,12 +69,12 @@ export interface Attachment {
 }
 export declare class Entry {
     id: KeePassUuid;
-    title: string;
-    username: string;
-    url: string;
+    private titleValue;
+    private usernameValue;
+    private urlValue;
     overrideUrl: string;
-    notes: string;
-    password: ProtectedValue;
+    private notesValue;
+    private passwordValue;
     iconId: number;
     customIconId: KeePassUuid;
     foregroundColor: KeePassColor;
@@ -89,8 +89,43 @@ export declare class Entry {
     customData: CustomData;
     readonly history: Entry[];
     constructor(title: string, id?: KeePassUuid);
+    get title(): string;
+    set title(value: string);
+    get username(): string;
+    set username(value: string);
+    get url(): string;
+    set url(value: string);
+    get notes(): string;
+    set notes(value: string);
+    get password(): ProtectedValue;
+    set password(value: ProtectedValue);
+    /** Updates the canonical Title field and immediately refreshes path lookup. */
+    setTitle(value: string): void;
+    /** Updates the canonical UserName field and its projection. */
+    setUsername(value: string): void;
+    /** Updates the canonical URL field and its projection. */
+    setUrl(value: string): void;
+    /** Updates the canonical Notes field and its projection. */
+    setNotes(value: string): void;
+    /**
+     * Updates the canonical Password field and live projection with independent
+     * copies. Existing field protection flags are retained and the input remains
+     * caller-owned.
+     */
+    setPassword(value: ProtectedValue): void;
+    private setTextProjection;
     field(key: string): Field | undefined;
+    /**
+     * Takes ownership of `field`, replacing any field with the same key. Known
+     * string fields immediately update their live projection; password projection
+     * receives an independent value copy. Replacing an existing field disposes
+     * the previous field value.
+     */
     setField(field: Field): void;
+    /**
+     * Removes and disposes a field. Removing a standard field also clears its
+     * projection so a later serializer fallback cannot restore the removed value.
+     */
     removeField(key: string): boolean;
     clearHistory(): void;
     clone(): Entry;

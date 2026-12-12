@@ -17,6 +17,8 @@ export declare class SecretBytes {
     clone(): SecretBytes;
     dispose(): void;
     [inspect](): string;
+    /** Returns a diagnostic summary without serializing encrypted storage bytes. */
+    toJSON(): string;
 }
 export declare class SecretString {
     private readonly bytes;
@@ -43,6 +45,8 @@ export declare class ProtectedValue {
     clone(): ProtectedValue;
     dispose(): void;
     [inspect](): string;
+    /** Returns a diagnostic summary; use `revealBytes` for intentional access. */
+    toJSON(): string;
 }
 export { SecretBytes as Secret };
 export { ProtectedValue as SecretValue };

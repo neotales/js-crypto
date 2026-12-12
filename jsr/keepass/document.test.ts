@@ -1,7 +1,5 @@
 import {
-  createInnerStream,
   Database,
-  databaseToSemantic,
   exportXml,
   Field,
   findEntryByPath,
@@ -10,8 +8,9 @@ import {
   MergeStrategy,
   PathOptions,
   ProtectedValue,
-  semanticToDatabase,
 } from "./mod.ts";
+import { databaseToSemantic, semanticToDatabase } from "./xml/model_codec.ts";
+import { createInnerStream } from "./inner_stream.ts";
 import { bytesToBase64 } from "./primitives.ts";
 import { writeEncryptedDatabaseXml } from "./xml/encrypted_writer.ts";
 
@@ -326,6 +325,55 @@ Deno.test("outer custom data stays separate and history limit -1 round-trips", a
     );
 });
 
+Deno.test("Meta Times defaults are omitted; historical non-default values are preserved but not written", async () => {
+  const historicalXml =
+    `<?xml version="1.0"?><KeePassFile><Meta><Times><CreationTime>AAAAAAAAAAA=</CreationTime><LastModificationTime>AAAAAAAAAAA=</LastModificationTime><LastAccessTime>AAAAAAAAAAA=</LastAccessTime><ExpiryTime>AAAAAAAAAAA=</ExpiryTime><LocationChanged>AAAAAAAAAAA=</LocationChanged><Expires>False</Expires><UsageCount>0</UsageCount></Times></Meta><Root><Group><UUID>AAAAAAAAAAAAAAAAAAAAAA==</UUID><Name>Root</Name><Times><CreationTime>AQAAAAAAAAA=</CreationTime></Times><Entry><UUID>AQAAAAAAAAAAAAAAAAAAAA==</UUID><String><Key>Title</Key><Value>Times marker</Value></String><Times><CreationTime>AgAAAAAAAAA=</CreationTime></Times></Entry></Group></Root></KeePassFile>`;
+  const parsed = await importXml(historicalXml);
+  assert(
+    Object.values(parsed.meta.times).every((value) =>
+      value === undefined || value === 0 || value === false
+    ),
+    "historical all-default Meta Times must be accepted",
+  );
+  const plain = new TextDecoder().decode(exportXml(parsed));
+  const metaXml = plain.split("</Meta>", 1)[0];
+  assert(
+    !metaXml.includes("<Times>"),
+    "standard XML must omit non-schema Meta/Times",
+  );
+  assert(
+    plain.includes("<Group>") && plain.includes("<Times>") &&
+      plain.includes("<CreationTime>AQAAAAAAAAA=</CreationTime>") &&
+      plain.includes("<CreationTime>AgAAAAAAAAA=</CreationTime>"),
+    "Group and Entry Times must remain in their schema-valid positions",
+  );
+
+  const nonDefaultXml = historicalXml.replace(
+    "<CreationTime>AAAAAAAAAAA=</CreationTime>",
+    "<CreationTime>AwAAAAAAAAA=</CreationTime>",
+  );
+  const nonDefault = await importXml(nonDefaultXml);
+  assert(
+    nonDefault.meta.times.created === 3,
+    "historical Meta time must remain in memory",
+  );
+  const modeled = semanticToDatabase(nonDefault);
+  assert(
+    modeled.meta.times.created === 3,
+    "model conversion must preserve Meta time",
+  );
+  assertThrows(() => exportXml(nonDefault));
+  const stream = createInnerStream(2, new Uint8Array(32).fill(0x61));
+  try {
+    assertThrows(() =>
+      writeEncryptedDatabaseXml(modeled, stream, "legacy-xml")
+    );
+  } finally {
+    stream.dispose();
+    modeled.dispose();
+  }
+});
+
 Deno.test("encrypted XML writer protects values and preserves version-specific binary references", async () => {
   const key = Uint8Array.from({ length: 64 }, (_, index) => index + 1);
   const database = semanticToDatabase(await importXml(syntheticXml));
@@ -453,6 +501,84 @@ Deno.test("encrypted XML writer protects values and preserves version-specific b
     outerDataStream.dispose();
   }
   database.dispose();
+});
+
+Deno.test("password projection remains owned across field replacement, removal, clone, and save", async () => {
+  const database = semanticToDatabase(await importXml(syntheticXml));
+  const entry = database.root.groups[0].entries[0];
+  const originalField = entry.field("Password");
+  assert(originalField !== undefined, "synthetic password field must exist");
+  const replacement = ProtectedValue.fromText("replacement-synthetic-password");
+  entry.setField(
+    new Field(
+      "Password",
+      replacement,
+      originalField.protectedValue,
+      originalField.protectInMemory,
+    ),
+  );
+  assert(
+    !entry.password.isDisposed,
+    "replacement must not dispose the projection",
+  );
+  assert(
+    entry.password !== entry.field("Password")?.value,
+    "password projection must own bytes independent of the retained field",
+  );
+
+  const replacedCopy = database.copy();
+  const replacedStream = createInnerStream(2, new Uint8Array(32).fill(0x62));
+  let replacedXml: Uint8Array;
+  try {
+    replacedXml = writeEncryptedDatabaseXml(
+      replacedCopy,
+      replacedStream,
+      "legacy-xml",
+    );
+  } finally {
+    replacedStream.dispose();
+  }
+  const replacedReader = createInnerStream(2, new Uint8Array(32).fill(0x62));
+  try {
+    const reloaded = await importXml(replacedXml!, {
+      innerStream: replacedReader,
+    });
+    assert(
+      reloaded.root.groups[0].entries[0].fields.find((field) =>
+        field.key === "Password"
+      )?.value === "replacement-synthetic-password",
+      "replacement field must serialize from the live field",
+    );
+  } finally {
+    replacedReader.dispose();
+    replacedXml!.fill(0);
+    replacedCopy.dispose();
+  }
+
+  const removable = database.root.groups[0].entries[0];
+  assert(
+    removable.removeField("Password"),
+    "password field should be removable",
+  );
+  assert(
+    !removable.password.isDisposed,
+    "removal must leave its projection live",
+  );
+  const removedCopy = database.copy();
+  const removedStream = createInnerStream(2, new Uint8Array(32).fill(0x63));
+  try {
+    const output = writeEncryptedDatabaseXml(
+      removedCopy,
+      removedStream,
+      "legacy-xml",
+    );
+    assert(output.length > 0, "clone after field removal must still serialize");
+    output.fill(0);
+  } finally {
+    removedStream.dispose();
+    removedCopy.dispose();
+    database.dispose();
+  }
 });
 
 Deno.test("XML parser bounds input and nesting and refuses unknown-extension writes", async () => {

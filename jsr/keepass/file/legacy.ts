@@ -1,0 +1,212 @@
+import { createInnerStream } from "../inner_stream.ts";
+import { KeePassError, cancelled, unsupported } from "../errors.ts";
+import type { Database } from "../database.ts";
+import { semanticToDatabase } from "../xml/model_codec.ts";
+import { importXml } from "../xml.ts";
+import { writeEncryptedDatabaseXml } from "../xml/encrypted_writer.ts";
+import {
+  type LegacyDocumentLimits,
+  type LegacySaveSettings,
+  type LegacySaveOptions,
+  readLegacyDocument,
+  writeLegacyDocument,
+} from "../legacy/document.ts";
+
+/** The explicit format opt-in required for legacy database operations. */
+export interface LegacyKdbx3OptIn {
+  readonly allowLegacyKdbx3: true;
+}
+
+export interface LegacyDatabaseReadOptions extends LegacyKdbx3OptIn {
+  readonly limits?: Partial<LegacyDocumentLimits>;
+  readonly signal?: AbortSignal;
+}
+
+export interface LegacyDatabaseWriteOptions extends LegacyKdbx3OptIn {
+  readonly settings?: LegacySaveSettings;
+  /** AES-KDF rounds are required; select a cost appropriate to the caller. */
+  readonly transformRounds?: number;
+  readonly compression?: 0 | 1;
+  readonly innerStreamId?: 2 | 3;
+  readonly blockBytes?: number;
+  readonly limits?: Partial<LegacyDocumentLimits>;
+  readonly signal?: AbortSignal;
+}
+
+/**
+ * Opens a KDBX3.0/3.1 document into the mutable model.
+ *
+ * The caller supplies a 32-byte composite key and must opt into legacy format
+ * handling. Unknown header/XML state is rejected. The returned model contains
+ * no stream key; temporary inner-stream material is wiped on exit. This format
+ * uses legacy CBC and checksums, not authenticated encryption.
+ */
+export async function readLegacyDatabase(
+  input: Uint8Array,
+  compositeKey: Uint8Array,
+  options: LegacyDatabaseReadOptions,
+): Promise<{ database: Database; settings: LegacySaveSettings }> {
+  requireOptIn(options);
+  check(options.signal);
+  let document;
+  try {
+    document = await readLegacyDocument(
+      input,
+      compositeKey,
+      options.limits,
+      options.signal,
+    );
+    check(options.signal);
+  } catch (error) {
+    throw normalizeError(error, options.signal);
+  }
+  const streamKey = document.innerStream.key;
+  const stream = createInnerStream(document.innerStream.id, streamKey);
+  try {
+    if (document.unknownHeaderFields.length > 0) {
+      throw unsupported("unknown KDBX3 header fields cannot be preserved");
+    }
+    const semantic = await importXml(document.xml, {
+      innerStream: stream,
+      legacyBinaryReferences: true,
+    });
+    check(options.signal);
+    if (!semantic.canSaveLosslessly) {
+      throw unsupported("KDBX3 document contains unsupported XML state");
+    }
+    if (semantic.meta.color === "") {
+      semantic.meta.color = undefined;
+    }
+    const database = semanticToDatabase(semantic);
+    try {
+      check(options.signal);
+      return { database, settings: document.saveSettings };
+    } catch (error) {
+      database.dispose();
+      throw error;
+    }
+  } catch (error) {
+    throw normalizeError(error, options.signal);
+  } finally {
+    stream.dispose();
+    streamKey.fill(0);
+    document.innerStream.startBytes.fill(0);
+    document.xml.fill(0);
+    for (const field of document.unknownHeaderFields) field.value.fill(0);
+  }
+}
+
+/**
+ * Writes a KDBX3.1 database using a fresh inner stream and fresh encryption
+ * seeds. Requires the explicit legacy opt-in and a caller-selected AES-KDF
+ * cost. No inner-stream key is returned or accepted from the caller.
+ */
+export async function writeLegacyDatabase(
+  database: Database,
+  compositeKey: Uint8Array,
+  options: LegacyDatabaseWriteOptions,
+): Promise<Uint8Array> {
+  requireOptIn(options);
+  check(options.signal);
+  const settings = options.settings;
+  if (settings !== undefined && settings.version !== "3.1") {
+    throw unsupported("Only KDBX 3.1 save settings are supported.");
+  }
+  const transformRounds = options.transformRounds ?? settings?.transformRounds;
+  if (transformRounds === undefined) {
+    throw unsupported("AES-KDF rounds or preserved save settings are required.");
+  }
+  const innerStreamId = options.innerStreamId ?? settings?.innerStreamId ?? 2;
+  const compression = options.compression ?? settings?.compression ?? 0;
+  const blockBytes = options.blockBytes ?? settings?.blockBytes ?? 1024;
+  const masterSeed = randomBytes(32);
+  const transformSeed = randomBytes(32);
+  const iv = randomBytes(16);
+  const innerStreamKey = randomBytes(32);
+  const streamStartBytes = randomBytes(32);
+  const stream = createInnerStream(innerStreamId, innerStreamKey);
+  let xml: Uint8Array | undefined;
+  try {
+    try {
+      xml = writeEncryptedDatabaseXml(database, stream, "legacy-xml");
+    } finally {
+      stream.dispose();
+    }
+    check(options.signal);
+    const text = new TextDecoder("utf-8", { fatal: true }).decode(xml);
+    if (!text.startsWith('<?xml version="1.0" encoding="utf-8"?><KeePassFile><Meta>')) {
+      throw unsupported("KDBX3 XML writer produced an unexpected document");
+    }
+    const withHeaderHash = new TextEncoder().encode(
+      text.replace("<Meta>", "<Meta><HeaderHash></HeaderHash>"),
+    );
+    const saveOptions: LegacySaveOptions = {
+      compositeKey,
+      masterSeed,
+      transformSeed,
+      transformRounds,
+      iv,
+      innerStreamKey,
+      streamStartBytes,
+      innerStreamId,
+      compression,
+      blockBytes,
+    };
+    try {
+      const output = await writeLegacyDocument(
+        withHeaderHash,
+        saveOptions,
+        options.limits,
+        options.signal,
+      );
+      check(options.signal);
+      return output;
+    } finally {
+      withHeaderHash.fill(0);
+    }
+  } catch (error) {
+    throw normalizeError(error, options.signal);
+  } finally {
+    xml?.fill(0);
+    masterSeed.fill(0);
+    transformSeed.fill(0);
+    iv.fill(0);
+    innerStreamKey.fill(0);
+    streamStartBytes.fill(0);
+  }
+}
+
+function check(signal?: AbortSignal): void {
+  if (signal?.aborted) throw cancelled();
+}
+
+function normalizeError(error: unknown, signal?: AbortSignal): unknown {
+  if (signal?.aborted) return cancelled();
+  if (error instanceof KeePassError) return error;
+  if (error instanceof Error && error.name === "LegacyCodecError") {
+    const code = "code" in error ? error.code : undefined;
+    const kind = code === "TRUNCATED"
+      ? "truncated"
+      : code === "UNSUPPORTED"
+      ? "unsupported"
+      : code === "LIMIT"
+      ? "resource_limit"
+      : code === "CHECKSUM"
+      ? "malformed"
+      : "malformed";
+    return new KeePassError(kind, "Legacy KDBX operation failed.", { cause: error });
+  }
+  return error;
+}
+
+function requireOptIn(options: LegacyKdbx3OptIn): void {
+  if (options?.allowLegacyKdbx3 !== true) {
+    throw unsupported("KDBX3 support requires explicit legacy opt-in");
+  }
+}
+
+function randomBytes(length: number): Uint8Array {
+  const output = new Uint8Array(length);
+  crypto.getRandomValues(output);
+  return output;
+}

@@ -1,7 +1,7 @@
 export type KeePassFailureKind = "truncated" | "malformed" | "unsupported" | "resource_limit" | "authentication" | "invalid_argument" | "cancelled";
 export declare class KeePassError extends Error {
     readonly kind: KeePassFailureKind;
-    constructor(kind: KeePassFailureKind, message: string);
+    constructor(kind: KeePassFailureKind, message: string, options?: ErrorOptions);
 }
 export declare function truncated(): KeePassError;
 export declare function malformed(message?: string): KeePassError;

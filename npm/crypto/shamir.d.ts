@@ -12,6 +12,13 @@ export interface ShamirShare {
  * Threshold and split identity are not encoded or authenticated in each share;
  * retain those facts out of band and authenticate shares independently. GF(256)
  * table lookups and JavaScript execution are not guaranteed constant-time.
+ * With no provider, fresh cryptographically secure Web Crypto entropy is used.
+ * A supplied provider must return fresh, independently generated CSPRNG bytes
+ * on every call; deterministic providers are for tests only. It is called once
+ * per secret byte with `threshold - 1`. Correctly sized, non-overlapping results
+ * transfer to this function and are wiped after copying. A result that overlaps
+ * `secret` or an output share is rejected before wiping to avoid clobbering
+ * caller-owned views.
  */
 export declare function shamirSplit(secret: Bytes, threshold: number, shareCount: number, randomProvider?: (length: number) => Bytes): ShamirShare[];
 /**

@@ -259,8 +259,6 @@ export { KeePassError } from "./errors.ts";
 export { DEFAULT_LIMITS, resolveLimits } from "./limits.ts";
 export type { KeePassLimits } from "./limits.ts";
 export { ProtectedValue } from "./secrets.ts";
-export { createInnerStream, InnerRandomStream } from "./inner_stream.ts";
-export type { InnerStreamId } from "./inner_stream.ts";
 export {
   decodeOtpSecret,
   encodeOtpSecret,
@@ -285,7 +283,22 @@ export type {
   SemanticMeta,
   SemanticXmlOptions,
 } from "./xml.ts";
-export { databaseToSemantic, semanticToDatabase } from "./xml/model_codec.ts";
+export {
+  openDatabase,
+  saveDatabase,
+  type Kdbx4Options,
+  type Kdbx4Profile,
+} from "./file/kdbx4.ts";
+export {
+  readLegacyDatabase,
+  writeLegacyDatabase,
+} from "./file/legacy.ts";
+export type {
+  LegacyDatabaseReadOptions,
+  LegacyDatabaseWriteOptions,
+  LegacyKdbx3OptIn,
+} from "./file/legacy.ts";
+export type { LegacySaveSettings } from "./legacy/document.ts";
 
 function readKdf(bytes: Uint8Array): KdfKind {
   // KDBX VariantDictionary v1: version bytes, typed key/value pairs, terminator.

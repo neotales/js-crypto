@@ -1,0 +1,116 @@
+import { openKdbx4, sealKdbx4 } from "./mod.ts";
+import { exportSemanticXml, importXml } from "../xml.ts";
+import { Buffer } from "node:buffer";
+import assert from "node:assert/strict";
+
+const SEMANTIC_FIXTURE =
+  `<?xml version="1.0" encoding="utf-8"?><KeePassFile><Meta><DatabaseName>Synthetic</DatabaseName></Meta><Root><Group><UUID>AAAAAAAAAAAAAAAAAAAAAA==</UUID><Name>Root</Name><Group><UUID>AQAAAAAAAAAAAAAAAAAAAA==</UUID><Name>Work</Name><Entry><UUID>AgAAAAAAAAAAAAAAAAAAAA==</UUID><String><Key>Title</Key><Value>Example</Value></String><String><Key>UserName</Key><Value>test-user</Value></String><String><Key>Password</Key><Value>synthetic-only</Value></String></Entry></Group></Group></Root></KeePassFile>`;
+
+function equalBytes(actual: Uint8Array, expected: Uint8Array): boolean {
+  return actual.length === expected.length &&
+    actual.every((value, index) => value === expected[index]);
+}
+
+Deno.test("sealKdbx4/openKdbx4: authenticated AES-CBC and AES-KDF synthetic XML roundtrip", async () => {
+  const compositeKey = new Uint8Array(32).fill(0x51);
+  const xml = exportSemanticXml(await importXml(SEMANTIC_FIXTURE));
+  const sealed = await sealKdbx4(xml, {
+    compositeKey,
+    kdf: { kind: "aes-kdf", rounds: 8 },
+    compression: "gzip",
+    binaries: [{ data: Uint8Array.of(1, 2, 3), protected: true }],
+  });
+  const opened = await openKdbx4(sealed, { compositeKey });
+  if (!equalBytes(opened.xml, xml)) {
+    throw new Error("XML bytes changed in transport.");
+  }
+  const semantic = await importXml(opened.xml);
+  if (semantic.root.groups[0]?.name !== "Work") {
+    throw new Error("Semantic fixture did not survive transport.");
+  }
+  if (
+    opened.binaries.length !== 1 || !opened.binaries[0].protected ||
+    !equalBytes(opened.binaries[0].data, Uint8Array.of(1, 2, 3))
+  ) throw new Error("Attachment record changed.");
+  if (sealed.length < 100) {
+    throw new Error("Sealed output is incomplete.");
+  }
+});
+
+Deno.test("sealKdbx4/openKdbx4: authenticated ChaCha20 and Argon2id roundtrip", async () => {
+  const compositeKey = new Uint8Array(32).fill(0x29);
+  const xml = new TextEncoder().encode("<synthetic/>");
+  const sealed = await sealKdbx4(xml, {
+    compositeKey,
+    cipher: "chacha20",
+    kdf: { kind: "argon2id", memoryKiB: 32, iterations: 1, parallelism: 1 },
+  });
+  const opened = await openKdbx4(sealed, { compositeKey });
+  if (!equalBytes(opened.xml, xml)) {
+    throw new Error("XML bytes changed in transport.");
+  }
+});
+
+Deno.test("openKdbx4: refuses altered authenticated ciphertext before decrypting", async () => {
+  const compositeKey = new Uint8Array(32).fill(0x71);
+  const sealed = await sealKdbx4(new TextEncoder().encode("<x/>"), {
+    compositeKey,
+    kdf: { kind: "aes-kdf", rounds: 8 },
+  });
+  sealed[sealed.length - 37] ^= 1;
+  let rejected = false;
+  try {
+    await openKdbx4(sealed, { compositeKey });
+  } catch {
+    rejected = true;
+  }
+  if (!rejected) throw new Error("Altered payload was accepted.");
+});
+
+Deno.test("sealKdbx4/openKdbx4: Argon2d profile roundtrips", async () => {
+  const compositeKey = new Uint8Array(32).fill(0x42);
+  const xml = new TextEncoder().encode("<synthetic/>");
+  const sealed = await sealKdbx4(xml, {
+    compositeKey,
+    cipher: "chacha20",
+    kdf: { kind: "argon2d", memoryKiB: 32, iterations: 1, parallelism: 1 },
+  });
+  const opened = await openKdbx4(sealed, { compositeKey });
+  if (!equalBytes(opened.xml, xml)) {
+    throw new Error("XML bytes changed in Argon2d transport.");
+  }
+});
+
+Deno.test("seal and open snapshot caller buffers before asynchronous KDF work", async () => {
+  const keyBacking = Buffer.alloc(34, 0x26);
+  const compositeKey = keyBacking.subarray(1, 33);
+  const keyCopy = Uint8Array.from(compositeKey);
+  const xmlBacking = Buffer.from("xx<stable/>yy");
+  const xml = xmlBacking.subarray(2, xmlBacking.length - 2);
+  const binaryBacking = Buffer.from([9, 5, 6, 7, 8]);
+  const binary = binaryBacking.subarray(1, 4);
+  const sealing = sealKdbx4(xml, {
+    compositeKey,
+    kdf: { kind: "aes-kdf", rounds: 200_000 },
+    binaries: [{ data: binary, protected: false }],
+  });
+  assert.deepEqual(Uint8Array.from(compositeKey), keyCopy);
+  assert.deepEqual(Uint8Array.from(xml), new TextEncoder().encode("<stable/>"));
+  assert.deepEqual(Uint8Array.from(binary), Uint8Array.of(5, 6, 7));
+  xmlBacking.fill(0);
+  binaryBacking.fill(0);
+  keyBacking.fill(0);
+  const sealed = await sealing;
+  const inputBacking = Buffer.concat([Buffer.from([1, 2]), Buffer.from(sealed), Buffer.from([3, 4])]);
+  const input = inputBacking.subarray(2, inputBacking.length - 2);
+  const openKeyBacking = Buffer.alloc(34, 0x26);
+  const openKey = openKeyBacking.subarray(1, 33);
+  const opening = openKdbx4(input, { compositeKey: openKey });
+  inputBacking.fill(0);
+  openKeyBacking.fill(0);
+  const opened = await opening;
+  if (new TextDecoder().decode(opened.xml) !== "<stable/>" ||
+    !equalBytes(opened.binaries[0].data, Uint8Array.of(5, 6, 7))) {
+    throw new Error("Transport read mutable caller buffers after asynchronous work.");
+  }
+});

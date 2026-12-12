@@ -24,7 +24,7 @@ export class SecretBytes {
     this.nonce = new Uint8Array(12);
     crypto.getRandomValues(this.key);
     crypto.getRandomValues(this.nonce);
-    this.encrypted = plaintext.slice();
+    this.encrypted = Uint8Array.from(plaintext);
     const cipher = new ChaCha20StreamCipher(this.key, this.nonce);
     try {
       cipher.transform(this.encrypted as unknown as Bytes);
@@ -46,7 +46,7 @@ export class SecretBytes {
     if (this.disposed) {
       throw invalidArgument("secret has been disposed");
     }
-    const output = this.encrypted.slice();
+    const output = Uint8Array.from(this.encrypted);
     const cipher = new ChaCha20StreamCipher(this.key, this.nonce);
     try {
       cipher.transform(output as unknown as Bytes);
@@ -66,7 +66,9 @@ export class SecretBytes {
   }
 
   public clone(): SecretBytes {
-    return new SecretBytes(this.reveal(), { onDispose: this.onDispose });
+    return this.withRevealed((value) =>
+      new SecretBytes(value, { onDispose: this.onDispose })
+    );
   }
 
   public dispose(): void {
@@ -80,6 +82,11 @@ export class SecretBytes {
 
   public [inspect](): string {
     return `SecretBytes { length: ${this.plaintextLength}, disposed: ${this.disposed} }`;
+  }
+
+  /** Returns a diagnostic summary without serializing encrypted storage bytes. */
+  public toJSON(): string {
+    return this[inspect]();
   }
 }
 
@@ -175,7 +182,7 @@ export class ProtectedValue {
   }
 
   public clone(): ProtectedValue {
-    return new ProtectedValue(this.revealBytes());
+    return this.value.withRevealed((value) => new ProtectedValue(value));
   }
 
   public dispose(): void {
@@ -184,6 +191,11 @@ export class ProtectedValue {
 
   public [inspect](): string {
     return `ProtectedValue { length: ${this.length}, disposed: ${this.isDisposed} }`;
+  }
+
+  /** Returns a diagnostic summary; use `revealBytes` for intentional access. */
+  public toJSON(): string {
+    return this[inspect]();
   }
 }
 
