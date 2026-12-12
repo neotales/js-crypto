@@ -6,6 +6,8 @@ import {
 } from "age-encryption";
 import { SshRecipient } from "./ssh_recipient.ts";
 
+const maxSshPlaintextBytes = 64 * 1024 * 1024;
+
 /**
  * Generate an age X25519 identity and its corresponding recipient string.
  * Keep the returned identity secret; it is the private decryption key.
@@ -28,17 +30,24 @@ export async function encryptForRecipient(
   return await encrypter.encrypt(plaintext);
 }
 
-/** Encrypt for an OpenSSH ssh-ed25519 or ssh-rsa public key line.
- * This supports classical age v1 SSH recipients only and cannot be combined
- * with post-quantum/hybrid recipients through this API.
+/**
+ * Encrypt for an unadorned OpenSSH ssh-ed25519 or ssh-rsa public key line.
+ * Copies `plaintext` synchronously before any asynchronous work, and rejects
+ * inputs larger than 64 MiB. This supports classical age v1 SSH recipients
+ * only and cannot be combined with post-quantum/hybrid recipients through this
+ * API.
  */
 export async function encryptForSshRecipient(
   plaintext: Uint8Array,
   publicKeyLine: string,
 ): Promise<Uint8Array> {
+  if (plaintext.length > maxSshPlaintextBytes) {
+    throw new RangeError("SSH plaintext exceeds 64 MiB.");
+  }
+  const plaintextSnapshot = Uint8Array.from(plaintext);
   const encrypter = new Encrypter();
   encrypter.addRecipient(await SshRecipient.parse(publicKeyLine));
-  return await encrypter.encrypt(plaintext);
+  return await encrypter.encrypt(plaintextSnapshot);
 }
 
 /** Decrypt an age file using a native age X25519 identity. */

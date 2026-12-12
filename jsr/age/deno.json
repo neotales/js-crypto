@@ -5,7 +5,7 @@
   "imports": {
     "age-encryption": "npm:age-encryption@0.3.1",
     "@noble/ciphers/chacha.js": "npm:@noble/ciphers@2.5.0/chacha.js",
-    "@noble/curves/ed25519.js": "npm:@noble/curves@2.0.1/ed25519.js",
+    "@noble/curves/ed25519.js": "npm:@noble/curves@2.5.0/ed25519.js",
     "@noble/hashes/hkdf.js": "npm:@noble/hashes@2.5.0/hkdf.js",
     "@noble/hashes/sha2.js": "npm:@noble/hashes@2.5.0/sha2.js"
   },

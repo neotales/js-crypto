@@ -1,8 +1,8 @@
-import { Encrypter } from "age-encryption";
-import { SshRecipient } from "../../../jsr/age/ssh_recipient.ts";
+import { encryptForSshRecipient } from "../../../jsr/age/mod.ts";
 
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
+const probeTimeoutMs = 300_000;
 
 Deno.test("JS SSH recipients decrypt with pinned Rust for both algorithms", async () => {
   const targetDir = await Deno.makeTempDir({ prefix: "age-ssh-target-" });
@@ -35,41 +35,67 @@ async function runInterop(
     stderr: "piped",
   }).spawn();
   const stderrPromise = new Response(child.stderr).text();
+  const statusPromise = child.status;
+  let timedOut = false;
+  let exited = false;
+  const timeout = setTimeout(() => {
+    timedOut = true;
+    try {
+      child.kill("SIGKILL");
+    } catch {
+      // The probe may have exited at the timeout boundary.
+    }
+  }, probeTimeoutMs);
   const reader = child.stdout.getReader();
-  let recipientLine: string;
   try {
-    recipientLine = await readLine(reader);
-  } catch {
-    const [status, stderr] = await Promise.all([child.status, stderrPromise]);
-    throw new Error(
-      `Rust ${kind} probe exited before providing a public key (status ${status.code}): ${stderr}`,
-    );
-  }
-  const expectedType = kind === "ed25519" ? "ssh-ed25519" : "ssh-rsa";
-  if (!recipientLine.startsWith(`${expectedType} `)) {
-    throw new Error(
-      `Rust probe did not provide a ${expectedType} public line.`,
-    );
-  }
+    const recipientLine = await readLine(reader);
+    const expectedType = kind === "ed25519" ? "ssh-ed25519" : "ssh-rsa";
+    if (!recipientLine.startsWith(`${expectedType} `)) {
+      throw new Error(
+        `Rust probe did not provide a ${expectedType} public line.`,
+      );
+    }
 
-  const encrypter = new Encrypter();
-  encrypter.addRecipient(await SshRecipient.parse(recipientLine));
-  const plaintext = new Uint8Array([0, 1, 127, 128, 255, 0]);
-  const ciphertext = await encrypter.encrypt(plaintext);
-  const stdin = child.stdin.getWriter();
-  await stdin.write(encoder.encode(`${base64(ciphertext)}\n`));
-  await stdin.close();
+    const backing = new Uint8Array(16);
+    const plaintext = backing.subarray(5, 11);
+    plaintext.set([0, 1, 127, 128, 255, 0]);
+    const expectedPlaintext = Uint8Array.from(plaintext);
+    const encryption = encryptForSshRecipient(plaintext, recipientLine);
+    plaintext.fill(0xa5);
+    const ciphertext = await encryption;
+    const stdin = child.stdin.getWriter();
+    await stdin.write(encoder.encode(`${base64(ciphertext)}\n`));
+    await stdin.close();
 
-  const restoredHex = await readLine(reader);
-  const status = await child.status;
-  const stderr = await stderrPromise;
-  if (!status.success) {
-    throw new Error(`Pinned Rust ${kind} age probe failed: ${stderr}`);
-  }
-  if (restoredHex !== hex(plaintext)) {
-    throw new Error(
-      `Pinned Rust ${kind} implementation restored different plaintext.`,
-    );
+    const restoredHex = await readLine(reader);
+    const [status, stderr] = await Promise.all([statusPromise, stderrPromise]);
+    exited = true;
+    if (timedOut) {
+      throw new Error(`Rust ${kind} probe exceeded ${probeTimeoutMs} ms.`);
+    }
+    if (!status.success) {
+      throw new Error(`Pinned Rust ${kind} age probe failed: ${stderr}`);
+    }
+    if (restoredHex !== hex(expectedPlaintext)) {
+      throw new Error(
+        `Pinned Rust ${kind} implementation restored different plaintext.`,
+      );
+    }
+  } catch (error) {
+    if (timedOut) {
+      throw new Error(`Rust ${kind} probe exceeded ${probeTimeoutMs} ms.`);
+    }
+    throw error;
+  } finally {
+    clearTimeout(timeout);
+    if (!exited) {
+      try {
+        child.kill("SIGKILL");
+      } catch {
+        // The probe may already have exited after reporting an error.
+      }
+      await Promise.allSettled([statusPromise, stderrPromise]);
+    }
   }
 }
 

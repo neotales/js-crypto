@@ -2,7 +2,7 @@
   "version": "5",
   "specifiers": {
     "npm:@noble/ciphers@2.5.0": "2.5.0",
-    "npm:@noble/curves@2.0.1": "2.0.1",
+    "npm:@noble/curves@2.5.0": "2.5.0",
     "npm:@noble/hashes@2.5.0": "2.5.0",
     "npm:age-encryption@0.3.1": "0.3.1"
   },
@@ -16,6 +16,12 @@
         "@noble/hashes@2.0.1"
       ]
     },
+    "@noble/curves@2.5.0": {
+      "integrity": "sha512-5PmvPl+TYtKIANX9oGbLxmwjRI2LDwO4jtu5KdHZxm+jVKpRcs8BGlBj3kZjIPkYnVMyEzEzdSXHtsuhcMuidQ==",
+      "dependencies": [
+        "@noble/hashes@2.5.0"
+      ]
+    },
     "@noble/hashes@2.0.1": {
       "integrity": "sha512-XlOlEbQcE9fmuXxrVTXCTlG2nlRXa9Rj3rr5Ue/+tX+nmkgbX720YHh0VR3hBF9xDvwnb8D2shVGOwNx+ulArw=="
     },
@@ -25,7 +31,7 @@
     "@noble/post-quantum@0.5.4": {
       "integrity": "sha512-leww0zzIirrvwaYMPI9fj6aRIlA/c6Y0/lifQQ1YOOyHEr0MNH3yYpjXeiVG+tWdPps4XxGclFWX2INPO3Yo5w==",
       "dependencies": [
-        "@noble/curves",
+        "@noble/curves@2.0.1",
         "@noble/hashes@2.0.1"
       ]
     },
@@ -36,7 +42,7 @@
       "integrity": "sha512-bYgd7lxM7tEANmb9bXf7xTFB3Qpq+JGKinVSdFh5MV+t2fJJZSTdKhWkvXTFJQGysZd+K9Dt3F+n+4DKazXlnQ==",
       "dependencies": [
         "@noble/ciphers",
-        "@noble/curves",
+        "@noble/curves@2.5.0",
         "@noble/hashes@2.5.0",
         "@noble/post-quantum",
         "@scure/base"
@@ -46,7 +52,7 @@
   "workspace": {
     "dependencies": [
       "npm:@noble/ciphers@2.5.0",
-      "npm:@noble/curves@2.0.1",
+      "npm:@noble/curves@2.5.0",
       "npm:@noble/hashes@2.5.0",
       "npm:age-encryption@0.3.1"
     ]

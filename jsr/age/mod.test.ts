@@ -122,6 +122,19 @@ Deno.test("SSH recipient rejects unsupported and malformed public lines", async 
   );
 });
 
+Deno.test("SSH encryption checks the 64 MiB limit before parsing the recipient", async () => {
+  try {
+    await encryptForSshRecipient(
+      new Uint8Array(64 * 1024 * 1024 + 1),
+      "not a public key",
+    );
+  } catch (error) {
+    if (error instanceof RangeError) return;
+    throw error;
+  }
+  throw new Error("oversized SSH plaintext was not rejected");
+});
+
 Deno.test("age decryption rejects wrong credentials and invalid ciphertext", async () => {
   const plaintext = new Uint8Array([3, 1, 4]);
   const passphraseCiphertext = await encryptWithPassphrase(
