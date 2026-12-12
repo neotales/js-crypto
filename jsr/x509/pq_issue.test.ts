@@ -294,4 +294,3 @@ test("preserves provider rejections and distinguishes signature-length errors", 
   }
   assert(lengthRejected, "incorrect signature length did not produce the documented TypeError");
 });
-
