@@ -174,3 +174,124 @@ test("rejects algorithm mismatch, explicit parameters, invalid lengths and faile
   assert(rejected, "invalid opaque signer result accepted");
 });
 
+test("verifies and encodes one signature snapshot across the asynchronous verifier boundary", async () => {
+  const keys = ml_dsa65.keygen(new Uint8Array(32).fill(14));
+  class ReusedSignature extends Uint8Array {
+    changed = false;
+
+    override [Symbol.iterator](): ArrayIterator<number> {
+      this.mutateAfterCopy();
+      return super[Symbol.iterator]();
+    }
+
+    override slice(start?: number, end?: number): ReusedSignature {
+      this.mutateAfterCopy();
+      return super.slice(start, end) as ReusedSignature;
+    }
+
+    private mutateAfterCopy(): void {
+      if (this.changed) return;
+      this.changed = true;
+      queueMicrotask(() => this.fill(0));
+    }
+  }
+  let providerSignature = new ReusedSignature();
+  const signer = {
+    ...signerFor(keys),
+    sign: (message: Uint8Array) => {
+      providerSignature = new ReusedSignature(ml_dsa65.sign(message, keys.secretKey));
+      return providerSignature;
+    },
+  };
+  const der = await issuePqCertificate(baseOptions(signer));
+  const parsed = parsePqCertificate(der);
+  assert(await verifyPqCertificateSignature(parsed, "mldsa65", keys.publicKey), "encoded signature differs from verified snapshot");
+  assert(parsed.signature.some((byte) => byte !== 0), "provider-owned signature buffer mutation changed returned certificate");
+});
+
+test("snapshots validity, names, SPKIs, and signer semantics before awaiting a provider", async () => {
+  const keys = ml_dsa65.keygen(new Uint8Array(32).fill(15));
+  const options = baseOptions(signerFor(keys));
+  const originalNotBefore = options.notBefore.getTime();
+  const originalTbs: Uint8Array[] = [];
+  let signer: PqCertificateSigner;
+  signer = {
+    ...options.signer,
+    sign: async (message) => {
+      originalTbs.push(message.slice());
+      await Promise.resolve();
+      options.notBefore.setUTCFullYear(2040);
+      options.issuerName.fill(0);
+      options.subjectName.fill(0);
+      options.subjectPublicKeyInfo.fill(0);
+      signer.algorithm = "mldsa87";
+      signer.publicKeyInfo.fill(0);
+      return ml_dsa65.sign(message, keys.secretKey);
+    },
+  };
+  const der = await issuePqCertificate({ ...options, signer });
+  const parsed = parsePqCertificate(der);
+  assert(parsed.signatureAlgorithm === "mldsa65", "provider mutation changed the captured issuer algorithm");
+  assert(await verifyPqCertificateSignature(parsed, "mldsa65", keys.publicKey), "mutated provider inputs changed signed certificate bytes");
+  const encodedTbs = parsed.tbsCertificate;
+  assert(
+    originalTbs.length === 1 && encodedTbs.length === originalTbs[0].length &&
+      encodedTbs.every((byte, index) => byte === originalTbs[0][index]),
+    "returned TBS differs from bytes supplied to provider",
+  );
+  const certificate = AsnConvert.parse(der, Certificate);
+  assert(certificate.tbsCertificate.validity.notBefore.getTime().getTime() === originalNotBefore, "caller mutation changed encoded validity");
+});
+
+test("rejects oversized serial, Name, and SPKI before invoking the signer", async () => {
+  const keys = ml_dsa65.keygen(new Uint8Array(32).fill(16));
+  const signer = signerFor(keys);
+  let signCalls = 0;
+  const countedSigner = { ...signer, sign: (message: Uint8Array) => {
+    signCalls++;
+    return signer.sign(message);
+  } };
+  const options = baseOptions(countedSigner);
+  for (const invalid of [
+    { serialNumber: 1n << 159n },
+    { issuerName: new Uint8Array(16 * 1024 + 1) },
+    { subjectName: new Uint8Array(16 * 1024 + 1) },
+    { subjectPublicKeyInfo: new Uint8Array(4 * 1024 + 1) },
+    { signer: { ...countedSigner, publicKeyInfo: new Uint8Array(4 * 1024 + 1) } },
+  ]) {
+    let rejected = false;
+    try {
+      await issuePqCertificate({ ...options, ...invalid });
+    } catch (error) {
+      rejected = error instanceof TypeError || error instanceof RangeError;
+    }
+    assert(rejected, "oversized encoded input was not rejected");
+  }
+  assert(signCalls === 0, "oversized input reached the opaque signer");
+});
+
+test("preserves provider rejections and distinguishes signature-length errors", async () => {
+  const keys = ml_dsa65.keygen(new Uint8Array(32).fill(17));
+  const providerError = new Error("synthetic provider failure");
+  let propagated = false;
+  try {
+    await issuePqCertificate({
+      ...baseOptions(signerFor(keys)),
+      signer: { ...signerFor(keys), sign: async () => { throw providerError; } },
+    });
+  } catch (error) {
+    propagated = error === providerError;
+  }
+  assert(propagated, "provider rejection was swallowed or replaced");
+
+  let lengthRejected = false;
+  try {
+    await issuePqCertificate({
+      ...baseOptions({ ...signerFor(keys), sign: () => new Uint8Array(1) }),
+    });
+  } catch (error) {
+    lengthRejected = error instanceof TypeError && error.message.includes("must be 3309 bytes");
+  }
+  assert(lengthRejected, "incorrect signature length did not produce the documented TypeError");
+});
+

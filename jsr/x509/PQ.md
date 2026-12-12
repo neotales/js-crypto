@@ -33,14 +33,29 @@ for each parameter set and a separate public ML-DSA-87 certificate fixture.
 Production suitability and target-runtime coverage remain the integrator's
 responsibility.
 
-`pq_issue.ts` issues v3 certificates using the maintained
-`@peculiar/asn1-x509` / `@peculiar/asn1-schema` DER schema implementations and
-an opaque caller-provided ML-DSA signer. Inputs include canonical DER issuer and
-subject Names, a positive serial, validity, declared subject algorithm, DER
-subject SPKI, and a signer with its matching DER public SPKI plus `sign(bytes)`.
-The callback receives the exact serialized TBSCertificate. Its result is checked
-with the pinned ML-DSA verifier before returning the DER certificate. No
-private-key bytes are accepted or handled.
+`pq_issue.ts` is a low-level v3 certificate encoding primitive, not a CA policy
+engine. It accepts canonical issuer and subject Name DER (each at most 16 KiB),
+a positive serial whose DER INTEGER fits in 20 octets, validity, a declared
+subject algorithm, bounded DER SPKI (at most 4 KiB), and an opaque ML-DSA signer.
+These bounds are checked before ASN.1 parsing or integer conversion. It copies
+caller-owned byte inputs and date instants before constructing the certificate.
+
+The signer callback must implement pure FIPS 204 ML-DSA with empty context and
+return exactly the RFC-defined signature length. It receives a mutable copy of
+the exact DER TBSCertificate and may retain or mutate that copy; those actions
+do not change the bytes verified or encoded. The callback's returned signature
+is snapshotted once; that same immutable snapshot is verified and embedded.
+Synchronous throws and asynchronous rejections from the provider propagate.
+Wrong signature type/length throws `TypeError`; a correctly sized signature
+that does not verify throws `Error`. No private-key bytes are accepted or
+handled by this API.
+
+The API takes only an issuer Name and signer SPKI, not an issuer certificate.
+The caller is responsible for checking that the Name and key are bound to the
+intended issuer; that the issuer is authorized as a CA with `keyCertSign`; and
+that the child's validity and subordinate-CA path length fit within the
+issuer's validity and path-length constraints. It does not validate the issuer
+certificate, its signature, a chain, or trust.
 
 For CA certificates, the issuer must be an ML-DSA signer and the subject key
 must also be ML-DSA; the module emits critical Basic Constraints and critical
@@ -48,3 +63,18 @@ Key Usage. For ML-DSA leaves, Key Usage is critical digitalSignature. For
 ML-KEM subjects, Key Usage is critical keyEncipherment only and CA issuance is
 rejected, consistent with RFC 9935. These narrow defaults are not a full
 certificate profile or RFC 5280 path-validation implementation.
+
+### Synthetic in-memory issuance example
+
+This runnable source example creates an ephemeral synthetic self-signed CA
+certificate; it is not a production CA recipe and does not establish trust.
+Production callers must perform the issuer-policy checks above. The private
+key remains in the provider closure and is never supplied to the issuance API.
+Run the complete example from the repository root with:
+
+```sh
+deno run --config jsr/x509/deno.json test/interop/pq-cert/issuance-example.ts
+```
+
+It issues a synthetic CA in memory and demonstrates rejection of a wrong-sized
+provider signature. No keys or certificates are written to disk.

@@ -2,11 +2,16 @@ import "reflect-metadata";
 import type { MlDsaName, MlKemName } from "./pq.ts";
 export type PqSubjectKeyAlgorithm = MlDsaName | MlKemName;
 export interface PqCertificateSigner {
-    /** Pure ML-DSA algorithm used by the signing operation. */
+    /** Pure FIPS 204 ML-DSA variant used by the signing operation, with empty context. */
     algorithm: MlDsaName;
     /** DER SubjectPublicKeyInfo for the public key corresponding to this signer. */
     publicKeyInfo: Uint8Array;
-    /** Opaque signing operation; receives a copy of the exact DER TBSCertificate. */
+    /**
+     * Signs the exact DER TBSCertificate with pure ML-DSA and empty context.
+     * Receives a mutable copy that the provider may retain; mutation does not
+     * change the bytes verified or embedded. Must return the RFC-sized signature
+     * bytes; asynchronous rejection propagates unchanged.
+     */
     sign(message: Uint8Array): Uint8Array | Promise<Uint8Array>;
 }
 export interface IssuePqCertificateOptions {
@@ -34,9 +39,15 @@ export interface IssuePqCertificateOptions {
  *
  * Public subject-key bytes and the signer's DER SPKI are validated against
  * their declared algorithms and RFC key sizes. Only canonical DER Name values
- * are accepted. The signer receives the exact DER-encoded TBSCertificate; its
- * result is checked against the signer SPKI before the certificate is returned.
+ * within documented size bounds are accepted. The signer receives a copy of
+ * the exact DER-encoded TBSCertificate; that same encoding and one snapshot of
+ * the returned signature are verified and embedded in the result.
  * ML-KEM keys are supported only as subject keys and cannot be marked as CAs.
- * Issuance does not validate the issuer certificate or establish a trust chain.
+ *
+ * This is a low-level issuer primitive, not issuer-aware CA policy. The caller
+ * must bind `issuerName` and the signer's public key to the intended issuer,
+ * confirm its CA authorization and keyCertSign usage, enforce its path-length
+ * and validity constraints, and apply any other issuance policy. This function
+ * does not inspect an issuer certificate, validate a chain, or establish trust.
  */
 export declare function issuePqCertificate(options: IssuePqCertificateOptions): Promise<Uint8Array>;

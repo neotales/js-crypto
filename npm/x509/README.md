@@ -45,12 +45,17 @@ family (including RSA); with a caller-provided public key, that algorithm
 option is not used for the subject. Subjects and SAN/EKU collections have
 explicit size bounds, and serials are positive hexadecimal integers within
 the RFC 5280 20-octet limit.
-Post-quantum support is limited to parsing ML-DSA/ML-KEM identifiers and
-verifying one ML-DSA certificate signature with an explicitly supplied issuer
-key. It does not provide ML-KEM operations or certificate-chain validation; see
-[PQ.md](./PQ.md) for the scope and implementation limits. There is no private
-key import, persistent key storage, network access, trust-store integration, or
-revocation checking.
+Post-quantum support includes parsing ML-DSA/ML-KEM identifiers, verifying one
+ML-DSA certificate signature with an explicitly supplied issuer key, and
+`issuePqCertificate`, a low-level certificate-encoding primitive using an
+opaque ML-DSA signer. Issuance does not inspect the issuer certificate or apply
+CA policy: callers must bind the issuer name and key, check CA authorization
+and key usage, and enforce validity and path-length constraints. Neither
+issuance nor signature verification establishes certificate trust or validates
+a chain. ML-KEM operations are not provided. See [PQ.md](./PQ.md) for the
+issuance profile, caller responsibilities, and implementation limits. There
+is no private-key import, persistent key storage, network access, trust-store
+integration, or revocation checking.
 
 ## Synthetic issuance
 
@@ -70,6 +75,9 @@ const { certificate, keys } = await issueCertificate(issuer, issuerKeys.privateK
 if (!keys || keys.privateKey.extractable) throw new Error("Expected an ephemeral nonextractable key");
 console.log(certificate.subject);
 ```
+
+Pre-release source users whose `issueCertificate` returned a bare certificate
+should destructure the current `{ certificate, keys }` result as shown above.
 
 ## Deno
 
@@ -162,6 +170,6 @@ await verifyOpenSshCertificate(certificate, trustedCaPublicKeyBlob, {
 ## Independent interoperability
 
 The opt-in synthetic interoperability check is documented in
-[`test/interop/x509/README.md`](../../test/interop/x509/README.md). It requires
+[`test/interop/x509/README.md`](https://github.com/neotales/js-crypto/blob/dev/test/interop/x509/README.md). It requires
 OpenSSL, Node.js, .NET, and VaelJS and performs no network or trust-store
 operations.

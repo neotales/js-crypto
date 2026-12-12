@@ -1,6 +1,6 @@
 import "reflect-metadata";
 import { AsnConvert, OctetString } from "@peculiar/asn1-schema";
-import { AlgorithmIdentifier, BasicConstraints, Certificate, Extension, Extensions, KeyUsage, KeyUsageFlags, Name, SubjectPublicKeyInfo, TBSCertificate, Validity, Version, } from "@peculiar/asn1-x509";
+import { AlgorithmIdentifier, BasicConstraints, Extension, Extensions, KeyUsage, KeyUsageFlags, Name, SubjectPublicKeyInfo, TBSCertificate, Validity, Version, } from "@peculiar/asn1-x509";
 import { PQ_OIDS, verifyPqCertificateSignature } from "./pq.js";
 const PUBLIC_KEY_LENGTHS = {
     mldsa44: 1312,
@@ -10,12 +10,27 @@ const PUBLIC_KEY_LENGTHS = {
     mlkem768: 1184,
     mlkem1024: 1568,
 };
+const MAX_NAME_DER_BYTES = 16 * 1024;
+const MAX_SPKI_DER_BYTES = 4 * 1024;
+const MAX_SERIAL_VALUE = (1n << 159n) - 1n;
+const SIGNATURE_LENGTHS = {
+    mldsa44: 2420,
+    mldsa65: 3309,
+    mldsa87: 4627,
+};
 function bytesEqual(left, right) {
     return left.length === right.length && left.every((byte, index) => byte === right[index]);
 }
+function snapshotDer(input, label, maxBytes) {
+    if (!(input instanceof Uint8Array) || input.length === 0 || input.length > maxBytes) {
+        throw new TypeError(`${label} must be non-empty DER no larger than ${maxBytes} bytes`);
+    }
+    return Uint8Array.from(input);
+}
 function derName(input, label) {
-    if (!(input instanceof Uint8Array) || input.length === 0)
-        throw new TypeError(`${label} must be non-empty DER`);
+    if (!(input instanceof Uint8Array) || input.length === 0 || input.length > MAX_NAME_DER_BYTES) {
+        throw new TypeError(`${label} must be non-empty DER no larger than ${MAX_NAME_DER_BYTES} bytes`);
+    }
     const name = AsnConvert.parse(input, Name);
     if (!bytesEqual(new Uint8Array(AsnConvert.serialize(name)), input)) {
         throw new TypeError(`${label} must be canonical DER`);
@@ -26,8 +41,8 @@ function algorithmIdentifier(algorithm) {
     return new AlgorithmIdentifier({ algorithm: PQ_OIDS[algorithm] });
 }
 function parseSubjectPublicKeyInfo(algorithm, input) {
-    if (!(input instanceof Uint8Array) || input.length === 0) {
-        throw new TypeError("subjectPublicKeyInfo must be DER SubjectPublicKeyInfo");
+    if (!(input instanceof Uint8Array) || input.length === 0 || input.length > MAX_SPKI_DER_BYTES) {
+        throw new TypeError(`subjectPublicKeyInfo must be DER no larger than ${MAX_SPKI_DER_BYTES} bytes`);
     }
     const info = AsnConvert.parse(input, SubjectPublicKeyInfo);
     if (!bytesEqual(new Uint8Array(AsnConvert.serialize(info)), input)) {
@@ -49,8 +64,9 @@ function parseSignerInfo(signer) {
     if (!["mldsa44", "mldsa65", "mldsa87"].includes(signer.algorithm)) {
         throw new TypeError("Signer algorithm must be ML-DSA-44, ML-DSA-65, or ML-DSA-87");
     }
-    if (!(signer.publicKeyInfo instanceof Uint8Array) || signer.publicKeyInfo.length === 0) {
-        throw new TypeError("Signer publicKeyInfo must be DER SubjectPublicKeyInfo");
+    if (!(signer.publicKeyInfo instanceof Uint8Array) || signer.publicKeyInfo.length === 0 ||
+        signer.publicKeyInfo.length > MAX_SPKI_DER_BYTES) {
+        throw new TypeError(`Signer publicKeyInfo must be DER no larger than ${MAX_SPKI_DER_BYTES} bytes`);
     }
     const info = AsnConvert.parse(signer.publicKeyInfo, SubjectPublicKeyInfo);
     if (!bytesEqual(new Uint8Array(AsnConvert.serialize(info)), signer.publicKeyInfo)) {
@@ -70,15 +86,23 @@ function positiveSerial(serialNumber) {
     if (typeof serialNumber !== "bigint" || serialNumber <= 0n) {
         throw new TypeError("serialNumber must be a positive bigint");
     }
+    if (serialNumber > MAX_SERIAL_VALUE)
+        throw new RangeError("serialNumber exceeds the 20-octet RFC 5280 limit");
     const encoded = [];
     for (let value = serialNumber; value > 0n; value >>= 8n)
         encoded.unshift(Number(value & 0xffn));
-    if ((encoded.length + ((encoded[0] & 0x80) ? 1 : 0)) > 20) {
-        throw new RangeError("serialNumber exceeds the 20-octet RFC 5280 limit");
-    }
     if (encoded[0] & 0x80)
         encoded.unshift(0);
     return Uint8Array.from(encoded).buffer;
+}
+function der(tag, content) {
+    if (content.length < 128)
+        return Uint8Array.from([tag, content.length, ...content]);
+    const lengthBytes = [];
+    for (let length = content.length; length > 0; length = Math.floor(length / 256)) {
+        lengthBytes.unshift(length & 0xff);
+    }
+    return Uint8Array.from([tag, 0x80 | lengthBytes.length, ...lengthBytes, ...content]);
 }
 function certificateExtensions(subjectAlgorithm, isCa, pathLength) {
     const extensions = [];
@@ -108,12 +132,24 @@ function certificateExtensions(subjectAlgorithm, isCa, pathLength) {
  *
  * Public subject-key bytes and the signer's DER SPKI are validated against
  * their declared algorithms and RFC key sizes. Only canonical DER Name values
- * are accepted. The signer receives the exact DER-encoded TBSCertificate; its
- * result is checked against the signer SPKI before the certificate is returned.
+ * within documented size bounds are accepted. The signer receives a copy of
+ * the exact DER-encoded TBSCertificate; that same encoding and one snapshot of
+ * the returned signature are verified and embedded in the result.
  * ML-KEM keys are supported only as subject keys and cannot be marked as CAs.
- * Issuance does not validate the issuer certificate or establish a trust chain.
+ *
+ * This is a low-level issuer primitive, not issuer-aware CA policy. The caller
+ * must bind `issuerName` and the signer's public key to the intended issuer,
+ * confirm its CA authorization and keyCertSign usage, enforce its path-length
+ * and validity constraints, and apply any other issuance policy. This function
+ * does not inspect an issuer certificate, validate a chain, or establish trust.
  */
 export async function issuePqCertificate(options) {
+    if (!options.signer || typeof options.signer.sign !== "function") {
+        throw new TypeError("A signer with an opaque sign method is required");
+    }
+    if (!["mldsa44", "mldsa65", "mldsa87"].includes(options.signer.algorithm)) {
+        throw new TypeError("Signer algorithm must be ML-DSA-44, ML-DSA-65, or ML-DSA-87");
+    }
     if (options.isCertificateAuthority !== undefined && typeof options.isCertificateAuthority !== "boolean") {
         throw new TypeError("isCertificateAuthority must be a boolean");
     }
@@ -121,49 +157,66 @@ export async function issuePqCertificate(options) {
     if (options.subjectKeyAlgorithm.startsWith("mlkem") && isCa) {
         throw new TypeError("ML-KEM subject keys cannot be issued as certificate authorities");
     }
+    const signer = options.signer;
+    const signerAlgorithm = signer.algorithm;
+    const signerPublicKeyInfo = snapshotDer(signer.publicKeyInfo, "Signer publicKeyInfo", MAX_SPKI_DER_BYTES);
+    const sign = signer.sign;
+    const subjectAlgorithm = options.subjectKeyAlgorithm;
+    const issuerNameBytes = snapshotDer(options.issuerName, "issuerName", MAX_NAME_DER_BYTES);
+    const subjectNameBytes = snapshotDer(options.subjectName, "subjectName", MAX_NAME_DER_BYTES);
+    const subjectSpkiBytes = snapshotDer(options.subjectPublicKeyInfo, "subjectPublicKeyInfo", MAX_SPKI_DER_BYTES);
+    const notBefore = options.notBefore instanceof Date ? new Date(options.notBefore.getTime()) : options.notBefore;
+    const notAfter = options.notAfter instanceof Date ? new Date(options.notAfter.getTime()) : options.notAfter;
+    const serialNumber = options.serialNumber;
     if (options.pathLength !== undefined &&
         (!isCa || !Number.isSafeInteger(options.pathLength) || options.pathLength < 0)) {
         throw new TypeError("pathLength requires an ML-DSA CA certificate and a non-negative safe integer");
     }
-    if (!(options.notBefore instanceof Date) || !(options.notAfter instanceof Date) ||
-        !Number.isFinite(options.notBefore.getTime()) || !Number.isFinite(options.notAfter.getTime()) ||
-        options.notAfter <= options.notBefore) {
+    if (!(notBefore instanceof Date) || !(notAfter instanceof Date) ||
+        !Number.isFinite(notBefore.getTime()) || !Number.isFinite(notAfter.getTime()) || notAfter <= notBefore) {
         throw new TypeError("Certificate validity dates must be valid and notAfter must follow notBefore");
     }
-    const issuer = derName(options.issuerName, "issuerName");
-    const subject = derName(options.subjectName, "subjectName");
-    const subjectPublicKey = parseSubjectPublicKeyInfo(options.subjectKeyAlgorithm, options.subjectPublicKeyInfo);
-    const issuerPublicKey = parseSignerInfo(options.signer);
-    const signingAlgorithm = algorithmIdentifier(options.signer.algorithm);
-    const extensions = certificateExtensions(options.subjectKeyAlgorithm, isCa, options.pathLength);
+    const serial = positiveSerial(serialNumber);
+    const issuer = derName(issuerNameBytes, "issuerName");
+    const subject = derName(subjectNameBytes, "subjectName");
+    const subjectPublicKey = parseSubjectPublicKeyInfo(subjectAlgorithm, subjectSpkiBytes);
+    const stableSigner = {
+        algorithm: signerAlgorithm,
+        publicKeyInfo: signerPublicKeyInfo,
+        sign: (message) => sign.call(signer, message),
+    };
+    const issuerPublicKey = parseSignerInfo(stableSigner);
+    const signingAlgorithm = algorithmIdentifier(signerAlgorithm);
+    const encodedAlgorithm = new Uint8Array(AsnConvert.serialize(signingAlgorithm));
+    const extensions = certificateExtensions(subjectAlgorithm, isCa, options.pathLength);
     const tbs = new TBSCertificate({
         version: Version.v3,
-        serialNumber: positiveSerial(options.serialNumber),
+        serialNumber: serial,
         signature: signingAlgorithm,
         issuer,
-        validity: new Validity({ notBefore: options.notBefore, notAfter: options.notAfter }),
+        validity: new Validity({ notBefore, notAfter }),
         subject,
         subjectPublicKeyInfo: subjectPublicKey.info,
         extensions,
     });
     const encodedTbs = new Uint8Array(AsnConvert.serialize(tbs));
-    const signature = await options.signer.sign(encodedTbs.slice());
-    if (!(signature instanceof Uint8Array))
+    const providerSignature = await stableSigner.sign(encodedTbs.slice());
+    if (!(providerSignature instanceof Uint8Array))
         throw new TypeError("Signer must return signature bytes");
+    if (providerSignature.length !== SIGNATURE_LENGTHS[signerAlgorithm]) {
+        throw new TypeError(`${signerAlgorithm} signature must be ${SIGNATURE_LENGTHS[signerAlgorithm]} bytes`);
+    }
+    const signature = Uint8Array.from(providerSignature);
     const parsedSignature = {
-        signatureAlgorithm: options.signer.algorithm,
-        subjectPublicKeyAlgorithm: options.subjectKeyAlgorithm,
+        signatureAlgorithm: signerAlgorithm,
+        subjectPublicKeyAlgorithm: subjectAlgorithm,
         tbsCertificate: encodedTbs,
-        signature: Uint8Array.from(signature),
-        subjectPublicKey: subjectPublicKey.rawKey,
+        signature,
+        subjectPublicKey: subjectPublicKey.rawKey.slice(),
     };
-    if (!await verifyPqCertificateSignature(parsedSignature, options.signer.algorithm, issuerPublicKey)) {
+    if (!await verifyPqCertificateSignature(parsedSignature, signerAlgorithm, issuerPublicKey)) {
         throw new Error("Signer output did not verify against its declared public key");
     }
-    const certificate = new Certificate({
-        tbsCertificate: tbs,
-        signatureAlgorithm: signingAlgorithm,
-        signatureValue: Uint8Array.from(signature).buffer,
-    });
-    return new Uint8Array(AsnConvert.serialize(certificate));
+    const signatureBits = der(0x03, Uint8Array.from([0, ...signature]));
+    return der(0x30, Uint8Array.from([...encodedTbs, ...encodedAlgorithm, ...signatureBits]));
 }
