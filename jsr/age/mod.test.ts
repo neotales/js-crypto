@@ -2,6 +2,7 @@ import {
   decryptWithIdentity,
   decryptWithPassphrase,
   encryptForRecipient,
+  encryptForSshRecipient,
   encryptWithPassphrase,
   generateX25519KeyPair,
   generateHybridKeyPair,
@@ -58,6 +59,59 @@ Deno.test("age X25519 encryption round-trips arbitrary binary data", async () =>
   const ciphertext = await encryptForRecipient(plaintext, recipient);
 
   assertBytesEqual(await decryptWithIdentity(ciphertext, identity), plaintext);
+});
+
+Deno.test("SSH Ed25519 recipient encrypts a public synthetic RFC 8032 key", async () => {
+  const key = Uint8Array.from(
+    "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a".match(
+      /../g,
+    )!,
+    (byte) => Number.parseInt(byte, 16),
+  );
+  const kind = new TextEncoder().encode("ssh-ed25519");
+  const wire = new Uint8Array(4 + kind.length + 4 + key.length);
+  const view = new DataView(wire.buffer);
+  view.setUint32(0, kind.length);
+  wire.set(kind, 4);
+  view.setUint32(4 + kind.length, key.length);
+  wire.set(key, 8 + kind.length);
+  let binary = "";
+  for (const byte of wire) binary += String.fromCharCode(byte);
+  const line = `ssh-ed25519 ${btoa(binary)} public-test-key`;
+  const ciphertext = await encryptForSshRecipient(
+    new Uint8Array([4, 0, 255]),
+    line,
+  );
+  const header = new TextDecoder().decode(ciphertext);
+  // Fingerprint is SHA-256(SSH wire blob)[0..4], base64url/raw age stanza
+  // argument encoding as produced by the Rust age implementation.
+  if (!header.includes("-> ssh-ed25519 bbXpuA ")) {
+    throw new Error("age SSH Ed25519 stanza was not emitted");
+  }
+});
+
+Deno.test("SSH RSA recipient imports and encrypts to a public synthetic Rust fixture key", async () => {
+  const line =
+    "ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABAQC4zv3zpuRJx48i975a6JCS25CtCNny66hqentE2MPaAqxfh1jkuDh04XZkgvyIaICIy/zYMyjCGECq0OgeVJU9iCxdLJu/qvR2l4p8d+gSalftTtBHJDIPKUvzhN4u9pYixsul3bnRKQG5XJGVNRXCZ3hVaAmpjwGuXAytXUj8tCRbbcB4umvnA4EFr6vv7YrZJwvW2EzDopSOBgioMn/M0+lvDBvegDswa0LXFEV2wwGNoZf1u2XqO4TaI+GKtqxsqgPQBYkLfKaFdG85PNn9fK/OyB9Cy5+rwvdvDb8QxtC2TLmil+NH5ixhzOr0xx//JmlAXYi1rKpclcSQxvq/ public-test-key";
+  const ciphertext = await encryptForSshRecipient(
+    new Uint8Array([0, 7, 255]),
+    line,
+  );
+  const header = new TextDecoder().decode(ciphertext);
+  if (!header.includes("-> ssh-rsa ")) {
+    throw new Error("age SSH RSA stanza was not emitted");
+  }
+});
+
+Deno.test("SSH recipient rejects unsupported and malformed public lines", async () => {
+  await assertRejects(
+    () => encryptForSshRecipient(new Uint8Array([1]), "ssh-rsa not-base64"),
+    "invalid SSH public line unexpectedly accepted",
+  );
+  await assertRejects(
+    () => encryptForSshRecipient(new Uint8Array([1]), "ssh-ed448 AAAA"),
+    "unsupported SSH algorithm unexpectedly accepted",
+  );
 });
 
 Deno.test("age decryption rejects wrong credentials and invalid ciphertext", async () => {

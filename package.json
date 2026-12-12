@@ -7,6 +7,9 @@
     "build": "vjs eng/build.vts && tsc --target ES2022 --module ES2022 --moduleResolution bundler --rewriteRelativeImportExtensions --declaration --strict --skipLibCheck --rootDir jsr --outDir npm jsr/crypto/mod.ts jsr/age/mod.ts jsr/keepass/mod.ts jsr/x509/mod.ts"
   },
   "devDependencies": {
+    "@noble/ciphers": "2.5.0",
+    "@noble/curves": "2.0.1",
+    "@noble/hashes": "2.0.1",
     "age-encryption": "0.3.1",
     "@peculiar/asn1-schema": "3.1.0",
     "@peculiar/asn1-x509": "3.1.0",
