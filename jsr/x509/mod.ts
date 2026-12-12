@@ -67,17 +67,20 @@ export interface CertificateRequestOptions extends SyntheticKeyOptions {
   keyUsages?: number;
   /** Extended key usage OIDs. */
   extendedKeyUsages?: readonly string[];
-  /** OCSP responder URI access locations for the Authority Information Access extension. */
+  /** OCSP absolute ASCII URIs (max 2048 characters; no whitespace or controls), encoded without fetching. */
   ocspUrls?: readonly string[];
-  /** CA issuer certificate URI access locations for Authority Information Access. */
+  /** CA Issuers absolute ASCII URIs (same bounds as `ocspUrls`), encoded without fetching. */
   caIssuerUrls?: readonly string[];
-  /** Certificate policy OIDs. Policy qualifiers are not supported. */
+  /** Up to 100 unique dotted-decimal policy OIDs (max 128 characters); policy qualifiers are unsupported. */
   certificatePolicies?: readonly string[];
-  /** At most 100 custom extensions, each with a unique non-reserved OID and one DER value <= 1 MiB. */
+  /** Up to 100 unique non-reserved extensions; each value <= 1 MiB, with 2 MiB aggregate extension payload. */
   extraExtensions?: readonly DerExtensionInput[];
 }
 
-/** One custom X.509 extension; `value` is copied and encoded unchanged inside extnValue. */
+/**
+ * One custom extension. `value` is copied unchanged and must be one definite-length TLV with
+ * canonical length encoding and no trailing bytes; its tag, nested structure, and schema are not validated.
+ */
 export interface DerExtensionInput {
   oid: string;
   critical?: boolean;
@@ -90,6 +93,9 @@ const MAX_EKU_COUNT = 100;
 const MAX_OID_LENGTH = 128;
 const MAX_EXTENSION_ITEMS = 100;
 const MAX_CUSTOM_EXTENSION_BYTES = 1024 * 1024;
+const MAX_AGGREGATE_EXTENSION_BYTES = 2 * 1024 * 1024;
+const MAX_AIA_URI_LENGTH = 2048;
+const ABSOLUTE_ASCII_URI = /^[A-Za-z][A-Za-z0-9+.-]*:(?:[A-Za-z0-9\-._~:/?#[\]@!$&'()*+,;=]|%[0-9A-Fa-f]{2})+$/u;
 const RESERVED_EXTENSION_OIDS = new Set([
   "2.5.29.19",
   "2.5.29.15",
@@ -168,8 +174,10 @@ function extensionValue(options: CertificateRequestOptions): Extension[] {
     custom.length > MAX_EXTENSION_ITEMS) {
     throw new RangeError(`An extension collection may contain at most ${MAX_EXTENSION_ITEMS} entries`);
   }
-  if ([...ocsp, ...issuers].some((url) => !url || !/^[\x00-\x7f]+$/u.test(url))) {
-    throw new TypeError("AIA URI values must be non-empty ASCII strings");
+  if ([...ocsp, ...issuers].some((url) =>
+    url.length > MAX_AIA_URI_LENGTH || !ABSOLUTE_ASCII_URI.test(url)
+  )) {
+    throw new TypeError(`AIA values must be absolute ASCII URIs of at most ${MAX_AIA_URI_LENGTH} characters with no whitespace or controls`);
   }
   if (ocsp.length || issuers.length) {
     const descriptions = [
@@ -181,6 +189,9 @@ function extensionValue(options: CertificateRequestOptions): Extension[] {
   if (policies.length) {
     if (policies.some((oid) => !isValidOid(oid))) {
       throw new TypeError("Each certificate policy must be a dotted-decimal object identifier of at most 128 characters");
+    }
+    if (new Set(policies).size !== policies.length) {
+      throw new TypeError("Certificate policy OIDs must be unique");
     }
     result.push(new Extension("2.5.29.32", false, ownedArrayBuffer(derSequence(policies.map((oid) => derSequence([oidDer(oid)]))))));
   }
@@ -201,7 +212,68 @@ function extensionValue(options: CertificateRequestOptions): Extension[] {
     if (known.has(extension.type)) throw new TypeError("Duplicate extension OID");
     known.add(extension.type);
   }
+  assertAggregateExtensionSize(result);
   return result;
+}
+
+function assertAggregateExtensionSize(extensions: readonly Extension[]): void {
+  const aggregateSize = extensions.reduce((size, extension) => size + extension.value.byteLength, 0);
+  if (aggregateSize > MAX_AGGREGATE_EXTENSION_BYTES) {
+    throw new RangeError(`Aggregate extension payload must not exceed ${MAX_AGGREGATE_EXTENSION_BYTES} bytes`);
+  }
+}
+
+function snapshotRequestOptions<T extends CertificateRequestOptions>(options: T): T {
+  if ((options.dnsNames?.length ?? 0) + (options.ipAddresses?.length ?? 0) > MAX_SAN_COUNT ||
+    (options.extendedKeyUsages?.length ?? 0) > MAX_EKU_COUNT ||
+    (options.ocspUrls?.length ?? 0) + (options.caIssuerUrls?.length ?? 0) > MAX_EXTENSION_ITEMS ||
+    (options.certificatePolicies?.length ?? 0) > MAX_EXTENSION_ITEMS) {
+    throw new RangeError(`An extension collection may contain at most ${MAX_EXTENSION_ITEMS} entries`);
+  }
+  if (options.dnsNames?.some((name) => !name || name.length > 253)) {
+    throw new RangeError("DNS SAN values must contain 1 to 253 characters");
+  }
+  if (options.ipAddresses?.some((address) => !address || address.length > 45)) {
+    throw new RangeError("IP SAN values must contain 1 to 45 characters");
+  }
+  if (options.extendedKeyUsages?.some((oid) => oid.length > MAX_OID_LENGTH) ||
+    options.certificatePolicies?.some((oid) => oid.length > MAX_OID_LENGTH)) {
+    throw new RangeError(`Extension OIDs must not exceed ${MAX_OID_LENGTH} characters`);
+  }
+  const aiaUris = [...(options.ocspUrls ?? []), ...(options.caIssuerUrls ?? [])];
+  if (aiaUris.some((url) =>
+    url.length > MAX_AIA_URI_LENGTH || !ABSOLUTE_ASCII_URI.test(url)
+  )) {
+    throw new TypeError(`AIA values must be absolute ASCII URIs of at most ${MAX_AIA_URI_LENGTH} characters with no whitespace or controls`);
+  }
+  const custom = options.extraExtensions ?? [];
+  if (custom.length > MAX_EXTENSION_ITEMS) {
+    throw new RangeError(`An extension collection may contain at most ${MAX_EXTENSION_ITEMS} entries`);
+  }
+  let customBytes = 0;
+  for (const item of custom) {
+    if (item.value.length > MAX_CUSTOM_EXTENSION_BYTES) {
+      throw new RangeError(`Custom extension DER values must not exceed ${MAX_CUSTOM_EXTENSION_BYTES} bytes`);
+    }
+    customBytes += item.value.length;
+    if (customBytes > MAX_AGGREGATE_EXTENSION_BYTES) {
+      throw new RangeError(`Aggregate extension payload must not exceed ${MAX_AGGREGATE_EXTENSION_BYTES} bytes`);
+    }
+  }
+  return {
+    ...options,
+    dnsNames: options.dnsNames === undefined ? undefined : Array.from(options.dnsNames),
+    ipAddresses: options.ipAddresses === undefined ? undefined : Array.from(options.ipAddresses),
+    extendedKeyUsages: options.extendedKeyUsages === undefined ? undefined : Array.from(options.extendedKeyUsages),
+    ocspUrls: options.ocspUrls === undefined ? undefined : Array.from(options.ocspUrls),
+    caIssuerUrls: options.caIssuerUrls === undefined ? undefined : Array.from(options.caIssuerUrls),
+    certificatePolicies: options.certificatePolicies === undefined ? undefined : Array.from(options.certificatePolicies),
+    extraExtensions: custom.map((extension) => ({
+      oid: extension.oid,
+      critical: extension.critical,
+      value: Uint8Array.from(extension.value),
+    })),
+  };
 }
 
 function isValidOid(oid: string): boolean {
@@ -303,7 +375,6 @@ function validateRequestExtensions(options: CertificateRequestOptions): void {
   )) {
     throw new TypeError("Each EKU must be a dotted-decimal object identifier of at most 128 characters");
   }
-  extensionValue(options);
 }
 
 function algorithmParams(algorithm: CertificateAlgorithm): EcKeyGenParams | RsaHashedKeyGenParams | Algorithm {
@@ -370,6 +441,7 @@ function requestExtensions(options: CertificateRequestOptions): Extension[] {
   if (options.extendedKeyUsages?.length) {
     extensions.push(new ExtendedKeyUsageExtension([...options.extendedKeyUsages]));
   }
+  assertAggregateExtensionSize(extensions);
   return extensions;
 }
 
@@ -385,6 +457,7 @@ function subjectIdentityExtensions(options: CertificateRequestOptions): Extensio
   if (options.extendedKeyUsages?.length) {
     extensions.push(new ExtendedKeyUsageExtension([...options.extendedKeyUsages]));
   }
+  assertAggregateExtensionSize(extensions);
   return extensions;
 }
 
@@ -395,6 +468,7 @@ export async function generateSyntheticKeyPair(options: SyntheticKeyOptions = {}
 
 /** Creates a self-signed CA certificate using an ephemeral nonextractable key. */
 export async function createCertificateAuthority(options: CertificateAuthorityOptions): Promise<{ certificate: X509Certificate; keys: CryptoKeyPair }> {
+  options = snapshotRequestOptions(options);
   const validityMs = validateCertificateOptions(options);
   if (options.pathLength !== undefined &&
     (!Number.isInteger(options.pathLength) || options.pathLength < 0)) {
@@ -403,6 +477,12 @@ export async function createCertificateAuthority(options: CertificateAuthorityOp
   if (((options.keyUsages ?? 32) & 32) === 0) {
     throw new TypeError("CA key usage must include keyCertSign");
   }
+  const extensions = [
+    new BasicConstraintsExtension(true, options.pathLength, true),
+    new KeyUsagesExtension(options.keyUsages ?? 32, true),
+    ...subjectIdentityExtensions(options),
+  ];
+  assertAggregateExtensionSize(extensions);
   const algorithm = options.algorithm ?? "ECDSA";
   const keys = await createKeyPair(algorithm);
   const now = new Date();
@@ -413,21 +493,27 @@ export async function createCertificateAuthority(options: CertificateAuthorityOp
     notBefore: now,
     notAfter: new Date(now.getTime() + validityMs),
     signingAlgorithm: signingAlgorithm(algorithm),
-    extensions: [
-      new BasicConstraintsExtension(true, options.pathLength, true),
-      new KeyUsagesExtension(options.keyUsages ?? 32, true),
-      ...subjectIdentityExtensions(options),
-    ],
+    extensions,
   });
   return { certificate, keys };
 }
 
-/** Issues a certificate after checking issuer CA constraints and key usage. The issuer key match is checked after signing; the issuer certificate's own signature and path are not validated. */
+/** Issues from a snapshot of options and DER buffers after checking issuer CA constraints and key usage. The issuer key match is checked after signing; the issuer certificate's own signature and path are not validated. */
 export async function issueCertificate(
   issuer: X509Certificate,
   issuerPrivateKey: CryptoKey,
   options: CertificateOptions,
 ): Promise<{ certificate: X509Certificate; keys?: CryptoKeyPair }> {
+  const prepared = prepareIssueOptions(options);
+  return await issueCertificatePrepared(issuer, issuerPrivateKey, prepared.options, prepared.validityMs, prepared.extensions);
+}
+
+function prepareIssueOptions(input: CertificateOptions): {
+  options: CertificateOptions;
+  validityMs: number;
+  extensions: Extension[];
+} {
+  const options = snapshotRequestOptions(input);
   const validityMs = validateCertificateOptions(options);
   if (!options.isCertificateAuthority && options.pathLength !== undefined) {
     throw new TypeError("pathLength is only valid when issuing a CA certificate");
@@ -436,20 +522,47 @@ export async function issueCertificate(
     ((options.keyUsages ?? 1) & KeyUsageFlags.keyCertSign) !== 0) {
     throw new TypeError("keyCertSign usage is only valid when issuing a CA certificate");
   }
+  if (options.isCertificateAuthority) {
+    if (!Number.isInteger(options.pathLength) || options.pathLength! < 0) {
+      throw new RangeError("Intermediate CA issuance requires a non-negative path length");
+    }
+    if (((options.keyUsages ?? KeyUsageFlags.keyCertSign) & KeyUsageFlags.keyCertSign) === 0) {
+      throw new TypeError("CA key usage must include keyCertSign");
+    }
+  }
+  const identityExtensions = options.isCertificateAuthority
+    ? subjectIdentityExtensions(options)
+    : requestExtensions(options);
+  const extensions = [
+    new BasicConstraintsExtension(
+      options.isCertificateAuthority ?? false,
+      options.pathLength,
+      options.isCertificateAuthority ?? false,
+    ),
+    ...(options.isCertificateAuthority
+      ? [new KeyUsagesExtension(options.keyUsages ?? KeyUsageFlags.keyCertSign, true)]
+      : []),
+    ...identityExtensions,
+  ];
+  assertAggregateExtensionSize(extensions);
+  return { options, validityMs, extensions };
+}
+
+async function issueCertificatePrepared(
+  issuer: X509Certificate,
+  issuerPrivateKey: CryptoKey,
+  options: CertificateOptions,
+  validityMs: number,
+  extensions: Extension[],
+): Promise<{ certificate: X509Certificate; keys?: CryptoKeyPair }> {
   const constraints = issuer.getExtension(BasicConstraintsExtension);
   const issuerUsage = issuer.getExtension(KeyUsagesExtension);
   if (!constraints?.ca || !issuerUsage || !(issuerUsage.usages & KeyUsageFlags.keyCertSign)) {
     throw new TypeError("Issuer must have CA basic constraints and keyCertSign usage");
   }
   if (options.isCertificateAuthority) {
-    if (!Number.isInteger(options.pathLength) || options.pathLength! < 0) {
-      throw new RangeError("Intermediate CA issuance requires a non-negative path length");
-    }
     if (constraints.pathLength !== undefined && options.pathLength! >= constraints.pathLength) {
       throw new RangeError("Intermediate CA path length must be less than the issuer path length");
-    }
-    if (((options.keyUsages ?? KeyUsageFlags.keyCertSign) & KeyUsageFlags.keyCertSign) === 0) {
-      throw new TypeError("CA key usage must include keyCertSign");
     }
   }
   if (issuerPrivateKey.type !== "private" || issuerPrivateKey.extractable) {
@@ -473,19 +586,7 @@ export async function issueCertificate(
     notBefore: now,
     notAfter: new Date(requestedEnd),
     signingAlgorithm: signingAlgorithmForKey(issuerPrivateKey),
-    extensions: [
-      new BasicConstraintsExtension(
-        options.isCertificateAuthority ?? false,
-        options.pathLength,
-        options.isCertificateAuthority ?? false,
-      ),
-      ...(options.isCertificateAuthority
-        ? [
-          new KeyUsagesExtension(options.keyUsages ?? KeyUsageFlags.keyCertSign, true),
-          ...subjectIdentityExtensions(options),
-        ]
-        : requestExtensions(options)),
-    ],
+    extensions,
   });
   if (!await verifyCertificateSignature(certificate, issuer)) {
     throw new TypeError("Issuer private key does not match issuer certificate public key");
@@ -495,18 +596,20 @@ export async function issueCertificate(
 
 /** Creates a self-signed PKCS#10 CSR using a fresh nonextractable private key. */
 export async function createCertificateRequest(options: CertificateRequestOptions): Promise<{ request: Pkcs10CertificateRequest; keys: CryptoKeyPair }> {
+  options = snapshotRequestOptions(options);
   if (!options.subject.trim()) throw new TypeError("Certificate subject must not be empty");
   if (options.subject.length > MAX_SUBJECT_LENGTH) {
     throw new RangeError(`Certificate subject must not exceed ${MAX_SUBJECT_LENGTH} characters`);
   }
   validateRequestExtensions(options);
+  const extensions = requestExtensions(options);
   const algorithm = options.algorithm ?? "ECDSA";
   const keys = await createKeyPair(algorithm);
   const request = await Pkcs10CertificateRequestGenerator.create({
     name: options.subject,
     keys,
     signingAlgorithm: signingAlgorithm(algorithm),
-    extensions: requestExtensions(options),
+    extensions,
   });
   return { request, keys };
 }
@@ -516,20 +619,25 @@ export async function verifyCertificateRequest(request: Pkcs10CertificateRequest
   return await request.verify();
 }
 
-/** Issues from a verified CSR public key; subject and extensions come only from caller options. */
+/** Issues from a verified CSR public key using an option snapshot; subject and extensions come only from caller options. */
 export async function issueCertificateFromRequest(
   issuer: X509Certificate,
   issuerPrivateKey: CryptoKey,
   request: Pkcs10CertificateRequest,
   options: Omit<CertificateOptions, "publicKey">,
 ): Promise<{ certificate: X509Certificate }> {
+  const prepared = prepareIssueOptions(options);
   if (!await verifyCertificateRequest(request)) {
     throw new TypeError("Certificate request proof-of-possession signature is invalid");
   }
-  const result = await issueCertificate(issuer, issuerPrivateKey, {
-    ...options,
-    publicKey: await request.publicKey.export(),
-  });
+  const publicKey = await request.publicKey.export();
+  const result = await issueCertificatePrepared(
+    issuer,
+    issuerPrivateKey,
+    { ...prepared.options, publicKey },
+    prepared.validityMs,
+    prepared.extensions,
+  );
   return { certificate: result.certificate };
 }
 

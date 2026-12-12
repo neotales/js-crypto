@@ -12,6 +12,7 @@ import {
   verifyCertificateRequest,
   verifyCertificateSignature,
 } from "./mod.ts";
+import { BasicConstraintsExtension, KeyUsagesExtension } from "@peculiar/x509";
 
 function assert(condition: unknown, message: string): asserts condition {
   if (!condition) throw new Error(message);
@@ -234,12 +235,19 @@ Deno.test("rejects reserved, duplicate, malformed, and oversized extension input
       { oid: "1.3.6.1.4.1.55555.4", value: Uint8Array.of(0x05, 0x00) },
     ] }),
     () => createCertificateAuthority({ ...base, certificatePolicies: ["1.40.1"] }),
+    () => createCertificateAuthority({ ...base, certificatePolicies: ["1.3.6.1.4.1.1", "1.3.6.1.4.1.1"] }),
     () => createCertificateAuthority({ ...base, ocspUrls: [""] }),
+    () => createCertificateAuthority({ ...base, ocspUrls: ["http://ocsp.synthetic.test/a b"] }),
+    () => createCertificateAuthority({ ...base, caIssuerUrls: ["not-an-absolute-uri"] }),
     () => createCertificateAuthority({ ...base, extraExtensions: [{ oid: "1.3.6.1.4.1.55555.5", value: Uint8Array.of(0x04, 0x01, 0x61, 0x00) }] }),
     () => createCertificateAuthority({ ...base, extraExtensions: [{
       oid: "1.3.6.1.4.1.55555.6",
       value: new Uint8Array(1024 * 1024 + 1),
     }] }),
+    () => createCertificateAuthority({ ...base, extraExtensions: [7, 8, 9].map((arc) => ({
+      oid: `1.3.6.1.4.1.55555.${arc}`,
+      value: new Uint8Array(700 * 1024),
+    })) }),
   ];
   for (const attempt of attempts) {
     let rejected = false;
@@ -250,6 +258,69 @@ Deno.test("rejects reserved, duplicate, malformed, and oversized extension input
     }
     assert(rejected, "Invalid extension input was accepted");
   }
+});
+
+Deno.test("snapshots CA, CSR, and issuance options before asynchronous work", async () => {
+  const caOptions = {
+    subject: "CN=snapshot root",
+    pathLength: 1,
+    keyUsages: 32,
+    validityMs: 24 * 60 * 60 * 1000,
+  };
+  const rootPromise = createCertificateAuthority(caOptions);
+  caOptions.subject = "CN=mutated root";
+  caOptions.pathLength = 0;
+  caOptions.keyUsages = 1;
+  const root = await rootPromise;
+  equal(root.certificate.subject, "CN=snapshot root");
+  equal(root.certificate.getExtension(BasicConstraintsExtension)?.pathLength, 1);
+  assert((root.certificate.getExtension(KeyUsagesExtension)!.usages & 32) !== 0, "CA key usage changed after invocation");
+
+  const dnsNames = ["before.synthetic.test"];
+  const customValue = Uint8Array.of(0x04, 0x03, 0x6f, 0x6c, 0x64);
+  const csrOptions = {
+    subject: "CN=snapshot CSR",
+    dnsNames,
+    keyUsages: 1,
+    ocspUrls: ["http://ocsp.before.synthetic.test/status"],
+    extraExtensions: [{ oid: "1.3.6.1.4.1.55555.30", value: customValue }],
+  };
+  const csrPromise = createCertificateRequest(csrOptions);
+  dnsNames[0] = "after.synthetic.test";
+  csrOptions.ocspUrls[0] = "http://ocsp.after.synthetic.test/status";
+  customValue.fill(0);
+  const csr = await csrPromise;
+  assert(csr.request.extensions.some(({ type }) => type === "2.5.29.17"), "Snapshot CSR SAN missing");
+  const csrAia = csr.request.getExtension("1.3.6.1.5.5.7.1.1");
+  assert(csrAia !== null, "Snapshot CSR AIA missing");
+  const csrAiaText = new TextDecoder().decode(csrAia.value);
+  assert(csrAiaText.includes("ocsp.before.synthetic.test"), "CSR AIA changed after invocation");
+  assert(!csrAiaText.includes("ocsp.after.synthetic.test"), "CSR observed a post-invocation AIA mutation");
+  const csrCustom = csr.request.getExtension("1.3.6.1.4.1.55555.30");
+  assert(csrCustom !== null, "Snapshot CSR custom extension missing");
+  bytesEqual(new Uint8Array(csrCustom.value), Uint8Array.of(0x04, 0x03, 0x6f, 0x6c, 0x64));
+
+  const requestForIssue = await createCertificateRequest({ subject: "CN=proof.synthetic.test" });
+  const issueOptions = {
+    subject: "CN=snapshot issued CA",
+    isCertificateAuthority: true,
+    pathLength: 0,
+    keyUsages: 32,
+    validityMs: 60 * 60 * 1000,
+  };
+  const issuedPromise = issueCertificateFromRequest(
+    root.certificate,
+    root.keys.privateKey,
+    requestForIssue.request,
+    issueOptions,
+  );
+  issueOptions.subject = "CN=mutated issued CA";
+  issueOptions.pathLength = 1;
+  issueOptions.keyUsages = 1;
+  const issued = await issuedPromise;
+  equal(issued.certificate.subject, "CN=snapshot issued CA");
+  equal(issued.certificate.getExtension(BasicConstraintsExtension)?.pathLength, 0);
+  assert((issued.certificate.getExtension(KeyUsagesExtension)!.usages & 32) !== 0, "CSR-issued CA key usage changed after proof await");
 });
 
 Deno.test("defaults an RSA issuer to an RSA leaf key and preserves the returned keypair contract", async () => {

@@ -25,9 +25,15 @@ path length, DNS/IP SAN, key usage, EKU, Authority Information Access OCSP and
 CA Issuers URI locations, certificate policy OIDs, and custom DER extensions.
 AIA locations are encoded only; they are never fetched. Policy qualifiers are
 not supported. Custom extensions cannot replace builder-managed extension OIDs,
-must have unique OIDs and exactly one complete DER value, and are limited to
-100 values of at most 1 MiB each. URI values must be non-empty ASCII; OIDs are
-dotted-decimal and limited to 128 characters. These extensions are carried into
+must have unique OIDs, and are limited to 100 values of at most 1 MiB each
+within a 2 MiB aggregate extension-payload limit. A custom value must contain
+one definite-length TLV with canonical length encoding and no trailing bytes.
+The outer tag and contents (including nested DER structure and extension
+semantics) are not validated; the bytes are embedded unchanged in `extnValue`.
+URI values must be absolute ASCII URIs of at most 2048 characters, with no
+whitespace or controls; OIDs are dotted-decimal and limited to 128 characters.
+Options, nested arrays, and custom DER buffers are copied and validated before
+async key generation or CSR verification. These extensions are carried into
 both generated certificates and CSRs, and CSR extensions remain untrusted
 requests rather than issuance authorization. It is not a general PKIX path
 validator or a production CA: callers must protect their issuer signing key
@@ -45,6 +51,25 @@ key. It does not provide ML-KEM operations or certificate-chain validation; see
 [PQ.md](./PQ.md) for the scope and implementation limits. There is no private
 key import, persistent key storage, network access, trust-store integration, or
 revocation checking.
+
+## Synthetic issuance
+
+Issuance returns the certificate and its generated nonextractable subject
+keypair when no public key is supplied:
+
+```ts
+import { createCertificateAuthority, issueCertificate } from "jsr:@neotales/x509";
+
+const { certificate: issuer, keys: issuerKeys } = await createCertificateAuthority({
+  subject: "CN=synthetic issuer",
+});
+const { certificate, keys } = await issueCertificate(issuer, issuerKeys.privateKey, {
+  subject: "CN=service.synthetic.test",
+  dnsNames: ["service.synthetic.test"],
+});
+if (!keys || keys.privateKey.extractable) throw new Error("Expected an ephemeral nonextractable key");
+console.log(certificate.subject);
+```
 
 ## Deno
 
