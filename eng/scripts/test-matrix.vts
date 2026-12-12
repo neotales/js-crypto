@@ -2,7 +2,7 @@ import { cmd } from "vael:exec";
 import { ensureDirSync, readTextFileSync, readdirSync, writeTextFileSync } from "vael:fs";
 import { get } from "vael:env";
 
-const laneNames = ["bun", "async", "node", "deno", "ende", "quickjs", "workerd", "txiki", "clearscript", "jerry", "chromium", "firefox", "webkit", "vaeljs", "vaeljs-native"];
+const laneNames = ["bun", "async", "node", "deno", "ende", "quickjs", "workerd", "txiki", "clearscript", "jerry", "chromium", "firefox", "webkit", "vaeljs", "vaeljs-native", "vaeljs-lite", "vaeljs-lite-native"];
 const timeoutMs = Number(get("TEST_TIMEOUT_MS") ?? "60000");
 if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1) throw new Error("TEST_TIMEOUT_MS must be a positive integer");
 

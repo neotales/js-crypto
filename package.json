@@ -24,6 +24,8 @@
     "test:webkit": "bun eng/runtime-lane.ts webkit",
     "test:vaeljs": "bun eng/runtime-lane.ts vaeljs",
     "test:vaeljs-native": "bun eng/runtime-lane.ts vaeljs-native",
+    "test:vaeljs-lite": "bun eng/runtime-lane.ts vaeljs-lite",
+    "test:vaeljs-lite-native": "bun eng/runtime-lane.ts vaeljs-lite-native",
     "test:matrix": "vjs eng/scripts/test-matrix.vts"
   },
   "devDependencies": {

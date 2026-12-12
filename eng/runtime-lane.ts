@@ -4,7 +4,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 const lane = Bun.argv[2] ?? "";
-const valid = ["bun", "async", "node", "deno", "ende", "workerd", "quickjs", "txiki", "clearscript", "jerry", "chromium", "firefox", "webkit", "vaeljs", "vaeljs-native"];
+const valid = ["bun", "async", "node", "deno", "ende", "workerd", "quickjs", "txiki", "clearscript", "jerry", "chromium", "firefox", "webkit", "vaeljs", "vaeljs-native", "vaeljs-lite", "vaeljs-lite-native"];
 if (!valid.includes(lane)) throw new Error(`usage: bun eng/runtime-lane.ts <${valid.join("|")}> [crypto/<package> ...]`);
 const requested = Bun.argv.slice(3).filter((x) => x !== "--");
 if (requested.some((x) => !/^crypto\/(crypto|age|keepass|x509)$/.test(x))) throw new Error("selection must be crypto/<package>");
@@ -21,7 +21,7 @@ for (const name of packages) {
     writeFileSync(entry, lane === "async"
       ? `import { run } from ${JSON.stringify(test)};\nrun().then(first => Promise.resolve().then(() => run()).then(second => { if (!Number.isSafeInteger(first) || first <= 0 || second !== first) throw Error("async scheduling assertion count mismatch"); console.log("PASS crypto/${name} assertions=" + second); })).catch(e => { console.error(e); throw e; });\n`
       : `import { run } from ${JSON.stringify(test)};\nrun().then(n => { if (!Number.isSafeInteger(n) || n <= 0) throw Error("assertions must be positive"); console.log("PASS crypto/${name} assertions=" + n); }).catch(e => { console.error(e); throw e; });\n`);
-    const browser = ["ende", "quickjs", "txiki", "jerry", "clearscript", "vaeljs", "vaeljs-native"].includes(lane);
+    const browser = ["ende", "quickjs", "txiki", "jerry", "clearscript", "vaeljs", "vaeljs-native", "vaeljs-lite", "vaeljs-lite-native"].includes(lane);
     const file = browser ? await iife(entry, name) : entry;
     let command: string[];
     if (lane === "bun" || lane === "async") command = [which("bun"), file];
@@ -32,10 +32,13 @@ for (const name of packages) {
     else if (lane === "txiki") command = [which("tjs"), "run", file];
     else if (lane === "jerry") command = [which("jerry"), file];
     else if (lane === "clearscript") command = [which("dotnet"), "run", "--project", join(import.meta.dir, "clearscript/ClearScriptHost.csproj"), "-c", "Release", "--", file];
-    else if (lane === "vaeljs" || lane === "vaeljs-native") {
-      const flags = lane === "vaeljs" ? ["--no-config", "--no-allow-remote", "--no-npm", "--node-globals"] : ["--no-config", "--no-allow-remote", "--no-npm", "--no-node-compat", "--no-node-globals"];
-      await probeVaeljs(flags);
-      command = [which("vjs"), ...flags, file];
+    else if (lane.startsWith("vaeljs")) {
+      const lite = lane.startsWith("vaeljs-lite");
+      const native = lane.endsWith("-native");
+      const flags = native ? ["--no-config", "--no-allow-remote", "--no-npm", "--no-node-compat", "--no-node-globals"] : ["--no-config", "--no-allow-remote", "--no-npm", "--node-globals"];
+      const executable = which(lite ? "vjs-lite" : "vjs");
+      await probeVaeljs(executable, flags, native, lite);
+      command = [executable, ...flags, file];
     } else if (["chromium", "firefox", "webkit", "workerd"].includes(lane)) {
       await runWeb(lane, name);
       continue;
@@ -74,18 +77,18 @@ async function runChecked(cmd: string[], marker: string | null): Promise<void> {
   const matches = marker === null ? [] : lines.split(/\r?\n/).filter(x => x.startsWith(marker));
   if (code !== 0 || (marker !== null && (matches.length !== 1 || !/^PASS crypto\/(crypto|age|keepass|x509) assertions=[1-9]\d*$/.test(matches[0])))) throw Error(`host verification failed: exit=${code}; expected exactly ${marker ?? "successful probe"}`);
 }
-async function probeVaeljs(flags: string[]): Promise<void> {
+async function probeVaeljs(executable: string, flags: string[], native: boolean, lite: boolean): Promise<void> {
  const file = join(out,"vaeljs-probe.ts");
-  if (lane === "vaeljs") writeFileSync(file, `import { strict as assert } from "node:assert"; import { get } from "vael:env"; if(typeof process!=="object"||typeof Buffer!=="function") throw Error("Node globals missing"); assert.equal(typeof get,"function");`);
+  if (!native) writeFileSync(file, `import { strict as assert } from "node:assert"; import { get } from "vael:env"; if(typeof process!=="object"||typeof Buffer!=="function") throw Error("Node globals missing"); assert.equal(typeof get,"function");`);
  else writeFileSync(file, `import { get } from "vael:env"; if(typeof process!=="undefined"||typeof Buffer!=="undefined") throw Error("Node globals leaked"); if(typeof get!=="function") throw Error("vael:env missing");`);
-  await runChecked([which("vjs"), ...flags, file], null);
-  if (lane === "vaeljs-native") {
+  await runChecked([executable, ...flags, file], null);
+  if (native) {
     writeFileSync(file, `import "node:assert"; throw Error("node:* import unexpectedly loaded");`);
-    const child = Bun.spawn([which("vjs"), ...flags, file], { cwd: root, stdout: "pipe", stderr: "pipe" });
-    const timeout = new Promise<never>((_, reject) => setTimeout(() => { child.kill(); reject(new Error("VaelJS negative probe timed out after 10000ms")); }, 10_000));
+    const child = Bun.spawn([executable, ...flags, file], { cwd: root, stdout: "pipe", stderr: "pipe" });
+    const timeout = new Promise<never>((_, reject) => setTimeout(() => { child.kill(); reject(new Error(`${lite ? "VaelJS Lite" : "VaelJS"} negative probe timed out after 10000ms`)); }, 10_000));
     const result = await Promise.race([Promise.all([child.exited, new Response(child.stderr).text()]), timeout]);
     const [code, stderr] = result;
-    if (code === 0 || !/node:assert.*(?:disabled|not allowed|requires node compatibility)|node compatibility.*disabled/i.test(stderr)) throw Error(`native VaelJS did not specifically reject node:assert (exit ${code}): ${stderr}`);
+    if (code === 0 || !/node:assert.*(?:disabled|not allowed|requires node compatibility)|node compatibility.*disabled/i.test(stderr)) throw Error(`${lite ? "native VaelJS Lite" : "native VaelJS"} did not specifically reject node:assert (exit ${code}): ${stderr}`);
   }
 }
 function message(e: unknown): string { return e instanceof Error ? e.message : String(e); }
