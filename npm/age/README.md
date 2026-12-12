@@ -20,8 +20,11 @@ limit is 64 MiB + 32 KiB. Stream operations default to 64 MiB plaintext and
 accept an explicit finite safe-integer `maxBytes` for larger streams. The
 matching ciphertext budget is derived from that plaintext limit and includes
 the 1 MiB header, STREAM nonce, and authenticated chunk tags. Headers remain
-limited to 1 MiB, lists to 64 identities/recipients, and scrypt logN to 10–20
-(default 18). Seek readers use the separate limits documented in
+limited to 1 MiB and lists to 64 identities/recipients. Encryption accepts
+scrypt logN 10–20 (default 18); decryption accepts existing scrypt headers with
+logN 1–20, while rejecting factors above 20 to cap work. This read compatibility
+retains positive lower work factors for existing files and does not lower the
+encryption minimum. Seek readers use the separate limits documented in
 [SEEK.md](SEEK.md).
 
 The 64 MiB defaults, header limit, and scrypt policy are intentional resource
@@ -101,8 +104,11 @@ edit generated `npm/age` files by hand.
 
 - `generateX25519KeyPair()` generates and returns a private age identity and its
   public recipient string. Keep `identity` secret.
-- `encryptForRecipient(plaintext, recipient)` and
-  `decryptWithIdentity(ciphertext, identity)` use native X25519.
+- `encryptForRecipient(plaintext, recipient)` accepts native X25519 or native
+  hybrid recipients, plus tagged-v2 public recipients (`age1tag…` or
+  `age1tagpq…`); all recipients in one call must have the same security class.
+- `decryptWithIdentity(ciphertext, identity)` accepts native X25519 or native
+  hybrid identities. Tagged-v2 recipients are encryption-only in this package.
 - `encryptWithPassphrase(plaintext, passphrase)` and
   `decryptWithPassphrase(ciphertext, passphrase)` use age's scrypt passphrase
   stanza.

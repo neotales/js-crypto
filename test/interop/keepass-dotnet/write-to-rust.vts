@@ -1,0 +1,86 @@
+import { execFileSync, spawn } from "node:child_process";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import process from "node:process";
+import * as env from "vael:env";
+
+const dnRoot = env.get("DN_LIB_ROOT");
+if (!dnRoot) throw new Error("Set DN_LIB_ROOT to the dn-lib checkout at the pinned provider commit.");
+
+const providerRevision = "2bd3108166c8725275011b49ffeb10cb6aac1d3f";
+const actualProvider = execFileSync("git", ["-C", dnRoot, "rev-parse", "HEAD"], { encoding: "utf8" }).trim();
+if (actualProvider !== providerRevision) throw new Error("dn-lib checkout does not match the pinned revision.");
+
+const repoRoot = process.cwd();
+const scratch = mkdtempSync(join(tmpdir(), "keepass-dotnet-to-rust-"));
+try {
+  const archive = execFileSync("git", ["archive", "HEAD", "test/interop/keepass-dotnet"], {
+    cwd: repoRoot,
+    maxBuffer: 8 * 1024 * 1024,
+  });
+  const extract = spawn("tar", ["-x", "--strip-components=2", "-C", scratch], {
+    stdio: ["pipe", "ignore", "inherit"],
+  });
+  extract.stdin.end(archive);
+  await new Promise((resolveExit, reject) => {
+    extract.once("error", reject);
+    extract.once("exit", (code) => code === 0 ? resolveExit(code) : reject(new Error("Could not stage fixture sources.")));
+  });
+
+  const staged = join(scratch, "keepass-dotnet");
+  const providerCopy = join(scratch, "dn-lib");
+  execFileSync("mkdir", ["-p", providerCopy]);
+  const providerArchive = execFileSync("git", ["-C", dnRoot, "archive", providerRevision], {
+    maxBuffer: 64 * 1024 * 1024,
+  });
+  const providerExtract = spawn("tar", ["-x", "-C", providerCopy], {
+    stdio: ["pipe", "ignore", "inherit"],
+  });
+  providerExtract.stdin.end(providerArchive);
+  await new Promise((resolveExit, reject) => {
+    providerExtract.once("error", reject);
+    providerExtract.once("exit", (code) => code === 0 ? resolveExit(code) : reject(new Error("Could not stage pinned provider.")));
+  });
+  const environment = {
+    ...process.env,
+    CARGO_HOME: join(scratch, "cargo-home"),
+    CARGO_TARGET_DIR: join(scratch, "cargo-target"),
+    DOTNET_CLI_HOME: join(scratch, "dotnet-home"),
+    DOTNET_CLI_TELEMETRY_OPTOUT: "1",
+    DOTNET_SKIP_FIRST_TIME_EXPERIENCE: "1",
+    DOTNET_GENERATE_ASPNET_CERTIFICATE: "0",
+    NUGET_PACKAGES: join(scratch, "nuget-packages"),
+  };
+  const manifest = join(staged, "rust-consumer/Cargo.toml");
+  const target = environment.CARGO_TARGET_DIR;
+  execFileSync("cargo", ["+1.100.0", "build", "--locked", "--manifest-path", manifest, "--target-dir", target], {
+    stdio: "inherit",
+    env: environment,
+  });
+  const project = join(staged, "KeepassDotnetWriter.csproj");
+  execFileSync("dotnet", ["build", project, `-p:DnLibRoot=${providerCopy}`], { stdio: "inherit", env: environment });
+
+  const writer = spawn("dotnet", [join(staged, "bin/Debug/net11.0/KeepassDotnetWriter.dll")], {
+    stdio: ["ignore", "pipe", "inherit"],
+    env: environment,
+  });
+  const reader = spawn(join(target, "debug/keepass-dotnet-writer-consumer"), [], {
+    stdio: ["pipe", "inherit", "inherit"],
+    env: environment,
+  });
+  writer.stdout.pipe(reader.stdin);
+  await Promise.all([
+    new Promise((resolveExit, reject) => {
+      writer.once("error", reject);
+      writer.once("exit", (code) => code === 0 ? resolveExit(code) : reject(new Error(".NET writer failed.")));
+    }),
+    new Promise((resolveExit, reject) => {
+      reader.once("error", reject);
+      reader.once("exit", (code) => code === 0 ? resolveExit(code) : reject(new Error("Rust profile verification failed.")));
+    }),
+  ]);
+  console.log("All six .NET-writer → Rust-reader KDBX 4.1 profiles passed.");
+} finally {
+  rmSync(scratch, { recursive: true, force: true });
+}

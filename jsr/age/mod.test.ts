@@ -494,6 +494,50 @@ Deno.test("Web Stream errors, truncation, and abort propagate", async () => {
   await assertRejects(async () => collect(aborted), "aborted stream continued");
 });
 
+Deno.test("abort cancels and unlocks idle encryption and decryption sources", async () => {
+  const pair = await generateX25519KeyPair();
+  const encryptController = new AbortController();
+  let markEncryptCancelled!: () => void;
+  const encryptCancelled = new Promise<void>((resolve) => markEncryptCancelled = resolve);
+  const plaintextSource = new ReadableStream<Uint8Array>({
+    start(controller) { controller.enqueue(new Uint8Array([1, 2, 3])); },
+    pull() {},
+    cancel() { markEncryptCancelled(); },
+  });
+  const encrypted = await encryptStream(plaintextSource, pair.recipient, {
+    signal: encryptController.signal,
+  });
+  encryptController.abort();
+  await encryptCancelled;
+  for (let turn = 0; turn < 10 && plaintextSource.locked; turn++) await Promise.resolve();
+  if (plaintextSource.locked) throw new Error("idle encryption abort left its source locked");
+  await encrypted.cancel().catch(() => {});
+
+  const complete = await encryptForRecipient(new Uint8Array([4, 5, 6]), pair.recipient);
+  const marker = complete.findIndex((byte, index) =>
+    byte === 10 && complete[index + 1] === 45 && complete[index + 2] === 45 &&
+    complete[index + 3] === 45 && complete[index + 4] === 32
+  );
+  const macEnd = complete.indexOf(10, marker + 1);
+  const prefix = complete.slice(0, macEnd + 1 + 16);
+  const decryptController = new AbortController();
+  let markDecryptCancelled!: () => void;
+  const decryptCancelled = new Promise<void>((resolve) => markDecryptCancelled = resolve);
+  const ciphertextSource = new ReadableStream<Uint8Array>({
+    start(controller) { controller.enqueue(prefix); },
+    pull() {},
+    cancel() { markDecryptCancelled(); },
+  });
+  const plaintext = await decryptStream(ciphertextSource, [pair.identity], {
+    signal: decryptController.signal,
+  });
+  decryptController.abort();
+  await decryptCancelled;
+  for (let turn = 0; turn < 10 && ciphertextSource.locked; turn++) await Promise.resolve();
+  if (ciphertextSource.locked) throw new Error("idle decryption abort left its source locked");
+  await plaintext.cancel().catch(() => {});
+});
+
 Deno.test("stream header preflight returns before an open source reaches EOF", async () => {
   const pair = await generateHybridKeyPair();
   const file = await encryptForHybridRecipient(new Uint8Array([42]), pair.recipient);

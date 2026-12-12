@@ -221,17 +221,19 @@ scope, and toolchain details.
 
 ## Evidence versus pending work
 
-The incoming core change `3be6d80` adds Shamir entropy-provider coverage and
-independent Shamir/.NET envelope checks; it does not make Shamir shares
-authenticated or envelope parameters general-purpose. The documented JS
-KDBX APIs operate in memory on supplied derived key material. Rust's edit
-harness provides its own synthetic cross-language cases; no .NET encrypted
-KDBX peer is established by this evidence.
+The crypto package includes Shamir entropy-provider coverage and independent
+Shamir/.NET envelope checks; these do not make Shamir shares authenticated or
+envelope parameters general-purpose. The documented JS KDBX APIs operate in
+memory on supplied derived key material. The opt-in .NET KDBX diagnostic runs
+against the exact unmodified pinned provider baseline and is intentionally
+nonzero for known failures: .NET→JS passes 4/6 profiles and JS→.NET passes 0/6.
+It does not apply provider patches or claim results for patched providers. See
+[`test/interop/keepass-dotnet/README.md`](../test/interop/keepass-dotnet/README.md)
+for exact per-profile outcomes and diagnosis.
 
 Keep .NET encrypted KDBX status and scratch candidates separate from verified
-Rust/JS cases. Candidate profiles, adapters, and proposed peers are not
-interoperability evidence until their source, public entrypoints, and checks are
-integrated and independently runnable. Likewise, tagged-v2 support is
-recipient-only in JS: its Rust interoperability test does not claim JS
-decryption. Never infer tested coverage from an implementation target, an
+Rust/JS cases. The documented .NET results are diagnostics of the unmodified
+baseline only; no claims are made for patched providers. Likewise, tagged-v2
+support is recipient-only in JS: its Rust interoperability test does not claim
+JS decryption. Never infer tested coverage from an implementation target, an
 internal helper, or a scratch experiment.

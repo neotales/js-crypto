@@ -1,0 +1,8 @@
+[package]
+name = "keepass-dotnet-writer-consumer"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+neotales-keepass = { git = "https://github.com/neotales/rs-keepass", rev = "b44c40df8f85816dad768da1b47c4de78220b197" }

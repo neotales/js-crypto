@@ -1,0 +1,111 @@
+import { execFileSync, spawn } from "node:child_process";
+import { copyFileSync, mkdtempSync, rmSync, mkdirSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import process from "node:process";
+import * as env from "vael:env";
+
+const dnRoot = env.get("DN_LIB_ROOT");
+if (!dnRoot) throw new Error("Set DN_LIB_ROOT to the pinned dn-lib checkout.");
+const dnRevision = "2bd3108166c8725275011b49ffeb10cb6aac1d3f";
+const repoRoot = process.cwd();
+const scratch = mkdtempSync(join(tmpdir(), "keepass-dotnet-js-"));
+
+async function extract(archive: Uint8Array, destination: string, strip = 0): Promise<void> {
+  const args = ["-x", "-C", destination];
+  if (strip > 0) args.splice(1, 0, `--strip-components=${strip}`);
+  const tar = spawn("tar", args, { stdio: ["pipe", "ignore", "inherit"] });
+  tar.stdin.end(archive);
+  await new Promise((resolveExit, reject) => {
+    tar.once("error", reject);
+    tar.once("exit", (code) => code === 0 ? resolveExit(code) : reject(new Error("archive extraction failed")));
+  });
+}
+
+function run(command: string, args: string[], options: Record<string, unknown>, stage: string): void {
+  try {
+    execFileSync(command, args, { stdio: "inherit", ...options });
+  } catch {
+    console.error(`Interop stage failed: ${stage}`);
+    throw new Error(`Failed stage: ${stage}`);
+  }
+}
+const failedChecks: string[] = [];
+function check(command: string, args: string[], options: Record<string, unknown>, stage: string): void {
+  try {
+    execFileSync(command, args, { stdio: "inherit", ...options });
+  } catch {
+    console.error(`Check failed: ${stage}`);
+    failedChecks.push(stage);
+  }
+}
+
+try {
+  const actualDn = execFileSync("git", ["-C", dnRoot, "rev-parse", "HEAD"], { encoding: "utf8" }).trim();
+  if (actualDn !== dnRevision) throw new Error("dn-lib revision pin mismatch");
+  const provider = join(scratch, "dn-lib");
+  const fixtureDir = join(scratch, "fixtures");
+  const adapterDir = join(scratch, "test/interop/keepass-dotnet");
+  mkdirSync(provider);
+  mkdirSync(fixtureDir);
+  mkdirSync(adapterDir, { recursive: true });
+  await extract(execFileSync("git", ["-C", dnRoot, "archive", dnRevision], { maxBuffer: 64 * 1024 * 1024 }), provider);
+  console.log("Provider mode: unmodified pinned provider");
+
+  const environment = {
+    ...process.env,
+    DOTNET_CLI_HOME: join(scratch, "dotnet-home"),
+    DOTNET_CLI_TELEMETRY_OPTOUT: "1",
+    DOTNET_SKIP_FIRST_TIME_EXPERIENCE: "1",
+    DOTNET_GENERATE_ASPNET_CERTIFICATE: "0",
+    NUGET_PACKAGES: join(scratch, "nuget"),
+  };
+  run("npm", ["ci"], { cwd: repoRoot, env: process.env }, "npm ci");
+  run("npm", ["run", "build"], { cwd: repoRoot, env: process.env }, "public npm package build");
+
+  for (const file of [
+    "KeepassDotnetWriter.csproj",
+    "WriterProgram.cs",
+    "KeepassDotnetJsConsumer.csproj",
+    "JsConsumerProgram.cs",
+  ]) copyFileSync(join(repoRoot, "test/interop/keepass-dotnet", file), join(adapterDir, file));
+  const writerProject = join(adapterDir, "KeepassDotnetWriter.csproj");
+  run("dotnet", ["build", writerProject, `-p:DnLibRoot=${provider}`], { cwd: scratch, env: environment }, ".NET fixture writer build");
+  const writer = join(adapterDir, "bin/Debug/net11.0/KeepassDotnetWriter.dll");
+  const framed = execFileSync("dotnet", [writer], { env: environment, maxBuffer: 8 * 1024 * 1024 });
+  let position = 0;
+  for (let ordinal = 0; ordinal < 6; ordinal++) {
+    if (position + 5 > framed.length || framed[position++] !== ordinal) {
+      throw new Error(`Writer framing stage failed at profile ${ordinal}.`);
+    }
+    const length = framed.readUInt32LE(position);
+    position += 4;
+    if (!length || length > 1024 * 1024 || position + length > framed.length) {
+      throw new Error(`Writer frame bounds stage failed at profile ${ordinal}.`);
+    }
+    writeFileSync(join(fixtureDir, `${ordinal}.kdbx`), framed.subarray(position, position + length));
+    position += length;
+  }
+  if (position !== framed.length) throw new Error("Writer framing stage found trailing bytes.");
+
+  const denoEnv = { ...environment, KEEPASS_FIXTURE_DIR: fixtureDir, JS_OUTPUT_DIR: scratch };
+  check("deno", [
+    "test", `--allow-read=${fixtureDir}`, "--allow-env=KEEPASS_FIXTURE_DIR",
+    join(repoRoot, "test/interop/keepass-dotnet/js-adapter.test.ts"),
+  ], { cwd: repoRoot, env: denoEnv }, "six .NET→JS openDatabase checks");
+  run("deno", [
+    "run", `--allow-write=${scratch}`, "--allow-env=JS_OUTPUT_DIR",
+    join(repoRoot, "test/interop/keepass-dotnet/js-save-fixtures.ts"),
+  ], { cwd: repoRoot, env: denoEnv }, "JS saveDatabase fixture generation");
+  const jsConsumer = join(adapterDir, "KeepassDotnetJsConsumer.csproj");
+  run("dotnet", ["build", jsConsumer, `-p:DnLibRoot=${provider}`], { cwd: scratch, env: environment }, "JS→.NET consumer build");
+  const consumer = join(adapterDir, "bin/Debug/net11.0/KeepassDotnetJsConsumer.dll");
+  check("dotnet", [consumer, join(scratch, "js-fixtures.bin")], { cwd: scratch, env: environment }, "six JS→.NET profile/semantic checks");
+  if (failedChecks.length) {
+    console.error(`Provider mode result: ${failedChecks.length} check stage(s) red: ${failedChecks.join("; ")}`);
+    throw new Error("Interop checks failed.");
+  }
+  console.log("All .NET→JS and JS→.NET checks passed.");
+} finally {
+  rmSync(scratch, { recursive: true, force: true });
+}

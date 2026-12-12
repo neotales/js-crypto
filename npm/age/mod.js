@@ -415,22 +415,43 @@ export async function encryptStream(plaintext, recipient, options = {}) {
     checkSignal(signal);
     checkRecipients([recipient]);
     const sourceReader = plaintext.getReader();
+    let encryptedReader;
     let cleaned = false;
+    let onAbort;
     const cleanup = () => {
         if (cleaned)
             return;
         cleaned = true;
-        signal?.removeEventListener("abort", cancelSource);
+        if (onAbort !== undefined)
+            signal?.removeEventListener("abort", onAbort);
         try {
             sourceReader.releaseLock();
         }
         catch { /* A pending read releases it when settled. */ }
     };
     let total = 0;
-    const cancelSource = () => {
-        void sourceReader.cancel(new AgeError("AGE_ABORTED", "Age stream was aborted")).catch(() => { });
+    let cancellation;
+    const cancelSource = (reason = new AgeError("AGE_ABORTED", "Age stream was aborted")) => {
+        cancellation ??= (async () => {
+            const outputCancellation = encryptedReader === undefined
+                ? undefined
+                : Promise.resolve().then(() => encryptedReader.cancel(reason)).catch(() => { });
+            await sourceReader.cancel(reason).catch(() => { });
+            cleanup();
+            if (outputCancellation !== undefined) {
+                void outputCancellation.then(() => { try {
+                    encryptedReader?.releaseLock();
+                }
+                catch { /* Cancellation settles pending reads. */ } }, () => { try {
+                    encryptedReader?.releaseLock();
+                }
+                catch { /* Cancellation settles pending reads. */ } });
+            }
+        })();
+        return cancellation;
     };
-    signal?.addEventListener("abort", cancelSource, { once: true });
+    onAbort = () => { void cancelSource(); };
+    signal?.addEventListener("abort", onAbort, { once: true });
     const bounded = new ReadableStream({
         async pull(controller) {
             try {
@@ -452,22 +473,21 @@ export async function encryptStream(plaintext, recipient, options = {}) {
                 controller.enqueue(Uint8Array.from(value));
             }
             catch (error) {
-                await sourceReader.cancel(error).catch(() => { });
-                cleanup();
+                await cancelSource(error);
                 controller.error(error);
             }
         },
         async cancel(reason) {
-            await sourceReader.cancel(reason).catch(() => { });
-            cleanup();
+            await cancelSource(reason);
         },
     });
     let outputBytes = 0;
-    let encryptedReader;
     try {
         const encrypter = new Encrypter();
         encrypter.addRecipient(upstreamRecipient(recipient));
-        encryptedReader = (await encrypter.encrypt(bounded)).getReader();
+        const encrypted = await encrypter.encrypt(bounded);
+        checkSignal(signal);
+        encryptedReader = encrypted.getReader();
     }
     catch (error) {
         await bounded.cancel(error).catch(() => { });
@@ -482,6 +502,10 @@ export async function encryptStream(plaintext, recipient, options = {}) {
                 checkSignal(signal);
                 if (done) {
                     cleanup();
+                    try {
+                        encryptedReader.releaseLock();
+                    }
+                    catch { /* The final read has settled. */ }
                     controller.close();
                 }
                 else {
@@ -493,16 +517,20 @@ export async function encryptStream(plaintext, recipient, options = {}) {
                 }
             }
             catch (error) {
-                await encryptedReader.cancel(error).catch(() => { });
-                await sourceReader.cancel(error).catch(() => { });
-                cleanup();
+                await cancelSource(error);
+                try {
+                    encryptedReader?.releaseLock();
+                }
+                catch { /* Cancellation settles pending reads. */ }
                 controller.error(error);
             }
         },
         async cancel(reason) {
-            await encryptedReader.cancel(reason).catch(() => { });
-            await sourceReader.cancel(reason).catch(() => { });
-            cleanup();
+            await cancelSource(reason);
+            try {
+                encryptedReader?.releaseLock();
+            }
+            catch { /* Cancellation settles pending reads. */ }
         },
     });
 }
@@ -528,22 +556,43 @@ export async function decryptStream(ciphertext, identities, options = {}) {
     for (const identity of [...identities])
         decrypter.addIdentity(identity);
     const cipherReader = ciphertext.getReader();
+    let plaintextReader;
     let cleaned = false;
+    let onAbort;
     const cleanup = () => {
         if (cleaned)
             return;
         cleaned = true;
-        signal?.removeEventListener("abort", cancelCiphertext);
+        if (onAbort !== undefined)
+            signal?.removeEventListener("abort", onAbort);
         try {
             cipherReader.releaseLock();
         }
         catch { /* A pending read releases it when settled. */ }
     };
     let inputBytes = 0;
-    const cancelCiphertext = () => {
-        void cipherReader.cancel(new AgeError("AGE_ABORTED", "Age stream was aborted")).catch(() => { });
+    let cancellation;
+    const cancelCiphertext = (reason = new AgeError("AGE_ABORTED", "Age stream was aborted")) => {
+        cancellation ??= (async () => {
+            const outputCancellation = plaintextReader === undefined
+                ? undefined
+                : Promise.resolve().then(() => plaintextReader.cancel(reason)).catch(() => { });
+            await cipherReader.cancel(reason).catch(() => { });
+            cleanup();
+            if (outputCancellation !== undefined) {
+                void outputCancellation.then(() => { try {
+                    plaintextReader?.releaseLock();
+                }
+                catch { /* Cancellation settles pending reads. */ } }, () => { try {
+                    plaintextReader?.releaseLock();
+                }
+                catch { /* Cancellation settles pending reads. */ } });
+            }
+        })();
+        return cancellation;
     };
-    signal?.addEventListener("abort", cancelCiphertext, { once: true });
+    onAbort = () => { void cancelCiphertext(); };
+    signal?.addEventListener("abort", onAbort, { once: true });
     const boundedCiphertext = new ReadableStream({
         async pull(controller) {
             try {
@@ -565,23 +614,22 @@ export async function decryptStream(ciphertext, identities, options = {}) {
                 controller.enqueue(value);
             }
             catch (error) {
-                await cipherReader.cancel(error).catch(() => { });
-                cleanup();
+                await cancelCiphertext(error);
                 controller.error(error);
             }
         },
         cancel(reason) {
-            return cipherReader.cancel(reason).finally(cleanup);
+            return cancelCiphertext(reason);
         },
     });
-    let plaintextReader;
     try {
         const guardedCiphertext = boundedCiphertext.pipeThrough(guardHeaderWorkFactor());
-        plaintextReader = (await decrypter.decrypt(guardedCiphertext)).getReader();
+        const plaintext = await decrypter.decrypt(guardedCiphertext);
+        checkSignal(signal);
+        plaintextReader = plaintext.getReader();
     }
     catch (error) {
-        await cipherReader.cancel(error).catch(() => { });
-        cleanup();
+        await cancelCiphertext(error);
         throw error;
     }
     let outputBytes = 0;
@@ -593,6 +641,10 @@ export async function decryptStream(ciphertext, identities, options = {}) {
                 checkSignal(signal);
                 if (done) {
                     cleanup();
+                    try {
+                        plaintextReader.releaseLock();
+                    }
+                    catch { /* The final read has settled. */ }
                     controller.close();
                     return;
                 }
@@ -602,16 +654,12 @@ export async function decryptStream(ciphertext, identities, options = {}) {
                 controller.enqueue(value);
             }
             catch (error) {
-                await plaintextReader.cancel(error).catch(() => { });
-                await cipherReader.cancel(error).catch(() => { });
-                cleanup();
+                await cancelCiphertext(error);
                 controller.error(error);
             }
         },
         async cancel(reason) {
-            await plaintextReader.cancel(reason).catch(() => { });
-            await cipherReader.cancel(reason).catch(() => { });
-            cleanup();
+            await cancelCiphertext(reason);
         },
     });
 }

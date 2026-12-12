@@ -1,0 +1,94 @@
+import { execFileSync, spawn } from "node:child_process";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import process from "node:process";
+import { createHash } from "node:crypto";
+import * as env from "vael:env";
+
+const dnRoot = env.get("DN_LIB_ROOT");
+const repoRoot = process.cwd();
+if (!dnRoot) throw new Error("Set DN_LIB_ROOT to the pinned public dn-lib checkout.");
+
+const providerRevision = "2bd3108166c8725275011b49ffeb10cb6aac1d3f";
+const actualProvider = execFileSync("git", ["-C", dnRoot, "rev-parse", "HEAD"], { encoding: "utf8" }).trim();
+if (actualProvider !== providerRevision) throw new Error("The provider checkout does not match the pinned revision.");
+
+const scratch = mkdtempSync(join(tmpdir(), "keepass-dotnet-interop-"));
+try {
+  const cargoTarget = join(scratch, "cargo-target");
+  const projectArchive = execFileSync("git", ["archive", "HEAD", "test/interop/keepass-dotnet"], {
+    cwd: repoRoot,
+    maxBuffer: 8 * 1024 * 1024,
+  });
+  const projectExtract = spawn("tar", ["-x", "--strip-components=2", "-C", scratch], {
+    stdio: ["pipe", "ignore", "inherit"],
+  });
+  projectExtract.stdin.end(projectArchive);
+  await new Promise((resolveExit, reject) => {
+    projectExtract.once("error", reject);
+    projectExtract.once("exit", (code) => code === 0 ? resolveExit(code) : reject(new Error("Could not stage .NET bridge.")));
+  });
+  const staged = join(scratch, "keepass-dotnet");
+  const rustSource = join(staged, "rust-consumer/src/bin/kdbx_pipe.rs");
+  const rustSourceHash = createHash("sha256").update(readFileSync(rustSource)).digest("hex");
+  if (rustSourceHash !== "ec72647f6ff4785192cd86add99214b1283263f62f246e9596c0b4e19bbfa183") {
+    throw new Error("Vendored Rust .NET-interop fixture producer source differs.");
+  }
+  const providerCopy = join(scratch, "dn-lib");
+  execFileSync("mkdir", ["-p", providerCopy]);
+  const providerArchive = execFileSync("git", ["-C", resolve(dnRoot), "archive", providerRevision], {
+    maxBuffer: 64 * 1024 * 1024,
+  });
+  const providerExtract = spawn("tar", ["-x", "-C", providerCopy], {
+    stdio: ["pipe", "ignore", "inherit"],
+  });
+  providerExtract.stdin.end(providerArchive);
+  await new Promise((resolveExit, reject) => {
+    providerExtract.once("error", reject);
+    providerExtract.once("exit", (code) => code === 0 ? resolveExit(code) : reject(new Error("Could not stage pinned provider.")));
+  });
+  const isolatedEnv = {
+    ...process.env,
+    CARGO_HOME: join(scratch, "cargo-home"),
+    CARGO_TARGET_DIR: cargoTarget,
+    DOTNET_CLI_HOME: join(scratch, "dotnet-home"),
+    DOTNET_CLI_TELEMETRY_OPTOUT: "1",
+    DOTNET_SKIP_FIRST_TIME_EXPERIENCE: "1",
+    DOTNET_GENERATE_ASPNET_CERTIFICATE: "0",
+    NUGET_PACKAGES: join(scratch, "nuget-packages"),
+  };
+  const rustManifest = join(staged, "rust-consumer/Cargo.toml");
+  execFileSync("cargo", ["+1.100.0", "build", "--locked", "--manifest-path", rustManifest, "--target-dir", cargoTarget], {
+    stdio: "inherit",
+    env: isolatedEnv,
+  });
+  const rustBin = join(cargoTarget, "debug/kdbx_pipe");
+  const project = join(staged, "KeepassDotnetBridge.csproj");
+  execFileSync("dotnet", ["build", project, `-p:DnLibRoot=${providerCopy}`], {
+    stdio: "inherit",
+    env: isolatedEnv,
+  });
+  const dotnet = spawn("dotnet", [
+    join(staged, "bin/Debug/net11.0/KeepassDotnetBridge.dll"),
+  ], {
+    stdio: ["pipe", "pipe", "inherit"],
+    env: isolatedEnv,
+  });
+  const rust = spawn(rustBin, ["--dotnet-interop"], { stdio: ["pipe", "pipe", "inherit"] });
+  rust.stdout.pipe(dotnet.stdin);
+  dotnet.stdout.pipe(rust.stdin);
+  await Promise.all([
+    new Promise((resolveExit, reject) => {
+      rust.once("error", reject);
+      rust.once("exit", (code) => code === 0 ? resolveExit(code) : reject(new Error("Rust fixture peer failed.")));
+    }),
+    new Promise((resolveExit, reject) => {
+      dotnet.once("error", reject);
+      dotnet.once("exit", (code) => code === 0 ? resolveExit(code) : reject(new Error(".NET KDBX bridge failed.")));
+    }),
+  ]);
+  console.log("Seven fixed synthetic KDBX fixtures passed Rust ↔ .NET semantic and KDF-preservation checks.");
+} finally {
+  rmSync(scratch, { recursive: true, force: true });
+}
