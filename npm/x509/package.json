@@ -22,6 +22,9 @@
     "**/*.js",
     "**/*.d.ts",
     "README.md",
-    "LICENSE.md"
+    "LICENSE.md",
+    "PQ.md",
+    "PEM.md",
+    "SSH.md"
   ]
 }

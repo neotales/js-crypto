@@ -3,6 +3,12 @@ import { packageDependencies } from "./npm-imports.ts";
 
 const areas = ["crypto", "age", "keepass", "x509"] as const;
 const expectedVersion = "0.0.0-alpha.0";
+const supplementalDocs: Record<string, string[]> = {
+  crypto: [],
+  age: ["SEEK.md"],
+  keepass: ["OTP.md"],
+  x509: ["PQ.md", "PEM.md", "SSH.md"],
+};
 const sources = Object.fromEntries(
   areas.map((area) => [area, JSON.parse(readTextFileSync(`jsr/${area}/deno.json`))]),
 ) as Record<(typeof areas)[number], {
@@ -18,7 +24,15 @@ const localSiblings = Object.fromEntries(
 
 for (const area of areas) {
   const source = sources[area];
-  const twin = JSON.parse(readTextFileSync(`npm/${area}/package.json`));
+  const twin = JSON.parse(readTextFileSync(`npm/${area}/package.json`)) as {
+    name: string;
+    version: string;
+    types?: string;
+    module?: string;
+    exports?: unknown;
+    files?: string[];
+    dependencies?: Record<string, string>;
+  };
   if (source.name !== `@neotales/${area}` || twin.name !== source.name) {
     throw new Error(`${area}: package names do not match`);
   }
@@ -44,6 +58,11 @@ for (const area of areas) {
   }
   if (readTextFileSync(`npm/${area}/LICENSE.md`) !== readTextFileSync(`jsr/${area}/LICENSE.md`)) {
     throw new Error(`${area}: npm license notice does not mirror the applicable source license`);
+  }
+  for (const doc of supplementalDocs[area]) {
+    if (!twin.files?.includes(doc) || readTextFileSync(`npm/${area}/${doc}`) !== readTextFileSync(`jsr/${area}/${doc}`)) {
+      throw new Error(`${area}: supplemental document ${doc} is missing or not generated from its source`);
+    }
   }
   const expectedDependencies = packageDependencies(
     source.imports,

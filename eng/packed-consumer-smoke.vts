@@ -190,6 +190,22 @@ function assertPackedFiles(
   if (files.some((path) => /\.ts$/i.test(path) && !/\.d\.ts$/i.test(path))) {
     throw new Error(`${name}: TypeScript source leaked into npm pack`);
   }
+  const packed = new Set(files);
+  for (const path of files.filter((file) => file.endsWith(".md"))) {
+    const text = readTextFileSync(join(root, "npm", name, path));
+    for (const match of text.matchAll(/\[[^\]]*\]\(([^)]+\.md)(?:#[^)]*)?\)/g)) {
+      if (/^https?:\/\//i.test(match[1])) continue;
+      const target = match[1].split("/").reduce<string[]>((parts, segment) => {
+        if (segment === "." || segment === "") return parts;
+        if (segment === "..") parts.pop();
+        else parts.push(segment);
+        return parts;
+      }, path.split("/").slice(0, -1)).join("/");
+      if (!packed.has(target)) {
+        throw new Error(`${name}: packed Markdown link ${path} -> ${match[1]} is missing`);
+      }
+    }
+  }
 }
 
 function expectedPackageDependencies(

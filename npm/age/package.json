@@ -24,6 +24,7 @@
     "**/*.js",
     "**/*.d.ts",
     "README.md",
-    "LICENSE.md"
+    "LICENSE.md",
+    "SEEK.md"
   ]
 }

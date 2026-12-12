@@ -18,6 +18,7 @@
     "**/*.js",
     "**/*.d.ts",
     "README.md",
-    "LICENSE.md"
+    "LICENSE.md",
+    "OTP.md"
   ]
 }

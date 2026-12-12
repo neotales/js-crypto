@@ -2,6 +2,11 @@ import { ensureDirSync, readTextFileSync, writeTextFileSync } from "vael:fs";
 import { packageDependencies } from "./npm-imports.ts";
 
 const areas = ["crypto", "age", "keepass", "x509"] as const;
+const supplementalDocs: Partial<Record<(typeof areas)[number], string[]>> = {
+  age: ["SEEK.md"],
+  keepass: ["OTP.md"],
+  x509: ["PQ.md", "PEM.md", "SSH.md"],
+};
 const manifests = Object.fromEntries(
   areas.map((area) => [area, JSON.parse(readTextFileSync(`jsr/${area}/deno.json`))]),
 ) as Record<(typeof areas)[number], { name: string; version: string; imports?: Record<string, string> }>;
@@ -37,7 +42,7 @@ for (const area of areas) {
       }
       : { ".": { types: "./mod.d.ts", import: "./mod.js" } },
     ...(Object.keys(dependencies).length > 0 ? { dependencies } : {}),
-    files: ["**/*.js", "**/*.d.ts", "README.md", "LICENSE.md"],
+    files: ["**/*.js", "**/*.d.ts", "README.md", "LICENSE.md", ...(supplementalDocs[area] ?? [])],
   };
   ensureDirSync(`npm/${area}`);
   writeTextFileSync(`npm/${area}/package.json`, `${JSON.stringify(packageJson, null, 2)}\n`);
@@ -53,5 +58,8 @@ for (const area of areas) {
     `npm/${area}/LICENSE.md`,
     readTextFileSync(`jsr/${area}/LICENSE.md`),
   );
+  for (const doc of supplementalDocs[area] ?? []) {
+    writeTextFileSync(`npm/${area}/${doc}`, readTextFileSync(`jsr/${area}/${doc}`));
+  }
 }
 console.log("Generated npm twin metadata from JSR manifests.");
