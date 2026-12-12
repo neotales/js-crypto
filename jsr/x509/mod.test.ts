@@ -2,7 +2,13 @@ import {
   certificateSha256,
   certificateToDer,
   certificateToPem,
+  createCertificateAuthority,
+  createCertificateRequest,
+  inspectCertificateExtensions,
+  issueCertificate,
   parseCertificate,
+  verifyCertificateRequest,
+  verifyCertificateSignature,
 } from "./mod.ts";
 
 function assert(condition: unknown, message: string): asserts condition {
@@ -83,4 +89,45 @@ Deno.test("rejects malformed certificate input", () => {
     derRejected = true;
   }
   assert(pemRejected && derRejected, "Malformed certificate input was accepted");
+});
+
+Deno.test("creates a constrained synthetic CA and issues a verifiable leaf", async () => {
+  const authority = await createCertificateAuthority({
+    subject: "CN=synthetic.test CA",
+    pathLength: 0,
+    validityMs: 24 * 60 * 60 * 1000,
+  });
+  assert(authority.keys.privateKey.extractable === false, "CA private key is extractable");
+  const leaf = await issueCertificate(authority.certificate, authority.keys.privateKey, {
+    subject: "CN=service.synthetic.test",
+    dnsNames: ["service.synthetic.test"],
+    ipAddresses: ["127.0.0.1"],
+    extendedKeyUsages: ["1.3.6.1.5.5.7.3.1"],
+    validityMs: 60 * 60 * 1000,
+  });
+  assert(await verifyCertificateSignature(leaf, authority.certificate), "Leaf signature failed");
+  assert(!await verifyCertificateSignature(leaf, leaf), "Leaf verified under wrong issuer");
+  assert(inspectCertificateExtensions(leaf).some(({ oid }) => oid === "2.5.29.17"), "SAN extension missing");
+});
+
+Deno.test("creates a signed synthetic CSR with a nonextractable key", async () => {
+  const { request, keys } = await createCertificateRequest({
+    subject: "CN=request.synthetic.test",
+    dnsNames: ["request.synthetic.test"],
+  });
+  assert(keys.privateKey.extractable === false, "CSR private key is extractable");
+  assert(await verifyCertificateRequest(request), "CSR proof-of-possession signature failed");
+});
+
+Deno.test("refuses certificate validity beyond the supported limit", async () => {
+  let rejected = false;
+  try {
+    await createCertificateAuthority({
+      subject: "CN=too-long.synthetic.test",
+      validityMs: 399 * 24 * 60 * 60 * 1000,
+    });
+  } catch (error) {
+    rejected = error instanceof RangeError;
+  }
+  assert(rejected, "Overlong certificate validity was accepted");
 });

@@ -1,9 +1,23 @@
 # `@neotales/x509`
 
-Helpers for reading public X.509 certificate metadata, converting DER and PEM,
-and hashing a certificate's DER encoding with SHA-256. Parsing and matching
-digests do **not** verify a signature, validate a chain, check revocation, or
-establish trust. Do not use this package as a trust decision.
+Helpers for reading public X.509 metadata, DER/PEM conversion and SHA-256
+fingerprints, plus synthetic ECDSA/RSA CA and leaf issuance and PKCS#10 CSR
+creation with Web Crypto. Generated private keys are nonextractable.
+
+`verifyCertificateSignature` verifies a signature against the explicitly
+provided issuer public key after checking the issuer name. It does not validate
+a certification path, CA constraints across a path, revocation, policy, or
+trust. CSR verification proves possession of the corresponding key, not the
+truth of the requested identity. `inspectCertificateExtensions` reports OIDs
+and critical bits; it is not extension policy processing.
+
+The portable certificate helper limits requested validity to 398 days, and
+issued validity must fit inside the supplied issuer's validity interval.
+Issuance supports CA path length, DNS/IP SAN, key usage and EKU. It is not a
+general PKIX path validator or a production CA: callers must protect their
+issuer signing key and make their own authorization and trust decisions.
+There is no private-key import, persistent key storage, network access, trust
+store integration, revocation checking, or post-quantum support.
 
 ## Deno
 
@@ -52,5 +66,5 @@ The conversion helpers accept PEM text or DER bytes. The parser uses the pinned
 
 Tests use inline, synthetic public certificate data and need no filesystem
 permission or private key. They cover metadata reads, PEM/DER conversion,
-subarray handling, hashing, and malformed inputs. This package does not validate
-certificate trust.
+subarray handling, hashing, malformed inputs, synthetic certificate/CSR
+generation, and signature verification. They do not validate certificate trust.
