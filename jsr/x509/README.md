@@ -80,3 +80,32 @@ permission or private key. They cover metadata reads, PEM/DER conversion,
 subarray handling, hashing, malformed inputs, synthetic certificate/CSR
 generation, intermediate issuance, extension inspection and signature
 verification. They do not validate certificate trust.
+
+## OpenSSH certificates
+
+`openssh_certificate.ts` provides `parseOpenSshCertificate` for bounded
+structural parsing and `verifyOpenSshCertificate` for signature verification
+against an explicitly supplied CA public-key blob and caller-supplied type,
+principal, and Unix-seconds time policy. Verification rejects critical options
+unless their names are explicitly allowed. Parsing alone is not verification,
+and verification does not perform SSH login, principal canonicalization,
+revocation checks, or a broader CA trust-chain decision.
+
+The implemented certificate subject/CA families are Ed25519, RSA, and P-256
+ECDSA; RSA signatures must use `rsa-sha2-256` or `rsa-sha2-512`. Runtime Web
+Crypto support can vary. Other algorithms (including DSA, security-key, and
+newer composite algorithms) fail with `UNSUPPORTED_ALGORITHM`.
+
+```ts
+import {
+  parseOpenSshCertificate,
+  verifyOpenSshCertificate,
+} from "./openssh_certificate.ts";
+
+const certificate = parseOpenSshCertificate(certificateBlob);
+await verifyOpenSshCertificate(certificate, trustedCaPublicKeyBlob, {
+  type: "host",
+  principal: "host.example",
+  now: BigInt(Math.floor(Date.now() / 1000)),
+});
+```
