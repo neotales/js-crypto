@@ -38,17 +38,33 @@ async function generateHotp(secret, counter, options, allowSteam) {
         if (typeof vael?.getBuiltInModule === "function") {
             const native = vael.getBuiltInModule("vael:crypto");
             const name = algorithm.toLowerCase();
-            if ((name === "sha256" || name === "sha512") &&
-                typeof native?.hmacAsync === "function") {
+            if (typeof native?.hmacAsync === "function") {
                 const message = counterBytes(counter);
                 const mac = await native.hmacAsync(name, new Uint8Array(secret), message);
                 return formatMac(mac, digits, encoder);
             }
             const nodeCrypto = vael.getBuiltInModule("node:crypto");
-            if (typeof nodeCrypto?.createHmac === "function") {
+            if (nodeCrypto === undefined) {
+                const processModule = globalThis.process;
+                if (typeof processModule?.getBuiltinModule === "function") {
+                    const processCrypto = processModule.getBuiltinModule("node:crypto");
+                    if (processCrypto !== undefined) {
+                        if (typeof processCrypto.createHmac !== "function") {
+                            throw new OtpError("CRYPTO_UNAVAILABLE", "Node HMAC capability is unavailable.");
+                        }
+                        const mac = processCrypto.createHmac(algorithm, new Uint8Array(secret));
+                        mac.update(counterBytes(counter));
+                        return formatMac(mac.digest(), digits, encoder);
+                    }
+                }
+            }
+            else if (typeof nodeCrypto.createHmac === "function") {
                 const mac = nodeCrypto.createHmac(algorithm, new Uint8Array(secret));
                 mac.update(counterBytes(counter));
                 return formatMac(mac.digest(), digits, encoder);
+            }
+            else {
+                throw new OtpError("CRYPTO_UNAVAILABLE", "Node HMAC capability is unavailable.");
             }
         }
         const cryptoApi = globalThis.crypto;

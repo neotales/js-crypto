@@ -84,24 +84,54 @@ async function generateHotp(
         hmacAsync?: (algorithm: string, key: Uint8Array, data: Uint8Array) => Promise<Uint8Array>;
       } | undefined;
       const name = algorithm.toLowerCase();
-      if (
-        (name === "sha256" || name === "sha512") &&
-        typeof native?.hmacAsync === "function"
-      ) {
+      if (typeof native?.hmacAsync === "function") {
         const message = counterBytes(counter);
         const mac = await native.hmacAsync(name, new Uint8Array(secret), message);
         return formatMac(mac, digits, encoder);
       }
-      const nodeCrypto = vael.getBuiltInModule("node:crypto") as {
+      type NodeCryptoModule = {
         createHmac?: (name: string, key: Uint8Array) => {
           update(data: Uint8Array): unknown;
           digest(): Uint8Array;
         };
-      } | undefined;
-      if (typeof nodeCrypto?.createHmac === "function") {
+      };
+      const nodeCrypto = vael.getBuiltInModule(
+        "node:crypto",
+      ) as NodeCryptoModule | undefined;
+      if (nodeCrypto === undefined) {
+        const processModule = (globalThis as typeof globalThis & {
+          process?: {
+            getBuiltinModule?: (specifier: string) => unknown;
+          };
+        }).process;
+        if (typeof processModule?.getBuiltinModule === "function") {
+          const processCrypto = processModule.getBuiltinModule(
+            "node:crypto",
+          ) as NodeCryptoModule | undefined;
+          if (processCrypto !== undefined) {
+            if (typeof processCrypto.createHmac !== "function") {
+              throw new OtpError(
+                "CRYPTO_UNAVAILABLE",
+                "Node HMAC capability is unavailable.",
+              );
+            }
+            const mac = processCrypto.createHmac(
+              algorithm,
+              new Uint8Array(secret),
+            );
+            mac.update(counterBytes(counter));
+            return formatMac(mac.digest(), digits, encoder);
+          }
+        }
+      } else if (typeof nodeCrypto.createHmac === "function") {
         const mac = nodeCrypto.createHmac(algorithm, new Uint8Array(secret));
         mac.update(counterBytes(counter));
         return formatMac(mac.digest(), digits, encoder);
+      } else {
+        throw new OtpError(
+          "CRYPTO_UNAVAILABLE",
+          "Node HMAC capability is unavailable.",
+        );
       }
     }
     const cryptoApi = globalThis.crypto;

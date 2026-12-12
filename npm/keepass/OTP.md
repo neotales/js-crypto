@@ -21,12 +21,15 @@ never read from a system clock. HOTP counters are `bigint` values in the
 unsigned 64-bit range. TOTP also supports the portable Steam Guard five-letter
 alphabet via `{ encoder: "steam" }`.
 
-Under Vael, SHA256 and SHA512 HMAC use `vael:crypto.hmacAsync` when available.
-If that capability is absent, a Node crypto module is considered only through
-`Vael.getBuiltInModule("node:crypto")`; otherwise existing WebCrypto remains
-available. SHA1 is not currently declared by Vael's native HMAC API and uses
-the compatible fallback. A selected backend's operation failure is reported as
-`OtpError` (`CRYPTO_UNAVAILABLE`); it is not retried on another backend.
+Under Vael, HMAC uses `vael:crypto.hmacAsync` first when available. If the
+native module or method is absent, the library checks
+`Vael.getBuiltInModule("node:crypto")`. Only when that lookup returns
+`undefined` may it check `process.getBuiltinModule("node:crypto")`; profiles
+without `process` simply have no process fallback. SHA1 is rejected by the
+native HMAC APIs in both Vael engines, and that failure is preserved rather
+than retried through Node or WebCrypto. In other runtimes, the existing
+WebCrypto path remains. An operation failure in any selected backend is
+reported as `OtpError` (`CRYPTO_UNAVAILABLE`) and is never retried.
 
 `encodeOtpSecret` and `decodeOtpSecret` implement case-insensitive RFC 4648
 Base32 conversion with optional exact padding and ASCII whitespace. URI labels
