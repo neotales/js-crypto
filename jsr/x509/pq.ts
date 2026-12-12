@@ -18,6 +18,11 @@ const ML_DSA_LENGTHS: Record<MlDsaName, { publicKey: number; signature: number }
   mldsa65: { publicKey: 1952, signature: 3309 },
   mldsa87: { publicKey: 2592, signature: 4627 },
 };
+const ML_KEM_KEY_LENGTHS: Record<MlKemName, number> = {
+  mlkem512: 800,
+  mlkem768: 1184,
+  mlkem1024: 1568,
+};
 
 export interface ParsedPqCertificate {
   /** PQ signature algorithm, or null for a non-ML-DSA signature. */
@@ -156,12 +161,25 @@ export function parsePqCertificate(input: Uint8Array): ParsedPqCertificate {
     publicBits.content === publicBits.end || bytes[publicBits.content] !== 0) {
     throw new TypeError("PQ certificate BIT STRING must have zero unused bits");
   }
+  const signature = bytes.slice(signatureBits.content + 1, signatureBits.end);
+  const subjectPublicKey = bytes.slice(publicBits.content + 1, publicBits.end);
+  if (signatureAlgorithm && signature.length !== ML_DSA_LENGTHS[signatureAlgorithm].signature) {
+    throw new TypeError(`${signatureAlgorithm} signature must be ${ML_DSA_LENGTHS[signatureAlgorithm].signature} bytes`);
+  }
+  if (subjectPublicKeyAlgorithm) {
+    const expectedKeyLength = subjectPublicKeyAlgorithm.startsWith("mlkem")
+      ? ML_KEM_KEY_LENGTHS[subjectPublicKeyAlgorithm as MlKemName]
+      : ML_DSA_LENGTHS[subjectPublicKeyAlgorithm as MlDsaName].publicKey;
+    if (subjectPublicKey.length !== expectedKeyLength) {
+      throw new TypeError(`${subjectPublicKeyAlgorithm} subject public key must be ${expectedKeyLength} bytes`);
+    }
+  }
   return {
     signatureAlgorithm,
     subjectPublicKeyAlgorithm,
     tbsCertificate: bytes.slice(certFields[0].start, certFields[0].end),
-    signature: bytes.slice(signatureBits.content + 1, signatureBits.end),
-    subjectPublicKey: bytes.slice(publicBits.content + 1, publicBits.end),
+    signature,
+    subjectPublicKey,
   };
 }
 

@@ -15,6 +15,12 @@ import {
 
 export { parsePqCertificate, PQ_OIDS, verifyPqCertificateSignature } from "./pq.ts";
 export type { MlDsaName, MlKemName, ParsedPqCertificate } from "./pq.ts";
+export { issuePqCertificate } from "./pq_issue.ts";
+export type {
+  IssuePqCertificateOptions,
+  PqCertificateSigner,
+  PqSubjectKeyAlgorithm,
+} from "./pq_issue.ts";
 export {
   OpenSshCertificateError,
   parseOpenSshCertificate,

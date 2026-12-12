@@ -61,19 +61,23 @@ const primitives = {
 };
 
 test("parses RFC 9881 and RFC 9935 identifiers and preserves exact TBS", () => {
-  const encodedTbs = tbs(PQ_OIDS.mldsa65, PQ_OIDS.mlkem768, Uint8Array.of(0xaa));
-  const input = certificate(encodedTbs, PQ_OIDS.mldsa65, Uint8Array.of(0xbb));
+  const subjectKey = new Uint8Array(1184).fill(0xaa);
+  const signature = new Uint8Array(3309).fill(0xbb);
+  const encodedTbs = tbs(PQ_OIDS.mldsa65, PQ_OIDS.mlkem768, subjectKey);
+  const input = certificate(encodedTbs, PQ_OIDS.mldsa65, signature);
   const parsed = parsePqCertificate(input);
   assert(parsed.signatureAlgorithm === "mldsa65", "ML-DSA signature OID not identified");
   assert(parsed.subjectPublicKeyAlgorithm === "mlkem768", "ML-KEM key OID not identified");
   equalBytes(parsed.tbsCertificate, encodedTbs, "TBS bytes not exact");
-  equalBytes(parsed.signature, Uint8Array.of(0xbb), "signature BIT STRING not extracted");
-  equalBytes(parsed.subjectPublicKey, Uint8Array.of(0xaa), "public key BIT STRING not extracted");
+  equalBytes(parsed.signature, signature, "signature BIT STRING not extracted");
+  equalBytes(parsed.subjectPublicKey, subjectKey, "public key BIT STRING not extracted");
 });
 
-test("rejects trailing bytes and explicit parameters for PQ AlgorithmIdentifiers", () => {
-  const encodedTbs = tbs(PQ_OIDS.mldsa44, PQ_OIDS.mldsa44, Uint8Array.of(1));
-  const input = certificate(encodedTbs, PQ_OIDS.mldsa44, Uint8Array.of(2));
+test("rejects trailing bytes, explicit parameters, mismatched identifiers and invalid key sizes", () => {
+  const subjectKey = new Uint8Array(1312).fill(1);
+  const signature = new Uint8Array(2420).fill(2);
+  const encodedTbs = tbs(PQ_OIDS.mldsa44, PQ_OIDS.mldsa44, subjectKey);
+  const input = certificate(encodedTbs, PQ_OIDS.mldsa44, signature);
   let rejected = false;
   try {
     parsePqCertificate(Uint8Array.from([...input, 0]));
@@ -84,15 +88,37 @@ test("rejects trailing bytes and explicit parameters for PQ AlgorithmIdentifiers
   const explicitNull = tlv(0x30, Uint8Array.from([...oid(PQ_OIDS.mldsa44), 0x05, 0x00]));
   const name = seq();
   const time = seq();
-  const spki = seq(algorithm(PQ_OIDS.mldsa44), tlv(0x03, Uint8Array.of(0, 1)));
+  const spki = seq(algorithm(PQ_OIDS.mlkem512), tlv(0x03, Uint8Array.from([0, ...new Uint8Array(800)])));
   const badTbs = seq(tlv(0x02, Uint8Array.of(1)), explicitNull, name, time, name, spki);
   rejected = false;
   try {
-    parsePqCertificate(certificate(badTbs, PQ_OIDS.mldsa44, Uint8Array.of(2)));
+    parsePqCertificate(certificate(badTbs, PQ_OIDS.mldsa44, signature));
   } catch {
     rejected = true;
   }
   assert(rejected, "explicit PQ parameters accepted");
+  const shortKemTbs = tbs(PQ_OIDS.mldsa44, PQ_OIDS.mlkem512, Uint8Array.of(9));
+  rejected = false;
+  try {
+    parsePqCertificate(certificate(shortKemTbs, PQ_OIDS.mldsa44, signature));
+  } catch (error) {
+    rejected = error instanceof TypeError && error.message.includes("subject public key must be 800 bytes");
+  }
+  assert(rejected, "one-byte ML-KEM subject key was accepted");
+  rejected = false;
+  try {
+    parsePqCertificate(certificate(encodedTbs, PQ_OIDS.mldsa65, new Uint8Array(3309)));
+  } catch (error) {
+    rejected = error instanceof TypeError && error.message.includes("AlgorithmIdentifiers do not match");
+  }
+  assert(rejected, "mismatched inner and outer signature identifiers accepted");
+  rejected = false;
+  try {
+    parsePqCertificate(certificate(encodedTbs, PQ_OIDS.mldsa44, new Uint8Array(1)));
+  } catch (error) {
+    rejected = error instanceof TypeError && error.message.includes("signature must be 2420 bytes");
+  }
+  assert(rejected, "short ML-DSA signature accepted");
 });
 
 test("verifies generated ML-DSA 44, 65, and 87 certificate signatures", async () => {
