@@ -1,4 +1,91 @@
 import "reflect-metadata";
+import { KeyUsageFlags, Pkcs10CertificateRequest, X509Certificate } from "@peculiar/x509";
+/** Algorithms supported by the portable Web Crypto certificate helpers. */
+export type CertificateAlgorithm = "ECDSA" | "ECDSA-P384" | "ECDSA-P521" | "Ed25519" | "RSA";
+/** Standard X.509 key usage masks (RFC 5280). Combine with bitwise OR. */
+export declare const CertificateKeyUsage: Readonly<{
+    digitalSignature: KeyUsageFlags.digitalSignature;
+    contentCommitment: KeyUsageFlags.nonRepudiation;
+    keyEncipherment: KeyUsageFlags.keyEncipherment;
+    dataEncipherment: KeyUsageFlags.dataEncipherment;
+    keyAgreement: KeyUsageFlags.keyAgreement;
+    keyCertSign: KeyUsageFlags.keyCertSign;
+    cRLSign: KeyUsageFlags.cRLSign;
+    encipherOnly: KeyUsageFlags.encipherOnly;
+    decipherOnly: KeyUsageFlags.decipherOnly;
+}>;
+/** Options shared by synthetic certificate and CSR key generation. */
+export interface SyntheticKeyOptions {
+    /** Web Crypto signing algorithm. Defaults to ECDSA P-256. */
+    algorithm?: CertificateAlgorithm;
+}
+/** Request details used to issue a certificate or create a CSR. */
+export interface CertificateRequestOptions extends SyntheticKeyOptions {
+    /** X.500 distinguished name, for example `CN=service.example`. */
+    subject: string;
+    /** DNS and IP subject alternative names. */
+    dnsNames?: readonly string[];
+    /** IP address SANs in textual form (IPv4 or IPv6). */
+    ipAddresses?: readonly string[];
+    /** Key usage bit flags. Defaults to digitalSignature. */
+    keyUsages?: number;
+    /** Extended key usage OIDs. */
+    extendedKeyUsages?: readonly string[];
+}
+/** Certificate lifetime and identity options. */
+export interface CertificateOptions extends CertificateRequestOptions {
+    /** Lifetime in milliseconds. Defaults to 90 days; maximum is 398 days. */
+    validityMs?: number;
+    /** Hex-encoded positive serial number. Randomly generated when omitted. */
+    serialNumber?: string;
+    /** Caller-provided public key; when omitted, issuance returns its generated keypair. */
+    publicKey?: CryptoKey;
+    /** Issue an intermediate CA instead of an end-entity leaf. */
+    isCertificateAuthority?: boolean;
+    /** Maximum subordinate CAs, only for an intermediate CA. */
+    pathLength?: number;
+}
+/** Options for a certificate authority certificate. */
+export interface CertificateAuthorityOptions extends CertificateOptions {
+    /** Maximum number of subordinate CA certificates. */
+    pathLength?: number;
+}
+/** Creates an ephemeral keypair whose private key is nonextractable. */
+export declare function generateSyntheticKeyPair(options?: SyntheticKeyOptions): Promise<CryptoKeyPair>;
+/** Creates a self-signed CA certificate using an ephemeral nonextractable key. */
+export declare function createCertificateAuthority(options: CertificateAuthorityOptions): Promise<{
+    certificate: X509Certificate;
+    keys: CryptoKeyPair;
+}>;
+/** Issues a leaf certificate after checking issuer name, CA capability and issuer signature. */
+export declare function issueCertificate(issuer: X509Certificate, issuerPrivateKey: CryptoKey, options: CertificateOptions): Promise<{
+    certificate: X509Certificate;
+    keys?: CryptoKeyPair;
+}>;
+/** Creates a self-signed PKCS#10 CSR using a fresh nonextractable private key. */
+export declare function createCertificateRequest(options: CertificateRequestOptions): Promise<{
+    request: Pkcs10CertificateRequest;
+    keys: CryptoKeyPair;
+}>;
+/** Checks the CSR's proof-of-possession signature; does not validate identity or trust. */
+export declare function verifyCertificateRequest(request: Pkcs10CertificateRequest): Promise<boolean>;
+/** Issues from a verified CSR public key; subject and extensions come only from caller options. */
+export declare function issueCertificateFromRequest(issuer: X509Certificate, issuerPrivateKey: CryptoKey, request: Pkcs10CertificateRequest, options: Omit<CertificateOptions, "publicKey">): Promise<{
+    certificate: X509Certificate;
+}>;
+/** Verifies only a certificate's signature against the supplied issuer certificate. */
+export declare function verifyCertificateSignature(certificate: X509Certificate, issuer: X509Certificate): Promise<boolean>;
+/** Reports known SAN, key usage and EKU values alongside all extension OIDs. */
+export declare function inspectCertificateExtensions(certificate: X509Certificate): Array<{
+    oid: string;
+    critical: boolean;
+    subjectAlternativeNames?: Array<{
+        type: string;
+        value: string;
+    }>;
+    keyUsages?: string[];
+    extendedKeyUsages?: string[];
+}>;
 /** Public, parsed X.509 certificate metadata. This does not establish trust. */
 export interface CertificateInfo {
     /** Certificate subject distinguished name. */

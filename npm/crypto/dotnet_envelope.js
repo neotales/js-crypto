@@ -63,7 +63,11 @@ function concat(...parts) {
     return result;
 }
 function cryptoSource(bytes) {
-    return Uint8Array.from(bytes).buffer;
+    const buffer = bytes.buffer;
+    if (bytes.byteOffset === 0 && bytes.byteLength === buffer.byteLength) {
+        return buffer;
+    }
+    return buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
 }
 function cryptoApi() {
     if (!globalThis.crypto?.subtle || !globalThis.crypto.getRandomValues) {
@@ -111,14 +115,18 @@ export async function encryptDotNetAesGcm(password, plaintext) {
     const key = await derive(password, salt, 60_000);
     let sealed;
     try {
-        sealed = Uint8Array.from(new Uint8Array(await cryptoApi().subtle.encrypt({ name: "AES-GCM", iv: cryptoSource(nonce), tagLength: 128 }, key, cryptoSource(plaintext))));
+        sealed = new Uint8Array(await cryptoApi().subtle.encrypt({ name: "AES-GCM", iv: cryptoSource(nonce), tagLength: 128 }, key, cryptoSource(plaintext)));
     }
     catch {
         throw new DotNetEnvelopeBackendError();
     }
-    const tag = Uint8Array.from(sealed.subarray(-16));
-    const ciphertext = Uint8Array.from(sealed.subarray(0, -16));
-    return concat(header, salt, nonce, tag, ciphertext);
+    const result = new Uint8Array(GCM_HEADER + SALT_BYTES + 12 + sealed.byteLength);
+    result.set(header);
+    result.set(salt, GCM_HEADER);
+    result.set(nonce, GCM_HEADER + SALT_BYTES);
+    result.set(sealed.subarray(-16), GCM_HEADER + SALT_BYTES + 12);
+    result.set(sealed.subarray(0, -16), GCM_HEADER + SALT_BYTES + 12 + 16);
+    return result;
 }
 /**
  * Opens only .NET AES-GCM profile 1/32/32/4/12/16 with PBKDF2-SHA-256/60,000.
@@ -140,14 +148,14 @@ export async function decryptDotNetAesGcm(password, envelope) {
     const iterations = readI32(view, 12);
     if (iterations !== 60_000 || iterations > MAX_ITERATIONS)
         invalid();
-    const salt = envelope.slice(16, 48);
-    const nonce = envelope.slice(48, 60);
-    const tag = envelope.slice(60, 76);
-    const ciphertext = envelope.slice(76);
+    const salt = envelope.subarray(16, 48);
+    const nonce = envelope.subarray(48, 60);
+    const tag = envelope.subarray(60, 76);
+    const ciphertext = envelope.subarray(76);
     const key = await derive(password, salt, iterations);
     try {
         const combined = concat(ciphertext, tag);
-        return Uint8Array.from(new Uint8Array(await cryptoApi().subtle.decrypt({ name: "AES-GCM", iv: cryptoSource(nonce), tagLength: 128 }, key, cryptoSource(combined))));
+        return new Uint8Array(await cryptoApi().subtle.decrypt({ name: "AES-GCM", iv: cryptoSource(nonce), tagLength: 128 }, key, cryptoSource(combined)));
     }
     catch (error) {
         cryptoFailure(error);
@@ -218,7 +226,7 @@ export async function encryptDotNetAes256CbcHmac(password, plaintext, metadata =
     const keys = await deriveCbcKeys(password, salt, iterations);
     let ciphertext;
     try {
-        ciphertext = Uint8Array.from(new Uint8Array(await cryptoApi().subtle.encrypt({ name: "AES-CBC", iv: cryptoSource(iv) }, keys.aes, cryptoSource(plaintext))));
+        ciphertext = new Uint8Array(await cryptoApi().subtle.encrypt({ name: "AES-CBC", iv: cryptoSource(iv) }, keys.aes, cryptoSource(plaintext)));
     }
     catch {
         throw new DotNetEnvelopeBackendError();
@@ -261,11 +269,11 @@ export async function decryptDotNetAes256CbcHmac(password, envelope) {
     const ciphertextLength = envelope.byteLength - fixedLength;
     if (ciphertextLength < 16 || ciphertextLength % 16 !== 0)
         invalid();
-    const salt = envelope.slice(18, 26);
-    const iv = envelope.slice(26, 42);
-    const metadata = envelope.slice(42, 42 + metadataLength);
-    const tag = envelope.slice(42 + metadataLength, fixedLength);
-    const ciphertext = envelope.slice(fixedLength);
+    const salt = envelope.subarray(18, 26);
+    const iv = envelope.subarray(26, 42);
+    const metadata = envelope.subarray(42, 42 + metadataLength);
+    const tag = envelope.subarray(42 + metadataLength, fixedLength);
+    const ciphertext = envelope.subarray(fixedLength);
     const keys = await deriveCbcKeys(password, salt, iterations);
     const length = new Uint8Array(4);
     new DataView(length.buffer).setUint32(0, metadataLength, false);
@@ -281,7 +289,7 @@ export async function decryptDotNetAes256CbcHmac(password, envelope) {
         invalid();
     try {
         return {
-            plaintext: Uint8Array.from(new Uint8Array(await cryptoApi().subtle.decrypt({ name: "AES-CBC", iv: cryptoSource(iv) }, keys.aes, cryptoSource(ciphertext)))),
+            plaintext: new Uint8Array(await cryptoApi().subtle.decrypt({ name: "AES-CBC", iv: cryptoSource(iv) }, keys.aes, cryptoSource(ciphertext))),
             metadata: Uint8Array.from(metadata),
         };
     }
