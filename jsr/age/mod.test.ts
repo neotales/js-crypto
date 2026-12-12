@@ -10,6 +10,7 @@ import {
   encodeArmor,
   decodeArmor,
   AgeError,
+  authenticateDetachedHeader,
   generateKeyPair,
   encryptStream,
   decryptStream,
@@ -90,6 +91,24 @@ Deno.test("age decryption rejects wrong credentials and invalid ciphertext", asy
   await assertRejects(
     () => decryptWithIdentity(recipientCiphertext, secondPair.identity),
     "wrong identity unexpectedly decrypted",
+  );
+});
+
+Deno.test("bounded plaintext read options reject over-limit byte and stream results", async () => {
+  const pair = await generateX25519KeyPair();
+  const plaintext = new Uint8Array([1, 2, 3, 4]);
+  const ciphertext = await encryptForRecipient(plaintext, pair.recipient);
+  await assertRejects(
+    () => decryptWithIdentity(ciphertext, pair.identity, { maxBytes: 3 }),
+    "byte decryption ignored maxBytes",
+  );
+  await assertRejects(
+    async () => collect(await decryptStream(streamOf([ciphertext]), [pair.identity], { maxBytes: 3 })),
+    "stream decryption ignored maxBytes",
+  );
+  assertBytesEqual(
+    await decryptWithIdentity(ciphertext, pair.identity, { maxBytes: 4 }),
+    plaintext,
   );
 });
 
@@ -212,6 +231,29 @@ Deno.test("default key generation and strict hybrid encryption use hybrid keys",
   );
 });
 
+Deno.test("detached header authentication is bounded and never exposes the file key", async () => {
+  const pair = await generateX25519KeyPair();
+  const file = await encryptForRecipient(new Uint8Array([6, 7]), pair.recipient);
+  const marker = file.findIndex((byte, index) =>
+    byte === 10 && file[index + 1] === 45 && file[index + 2] === 45 &&
+    file[index + 3] === 45 && file[index + 4] === 32
+  );
+  const macEnd = file.indexOf(10, marker + 1);
+  const header = file.subarray(0, macEnd + 1);
+  const result = await authenticateDetachedHeader(header, pair.identity);
+  if (result.authenticated !== true || "fileKey" in result) {
+    throw new Error("detached header API exposed more than authentication status");
+  }
+  await assertRejects(
+    () => authenticateDetachedHeader(new Uint8Array([1, 2, 3]), pair.identity),
+    "malformed detached header was accepted",
+  );
+  await assertRejects(
+    () => authenticateDetachedHeader(new Uint8Array(1024 * 1024 + 1), pair.identity),
+    "oversized detached header was accepted",
+  );
+});
+
 Deno.test("Web Streams round-trip empty and chunk-boundary payloads with backpressure", async () => {
   const pair = await generateHybridKeyPair();
   for (const length of [0, 1, 65_535, 65_536, 65_537]) {
@@ -249,6 +291,34 @@ Deno.test("Web Stream errors, truncation, and abort propagate", async () => {
     async () => collect(await decryptStream(streamOf([ciphertext.subarray(0, ciphertext.length - 1)]), [pair.identity])),
     "truncated age stream unexpectedly completed",
   );
+  await assertRejects(
+    async () => collect(await decryptStream(
+      streamOf([new Uint8Array([...ciphertext, 0])]),
+      [pair.identity],
+    )),
+    "trailing bytes after the authenticated final chunk were accepted",
+  );
+  const longCiphertext = await collect(await encryptStream(
+    streamOf([new Uint8Array(65_537)]),
+    pair.recipient,
+  ));
+  longCiphertext[longCiphertext.length - 1] ^= 1;
+  const partial = await decryptStream(streamOf([longCiphertext]), [pair.identity]);
+  const partialReader = partial.getReader();
+  let emitted = 0;
+  let failedAtEof = false;
+  try {
+    while (true) {
+      const { done, value } = await partialReader.read();
+      if (done) break;
+      emitted += value.byteLength;
+    }
+  } catch {
+    failedAtEof = true;
+  }
+  if (!failedAtEof || emitted === 0) {
+    throw new Error("tampered final chunk did not fail after exposing documented partial plaintext");
+  }
   const failure = new Error("synthetic stream failure");
   const broken = new ReadableStream<Uint8Array>({
     start(controller) { controller.error(failure); },
@@ -259,6 +329,32 @@ Deno.test("Web Stream errors, truncation, and abort propagate", async () => {
   const aborted = await encryptStream(streamOf([new Uint8Array([4])]), pair.recipient, { signal: controller.signal });
   controller.abort();
   await assertRejects(async () => collect(aborted), "aborted stream continued");
+});
+
+Deno.test("stream header preflight returns before an open source reaches EOF", async () => {
+  const pair = await generateHybridKeyPair();
+  const file = await encryptForHybridRecipient(new Uint8Array([42]), pair.recipient);
+  const marker = file.findIndex((byte, index) =>
+    byte === 10 && file[index + 1] === 45 && file[index + 2] === 45 &&
+    file[index + 3] === 45 && file[index + 4] === 32
+  );
+  const macEnd = file.indexOf(10, marker + 1);
+  const headerAndNonce = Uint8Array.from(file.subarray(0, macEnd + 1 + 16));
+  const openSource = new ReadableStream<Uint8Array>({
+    start(controller) { controller.enqueue(headerAndNonce); },
+    pull() {},
+  });
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<never>((_resolve, reject) => {
+    timer = setTimeout(() => reject(new Error("stream header preflight waited for EOF")), 1_000);
+  });
+  let output: ReadableStream<Uint8Array>;
+  try {
+    output = await Promise.race([decryptStream(openSource, [pair.identity]), timeout]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
+  await output.cancel();
 });
 
 Deno.test("Web Stream byte limit accepts the exact maximum and rejects one extra byte", async () => {
