@@ -1,3 +1,5 @@
+import { ml_dsa44, ml_dsa65, ml_dsa87 } from "@noble/post-quantum/ml-dsa.js";
+
 /** RFC 9881 ML-DSA and RFC 9935 ML-KEM algorithm identifiers. */
 export const PQ_OIDS = Object.freeze({
   mldsa44: "2.16.840.1.101.3.4.3.17",
@@ -157,26 +159,28 @@ export function parsePqCertificate(input: Uint8Array): ParsedPqCertificate {
   };
 }
 
-/** Primitive adapter; implementations must perform pure ML-DSA with empty context. */
-export type MlDsaVerifier = (algorithm: MlDsaName, signature: Uint8Array, message: Uint8Array, publicKey: Uint8Array) => boolean | Promise<boolean>;
-
 /**
- * Verifies only a certificate's ML-DSA signature with the supplied primitive.
- * The callback receives the exact DER TBSCertificate and raw RFC 9881 public key.
- * It does not check issuer identity, validity, extensions, chain, or trust.
+ * Verifies only a certificate's ML-DSA signature with the supplied issuer key.
+ * Uses pinned noble ML-DSA with empty context over the exact DER TBSCertificate.
+ * The issuer public key is raw RFC 9881 key data. This does not check issuer
+ * identity, validity, extensions, chain, or trust.
  */
 export async function verifyPqCertificateSignature(
   certificate: ParsedPqCertificate,
   issuerAlgorithm: MlDsaName,
   issuerPublicKey: Uint8Array,
-  verifier: MlDsaVerifier,
 ): Promise<boolean> {
   if (!certificate.signatureAlgorithm) throw new TypeError("Certificate does not use an identified ML-DSA signature");
   if (issuerAlgorithm !== certificate.signatureAlgorithm) throw new TypeError("Issuer key algorithm does not match certificate signature algorithm");
-  return await verifier(
-    certificate.signatureAlgorithm,
-    certificate.signature.slice(),
-    certificate.tbsCertificate.slice(),
-    Uint8Array.from(issuerPublicKey),
-  );
+  const primitive = issuerAlgorithm === "mldsa44" ? ml_dsa44 : issuerAlgorithm === "mldsa65" ? ml_dsa65 : ml_dsa87;
+  try {
+    return primitive.verify(
+      certificate.signature.slice(),
+      certificate.tbsCertificate.slice(),
+      Uint8Array.from(issuerPublicKey),
+      { context: new Uint8Array() },
+    );
+  } catch {
+    return false;
+  }
 }

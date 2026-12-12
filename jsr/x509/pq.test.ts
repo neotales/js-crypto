@@ -1,10 +1,22 @@
-import { test } from "node:test";
-import assert from "node:assert/strict";
+import { ml_dsa44, ml_dsa65, ml_dsa87 } from "@noble/post-quantum/ml-dsa.js";
 import { parsePqCertificate, PQ_OIDS, verifyPqCertificateSignature } from "./pq.ts";
 
+const denoRuntime = (globalThis as typeof globalThis & { Deno?: { test: (name: string, run: () => void | Promise<void>) => void } }).Deno;
+const test = denoRuntime?.test.bind(denoRuntime) ??
+  (await (new Function("return import('node:test')") as () => Promise<{ test: (name: string, run: () => unknown) => void }>)()).test;
+
+function assert(condition: unknown, message: string): asserts condition {
+  if (!condition) throw new Error(message);
+}
+
+function equalBytes(actual: Uint8Array, expected: Uint8Array, message: string): void {
+  assert(actual.length === expected.length && actual.every((value, index) => value === expected[index]), message);
+}
+
 function tlv(tag: number, body: Uint8Array): Uint8Array {
-  if (body.length >= 128) throw new Error("test DER helper only supports short lengths");
-  return Uint8Array.from([tag, body.length, ...body]);
+  const length = body.length;
+  const prefix = length < 128 ? [length] : length < 256 ? [0x81, length] : [0x82, length >>> 8, length & 0xff];
+  return Uint8Array.from([tag, ...prefix, ...body]);
 }
 
 function oid(text: string): Uint8Array {
@@ -26,45 +38,74 @@ function seq(...items: Uint8Array[]): Uint8Array {
   return tlv(0x30, Uint8Array.from(items.flatMap((item) => [...item])));
 }
 
-function certificate(signatureOid: string, keyOid: string): Uint8Array {
-  const algorithm = (value: string) => seq(oid(value));
-  const name = seq();
-  const validity = seq(tlv(0x17, Uint8Array.from([0x32, 0x36, 0x30, 0x31, 0x30, 0x31, 0x30, 0x30, 0x30, 0x30, 0x30, 0x30, 0x5a])));
-  const spki = seq(algorithm(keyOid), tlv(0x03, Uint8Array.from([0, 0xaa])));
-  const tbs = seq(tlv(0x02, Uint8Array.from([1])), algorithm(signatureOid), name, validity, name, spki);
-  return seq(tbs, algorithm(signatureOid), tlv(0x03, Uint8Array.from([0, 0xbb])));
+function algorithm(value: string): Uint8Array {
+  return seq(oid(value));
 }
 
-test("parses ML-DSA identifiers while preserving the exact encoded TBS view", () => {
-  const input = certificate(PQ_OIDS.mldsa65, PQ_OIDS.mlkem768);
+function tbs(signatureOid: string, keyOid: string, publicKey: Uint8Array): Uint8Array {
+  const name = seq();
+  const time = tlv(0x17, Uint8Array.from([0x32, 0x36, 0x30, 0x31, 0x30, 0x31, 0x30, 0x30, 0x30, 0x30, 0x30, 0x30, 0x5a]));
+  const validity = seq(time, time);
+  const spki = seq(algorithm(keyOid), tlv(0x03, Uint8Array.from([0, ...publicKey])));
+  return seq(tlv(0x02, Uint8Array.from([1])), algorithm(signatureOid), name, validity, name, spki);
+}
+
+function certificate(encodedTbs: Uint8Array, signatureOid: string, signature: Uint8Array): Uint8Array {
+  return seq(encodedTbs, algorithm(signatureOid), tlv(0x03, Uint8Array.from([0, ...signature])));
+}
+
+const primitives = {
+  mldsa44: ml_dsa44,
+  mldsa65: ml_dsa65,
+  mldsa87: ml_dsa87,
+};
+
+test("parses RFC 9881 and RFC 9935 identifiers and preserves exact TBS", () => {
+  const encodedTbs = tbs(PQ_OIDS.mldsa65, PQ_OIDS.mlkem768, Uint8Array.of(0xaa));
+  const input = certificate(encodedTbs, PQ_OIDS.mldsa65, Uint8Array.of(0xbb));
   const parsed = parsePqCertificate(input);
-  assert.equal(parsed.signatureAlgorithm, "mldsa65");
-  assert.equal(parsed.subjectPublicKeyAlgorithm, "mlkem768");
-  assert.deepEqual([...parsed.tbsCertificate], [...input.slice(2, 2 + parsed.tbsCertificate.length)]);
-  assert.deepEqual([...parsed.subjectPublicKey], [0xaa]);
-  assert.deepEqual([...parsed.signature], [0xbb]);
+  assert(parsed.signatureAlgorithm === "mldsa65", "ML-DSA signature OID not identified");
+  assert(parsed.subjectPublicKeyAlgorithm === "mlkem768", "ML-KEM key OID not identified");
+  equalBytes(parsed.tbsCertificate, encodedTbs, "TBS bytes not exact");
+  equalBytes(parsed.signature, Uint8Array.of(0xbb), "signature BIT STRING not extracted");
+  equalBytes(parsed.subjectPublicKey, Uint8Array.of(0xaa), "public key BIT STRING not extracted");
 });
 
-test("rejects certificate trailing bytes and explicit PQ AlgorithmIdentifier parameters", () => {
-  const input = certificate(PQ_OIDS.mldsa44, PQ_OIDS.mlkem512);
-  assert.throws(() => parsePqCertificate(Uint8Array.from([...input, 0])));
+test("rejects trailing bytes and explicit parameters for PQ AlgorithmIdentifiers", () => {
+  const encodedTbs = tbs(PQ_OIDS.mldsa44, PQ_OIDS.mldsa44, Uint8Array.of(1));
+  const input = certificate(encodedTbs, PQ_OIDS.mldsa44, Uint8Array.of(2));
+  let rejected = false;
+  try {
+    parsePqCertificate(Uint8Array.from([...input, 0]));
+  } catch {
+    rejected = true;
+  }
+  assert(rejected, "trailing bytes accepted");
   const explicitNull = tlv(0x30, Uint8Array.from([...oid(PQ_OIDS.mldsa44), 0x05, 0x00]));
   const name = seq();
-  const validity = seq();
-  const spki = seq(seq(oid(PQ_OIDS.mlkem512)), tlv(0x03, Uint8Array.from([0, 1])));
-  const tbs = seq(tlv(0x02, Uint8Array.from([1])), explicitNull, name, validity, name, spki);
-  assert.throws(() => parsePqCertificate(seq(tbs, seq(oid(PQ_OIDS.mldsa44)), tlv(0x03, Uint8Array.from([0, 1])))));
+  const time = seq();
+  const spki = seq(algorithm(PQ_OIDS.mldsa44), tlv(0x03, Uint8Array.of(0, 1)));
+  const badTbs = seq(tlv(0x02, Uint8Array.of(1)), explicitNull, name, time, name, spki);
+  rejected = false;
+  try {
+    parsePqCertificate(certificate(badTbs, PQ_OIDS.mldsa44, Uint8Array.of(2)));
+  } catch {
+    rejected = true;
+  }
+  assert(rejected, "explicit PQ parameters accepted");
 });
 
-test("verification passes exact TBS bytes and caller-supplied issuer key to the primitive", async () => {
-  const parsed = parsePqCertificate(certificate(PQ_OIDS.mldsa87, PQ_OIDS.mlkem1024));
-  const key = Uint8Array.of(7, 8);
-  let observed = false;
-  const valid = await verifyPqCertificateSignature(parsed, "mldsa87", key, (algorithm, signature, message, publicKey) => {
-    observed = algorithm === "mldsa87" && signature[0] === 0xbb &&
-      message.length === parsed.tbsCertificate.length && publicKey !== key && publicKey[0] === 7;
-    return observed;
-  });
-  assert.equal(valid, true);
-  assert.equal(observed, true);
+test("verifies generated ML-DSA 44, 65, and 87 certificate signatures", async () => {
+  for (const name of ["mldsa44", "mldsa65", "mldsa87"] as const) {
+    const primitive = primitives[name];
+    const seed = Uint8Array.from({ length: 32 }, (_, index) => index + 1);
+    const keys = primitive.keygen(seed);
+    const tbsBytes = tbs(PQ_OIDS[name], PQ_OIDS[name], keys.publicKey);
+    const signature = primitive.sign(tbsBytes, keys.secretKey);
+    const parsed = parsePqCertificate(certificate(tbsBytes, PQ_OIDS[name], signature));
+    assert(await verifyPqCertificateSignature(parsed, name, keys.publicKey), `${name} valid signature rejected`);
+    const changed = { ...parsed, tbsCertificate: parsed.tbsCertificate.slice() };
+    changed.tbsCertificate[changed.tbsCertificate.length - 1] ^= 1;
+    assert(!(await verifyPqCertificateSignature(changed, name, keys.publicKey)), `${name} modified TBS accepted`);
+  }
 });
