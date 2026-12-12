@@ -7,7 +7,24 @@
     "npm/*"
   ],
   "scripts": {
-    "build": "vjs eng/build.vts && tsc -p tsconfig.build.json"
+    "build": "vjs eng/build.vts && tsc -p tsconfig.build.json",
+    "test": "bun eng/runtime-lane.ts bun",
+    "test:bun": "bun eng/runtime-lane.ts bun",
+    "test:async": "bun eng/runtime-lane.ts async",
+    "test:node": "bun eng/runtime-lane.ts node",
+    "test:deno": "bun eng/runtime-lane.ts deno",
+    "test:ende": "bun eng/runtime-lane.ts ende",
+    "test:workerd": "bun eng/runtime-lane.ts workerd",
+    "test:quickjs": "bun eng/runtime-lane.ts quickjs",
+    "test:txiki": "bun eng/runtime-lane.ts txiki",
+    "test:clearscript": "bun eng/runtime-lane.ts clearscript",
+    "test:jerry": "bun eng/runtime-lane.ts jerry",
+    "test:chromium": "bun eng/runtime-lane.ts chromium",
+    "test:firefox": "bun eng/runtime-lane.ts firefox",
+    "test:webkit": "bun eng/runtime-lane.ts webkit",
+    "test:vaeljs": "bun eng/runtime-lane.ts vaeljs",
+    "test:vaeljs-native": "bun eng/runtime-lane.ts vaeljs-native",
+    "test:matrix": "bun eng/runtime-lane.ts matrix"
   },
   "devDependencies": {
     "@noble/ciphers": "2.5.0",
