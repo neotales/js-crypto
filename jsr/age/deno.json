@@ -1,0 +1,20 @@
+{
+  "name": "@neotales/age",
+  "version": "0.0.0-alpha.0",
+  "exports": "./mod.ts",
+  "imports": {
+    "age-encryption": "npm:age-encryption@0.3.1"
+  },
+  "publish": {
+    "exclude": [
+      "*.test.ts",
+      "*_test.ts",
+      "**/*.test.ts",
+      "**/*_test.ts",
+      "*.spec.ts",
+      "**/*.spec.ts",
+      "cli-interop.ts",
+      "deno.lock"
+    ]
+  }
+}

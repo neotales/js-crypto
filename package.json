@@ -1,0 +1,15 @@
+{
+  "name": "@neotales/js-crypto",
+  "private": true,
+  "type": "module",
+  "description": "Web Crypto TypeScript packages for Neotales",
+  "scripts": {
+    "build": "vjs eng/build.vts && tsc --target ES2022 --module ES2022 --moduleResolution bundler --rewriteRelativeImportExtensions --declaration --strict --skipLibCheck --rootDir jsr --outDir npm jsr/crypto/mod.ts jsr/age/mod.ts jsr/keepass/mod.ts jsr/x509/mod.ts"
+  },
+  "devDependencies": {
+    "age-encryption": "0.3.1",
+    "@peculiar/x509": "3.1.0",
+    "reflect-metadata": "0.2.2",
+    "typescript": "6.0.3"
+  }
+}

@@ -1,0 +1,28 @@
+{
+  "name": "@neotales/crypto",
+  "version": "0.0.0-alpha.0",
+  "description": "Cryptographic primitives for Neotales",
+  "type": "module",
+  "module": "./mod.js",
+  "types": "./mod.d.ts",
+  "exports": {
+    ".": {
+      "types": "./mod.d.ts",
+      "import": "./mod.js"
+    },
+    "./shamir": {
+      "types": "./shamir.d.ts",
+      "import": "./shamir.js"
+    },
+    "./stream_ciphers": {
+      "types": "./stream_ciphers.d.ts",
+      "import": "./stream_ciphers.js"
+    }
+  },
+  "files": [
+    "**/*.js",
+    "**/*.d.ts",
+    "README.md",
+    "LICENSE.md"
+  ]
+}

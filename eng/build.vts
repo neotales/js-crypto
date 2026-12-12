@@ -1,0 +1,60 @@
+import { ensureDirSync, readTextFileSync, writeTextFileSync } from "vael:fs";
+
+function packageDependencies(manifest: { imports?: Record<string, string> }): Record<string, string> {
+  const dependencies: Record<string, string> = {};
+  for (const [importName, specifier] of Object.entries(manifest.imports ?? {})) {
+    if (!specifier.startsWith("npm:")) continue;
+    const match = /^npm:(@[^/]+\/[^@/]+|[^@/]+)@(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)$/.exec(
+      specifier,
+    );
+    if (!match || match[1] !== importName) {
+      throw new Error(`Expected an exactly pinned npm import matching its name: ${specifier}`);
+    }
+    dependencies[match[1]] = match[2];
+  }
+  return dependencies;
+}
+
+for (const area of ["crypto", "age", "keepass", "x509"] as const) {
+  const source = readTextFileSync(`jsr/${area}/deno.json`);
+  const manifest = JSON.parse(source);
+  const dependencies = packageDependencies(manifest);
+  const packageJson = {
+    name: manifest.name,
+    version: manifest.version,
+    description: area === "crypto"
+      ? "Cryptographic primitives for Neotales"
+      : area === "age"
+      ? "age v1 encryption helpers for Neotales"
+      : area === "keepass"
+      ? "Bounded KDBX4 public header metadata inspection"
+      : "X.509 public certificate metadata utilities",
+    type: "module",
+    module: "./mod.js",
+    types: "./mod.d.ts",
+    exports: area === "crypto"
+      ? {
+        ".": { types: "./mod.d.ts", import: "./mod.js" },
+        "./shamir": { types: "./shamir.d.ts", import: "./shamir.js" },
+        "./stream_ciphers": { types: "./stream_ciphers.d.ts", import: "./stream_ciphers.js" },
+      }
+      : { ".": { types: "./mod.d.ts", import: "./mod.js" } },
+    ...(Object.keys(dependencies).length > 0 ? { dependencies } : {}),
+    files: ["**/*.js", "**/*.d.ts", "README.md", "LICENSE.md"],
+  };
+  ensureDirSync(`npm/${area}`);
+  writeTextFileSync(`npm/${area}/package.json`, `${JSON.stringify(packageJson, null, 2)}\n`);
+  writeTextFileSync(
+    `npm/${area}/README.md`,
+    area === "crypto"
+      ? readTextFileSync("jsr/crypto/README.md")
+      : area === "age"
+      ? readTextFileSync("jsr/age/README.md")
+      : readTextFileSync(`jsr/${area}/README.md`),
+  );
+  writeTextFileSync(
+    `npm/${area}/LICENSE.md`,
+    readTextFileSync(`jsr/${area}/LICENSE.md`),
+  );
+}
+console.log("Generated npm twin metadata from JSR manifests.");

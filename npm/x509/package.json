@@ -1,0 +1,24 @@
+{
+  "name": "@neotales/x509",
+  "version": "0.0.0-alpha.0",
+  "description": "X.509 public certificate metadata utilities",
+  "type": "module",
+  "module": "./mod.js",
+  "types": "./mod.d.ts",
+  "exports": {
+    ".": {
+      "types": "./mod.d.ts",
+      "import": "./mod.js"
+    }
+  },
+  "dependencies": {
+    "@peculiar/x509": "3.1.0",
+    "reflect-metadata": "0.2.2"
+  },
+  "files": [
+    "**/*.js",
+    "**/*.d.ts",
+    "README.md",
+    "LICENSE.md"
+  ]
+}

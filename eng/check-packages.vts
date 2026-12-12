@@ -1,0 +1,54 @@
+import { readTextFileSync } from "vael:fs";
+
+const areas = ["crypto", "age", "keepass", "x509"] as const;
+const expectedVersion = "0.0.0-alpha.0";
+function npmDependencies(manifest: { imports?: Record<string, string> }): Record<string, string> {
+  const dependencies: Record<string, string> = {};
+  for (const [importName, specifier] of Object.entries(manifest.imports ?? {})) {
+    if (!specifier.startsWith("npm:")) continue;
+    const match = /^npm:(@[^/]+\/[^@/]+|[^@/]+)@(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)$/.exec(
+      specifier,
+    );
+    if (!match || match[1] !== importName) {
+      throw new Error(`Expected an exactly pinned npm import matching its name: ${specifier}`);
+    }
+    dependencies[match[1]] = match[2];
+  }
+  return dependencies;
+}
+
+for (const area of areas) {
+  const source = JSON.parse(readTextFileSync(`jsr/${area}/deno.json`));
+  const twin = JSON.parse(readTextFileSync(`npm/${area}/package.json`));
+  if (source.name !== `@neotales/${area}` || twin.name !== source.name) {
+    throw new Error(`${area}: package names do not match`);
+  }
+  if (source.version !== expectedVersion || twin.version !== expectedVersion) {
+    throw new Error(`${area}: expected both versions to be ${expectedVersion}`);
+  }
+  if (!source.exports || twin.types !== "./mod.d.ts" || twin.module !== "./mod.js" || !twin.exports) {
+    throw new Error(`${area}: unexpected module entrypoint convention`);
+  }
+  const excluded = new Set(source.publish?.exclude ?? []);
+  for (const pattern of ["*.test.ts", "*_test.ts", "**/*.test.ts", "**/*_test.ts"]) {
+    if (!excluded.has(pattern)) {
+      throw new Error(`${area}: JSR publish must exclude test pattern ${pattern}`);
+    }
+  }
+  if (excluded.has("LICENSE.md")) {
+    throw new Error(`${area}: JSR publish must retain LICENSE.md`);
+  }
+  const moduleText = readTextFileSync(`jsr/${area}/mod.ts`);
+  if (!moduleText.trim()) throw new Error(`${area}: module entrypoint is empty`);
+  if (readTextFileSync(`npm/${area}/README.md`) !== readTextFileSync(`jsr/${area}/README.md`)) {
+    throw new Error(`${area}: npm README does not mirror the source package README`);
+  }
+  if (readTextFileSync(`npm/${area}/LICENSE.md`) !== readTextFileSync(`jsr/${area}/LICENSE.md`)) {
+    throw new Error(`${area}: npm license notice does not mirror the applicable source license`);
+  }
+  const expectedDependencies = npmDependencies(source);
+  if (JSON.stringify(twin.dependencies ?? {}) !== JSON.stringify(expectedDependencies)) {
+    throw new Error(`${area}: npm dependencies do not match the pinned Deno imports`);
+  }
+}
+console.log("All four package manifests, npm dependencies, and module entrypoints are consistent.");

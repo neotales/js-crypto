@@ -1,0 +1,23 @@
+{
+  "name": "@neotales/age",
+  "version": "0.0.0-alpha.0",
+  "description": "age v1 encryption helpers for Neotales",
+  "type": "module",
+  "module": "./mod.js",
+  "types": "./mod.d.ts",
+  "exports": {
+    ".": {
+      "types": "./mod.d.ts",
+      "import": "./mod.js"
+    }
+  },
+  "dependencies": {
+    "age-encryption": "0.3.1"
+  },
+  "files": [
+    "**/*.js",
+    "**/*.d.ts",
+    "README.md",
+    "LICENSE.md"
+  ]
+}

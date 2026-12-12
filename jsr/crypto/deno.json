@@ -1,0 +1,19 @@
+{
+  "name": "@neotales/crypto",
+  "version": "0.0.0-alpha.0",
+  "exports": {
+    ".": "./mod.ts",
+    "./shamir": "./shamir.ts",
+    "./stream_ciphers": "./stream_ciphers.ts"
+  },
+  "publish": {
+    "exclude": [
+      "*.test.ts",
+      "*_test.ts",
+      "**/*.test.ts",
+      "**/*_test.ts",
+      "*.spec.ts",
+      "**/*.spec.ts"
+    ]
+  }
+}
