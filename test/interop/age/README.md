@@ -30,6 +30,10 @@ to keep this compatibility lane bounded; it is not a work-factor strength test.
 CI generates the npm twin from the checked-out source with pinned VaelJS before
 running this suite. For an isolated source-tree comparison, set
 `NEOTALES_AGE_MODULE` to the built `npm/age/mod.js` file URL.
+The checked-out package must export `generateHybridKeyPair` and
+`encryptForHybridRecipient`; otherwise the hybrid cases fail at test startup.
+The original `f680fec` baseline does not have these public wrappers, so the CI
+gate requires the corresponding source change to land before it can pass.
 
 dn-lib's Age project at that commit explicitly does not implement the ML-KEM
 recipient types; PQ interop remains covered only by the JS↔Rust tests. The
