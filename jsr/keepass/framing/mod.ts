@@ -18,6 +18,8 @@ export class FramingError extends Error {
   }
 }
 export interface Limits {
+  /** Called between authenticated block operations for cooperative cancellation. */
+  checkpoint?: () => void;
   maxBytes?: number;
   maxBlocks?: number;
   /** Maximum size of each authenticated payload block. */
@@ -31,6 +33,9 @@ function copyBytes(bytes: Uint8Array): Uint8Array {
   const copy = new Uint8Array(bytes.byteLength);
   copy.set(bytes);
   return copy;
+}
+function wipe(...values: Uint8Array[]): void {
+  for (const value of values) value.fill(0);
 }
 function copyRange(bytes: Uint8Array, start: number, end: number): Uint8Array {
   const copy = new Uint8Array(end - start);
@@ -502,16 +507,26 @@ export async function writeHmacBlocks(
   data = copyBytes(data);
   base = copyBytes(base);
   const parts: Uint8Array[] = [];
-  let i = 0n;
-  for (let p = 0; p < data.length; p += size) {
-    if (Number(i) >= count) {
-      throw new FramingError("LIMIT", "Block count exceeded.");
+  try {
+    let i = 0n;
+    for (let p = 0; p < data.length; p += size) {
+      limits.checkpoint?.();
+      if (Number(i) >= count) {
+        throw new FramingError("LIMIT", "Block count exceeded.");
+      }
+      const b = data.subarray(p, Math.min(p + size, data.length));
+      parts.push(await blockTag(i++, b, base), u32(b.length), b);
+      limits.checkpoint?.();
     }
-    const b = data.subarray(p, Math.min(p + size, data.length));
-    parts.push(await blockTag(i++, b, base), u32(b.length), b);
+    limits.checkpoint?.();
+    parts.push(await blockTag(i, new Uint8Array(), base), u32(0));
+    return concatParts(parts);
+  } finally {
+    wipe(data, base);
+    for (const part of parts) {
+      if (part.buffer !== data.buffer) wipe(part);
+    }
   }
-  parts.push(await blockTag(i, new Uint8Array(), base), u32(0));
-  return concatParts(parts);
 }
 /** Verify every tag/length and required terminal block before yielding payload bytes. */
 export async function readHmacBlocks(
@@ -541,43 +556,49 @@ export async function readHmacBlocks(
   data = copyBytes(data);
   base = copyBytes(base);
   const parts: Uint8Array[] = [];
-  let p = 0, i = 0, total = 0;
-  while (p < data.length) {
-    if (p + 36 > data.length) {
-      throw new FramingError("TRUNCATED", "HMAC block header truncated.");
-    }
-    const tag = data.subarray(p, p + 32), n = get32(data, p + 32);
-    p += 36;
-    if (n > maxBlock) {
-      throw new FramingError("LIMIT", "HMAC block exceeds limit.");
-    }
-    if (n > data.length - p) {
-      throw new FramingError("TRUNCATED", "HMAC block truncated.");
-    }
-    const b = data.subarray(p, p + n);
-    p += n;
-    if (!equal(tag, await blockTag(BigInt(i), b, base))) {
-      throw new FramingError(
-        "AUTHENTICATION",
-        "Payload HMAC validation failed.",
-      );
-    }
-    if (n === 0) {
-      if (p !== data.length) {
+  try {
+    let p = 0, i = 0, total = 0;
+    while (p < data.length) {
+      limits.checkpoint?.();
+      if (p + 36 > data.length) {
+        throw new FramingError("TRUNCATED", "HMAC block header truncated.");
+      }
+      const tag = data.subarray(p, p + 32), n = get32(data, p + 32);
+      p += 36;
+      if (n > maxBlock) {
+        throw new FramingError("LIMIT", "HMAC block exceeds limit.");
+      }
+      if (n > data.length - p) {
+        throw new FramingError("TRUNCATED", "HMAC block truncated.");
+      }
+      const b = data.subarray(p, p + n);
+      p += n;
+      if (!equal(tag, await blockTag(BigInt(i), b, base))) {
         throw new FramingError(
-          "MALFORMED",
-          "Trailing bytes after terminal block.",
+          "AUTHENTICATION",
+          "Payload HMAC validation failed.",
         );
       }
-      return concatParts(parts);
+      limits.checkpoint?.();
+      if (n === 0) {
+        if (p !== data.length) {
+          throw new FramingError(
+            "MALFORMED",
+            "Trailing bytes after terminal block.",
+          );
+        }
+        return concatParts(parts);
+      }
+      if (i++ >= count || n > max - total) {
+        throw new FramingError("LIMIT", "Payload bounds exceeded.");
+      }
+      total += n;
+      parts.push(b);
     }
-    if (i++ >= count || n > max - total) {
-      throw new FramingError("LIMIT", "Payload bounds exceeded.");
-    }
-    total += n;
-    parts.push(copyBytes(b));
+    throw new FramingError("TRUNCATED", "Missing HMAC end block.");
+  } finally {
+    wipe(data, base);
   }
-  throw new FramingError("TRUNCATED", "Missing HMAC end block.");
 }
 export interface InnerBinary {
   readonly data: Uint8Array;
@@ -632,21 +653,27 @@ export function serializeInnerHeader(
   if (outputLength > maximum) {
     throw new FramingError("LIMIT", "Inner header exceeds limit.");
   }
-  const field = (id: number, v: Uint8Array) =>
-    cat(Uint8Array.of(id), u32(v.length), v);
-  streamKey = copyBytes(streamKey);
-  const parts = [field(1, u32(streamId)), field(2, streamKey)];
+  const result = new Uint8Array(outputLength);
+  const view = new DataView(result.buffer);
+  let offset = 0;
+  const writeFieldHeader = (id: number, length: number) => {
+    result[offset++] = id;
+    view.setUint32(offset, length, true);
+    offset += 4;
+  };
+  writeFieldHeader(1, 4);
+  view.setUint32(offset, streamId, true);
+  offset += 4;
+  writeFieldHeader(2, streamKey.length);
+  result.set(streamKey, offset);
+  offset += streamKey.length;
   for (const item of binaries) {
-    const v = new Uint8Array(item.data.length + 1);
-    v[0] = item.protected ? 1 : 0;
-    v.set(copyBytes(item.data), 1);
-    parts.push(field(3, v));
+    writeFieldHeader(3, item.data.length + 1);
+    result[offset++] = item.protected ? 1 : 0;
+    result.set(item.data, offset);
+    offset += item.data.length;
   }
-  parts.push(field(0, new Uint8Array()));
-  const result = concatParts(parts);
-  if (result.length > maximum) {
-    throw new FramingError("LIMIT", "Inner header exceeds limit.");
-  }
+  writeFieldHeader(0, 0);
   return result;
 }
 /** Parse inner header and attachments, allowing record ordering but requiring stream metadata by the terminator. */

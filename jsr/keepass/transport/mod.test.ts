@@ -114,3 +114,77 @@ Deno.test("seal and open snapshot caller buffers before asynchronous KDF work", 
     throw new Error("Transport read mutable caller buffers after asynchronous work.");
   }
 });
+
+Deno.test("transport observes real aborts after an active KDF and preserves caller buffers", async () => {
+  const compositeKey = new Uint8Array(32).fill(0x62);
+  const xml = new TextEncoder().encode("<synthetic/>");
+  const keyBefore = compositeKey.slice();
+  const xmlBefore = xml.slice();
+  let ticks = 0;
+  const interval = setInterval(() => {
+    ticks++;
+  }, 1);
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 1);
+  try {
+    await assert.rejects(
+      sealKdbx4(xml, {
+        compositeKey,
+        kdf: { kind: "argon2id", memoryKiB: 8192, iterations: 2, parallelism: 1 },
+        signal: controller.signal,
+      }),
+      { kind: "cancelled" },
+    );
+  } finally {
+    clearTimeout(timer);
+    clearInterval(interval);
+  }
+  assert.ok(ticks > 0);
+  assert.deepEqual(compositeKey, keyBefore);
+  assert.deepEqual(xml, xmlBefore);
+
+  const sealed = await sealKdbx4(xml, {
+    compositeKey,
+    kdf: { kind: "argon2id", memoryKiB: 8192, iterations: 2, parallelism: 1 },
+  });
+  const inputBefore = sealed.slice();
+  let openTicks = 0;
+  const openInterval = setInterval(() => {
+    openTicks++;
+  }, 1);
+  const openController = new AbortController();
+  const openTimer = setTimeout(() => openController.abort(), 1);
+  try {
+    await assert.rejects(
+      openKdbx4(sealed, { compositeKey, signal: openController.signal }),
+      { kind: "cancelled" },
+    );
+  } finally {
+    clearTimeout(openTimer);
+    clearInterval(openInterval);
+  }
+  assert.ok(openTicks > 0);
+  assert.deepEqual(compositeKey, keyBefore);
+  assert.deepEqual(sealed, inputBefore);
+});
+
+Deno.test("inner attachment field cap includes its protection flag and exposes resource_limit", async () => {
+  const compositeKey = new Uint8Array(32).fill(0x37);
+  const xml = new TextEncoder().encode("<synthetic/>");
+  const key = { kind: "aes-kdf" as const, rounds: 1 };
+  const maxAttachment = new Uint8Array(1024 * 1024 - 1);
+  const accepted = await sealKdbx4(xml, {
+    compositeKey,
+    kdf: key,
+    binaries: [{ data: maxAttachment, protected: false }],
+  });
+  assert.ok(accepted.length > maxAttachment.length);
+  await assert.rejects(
+    sealKdbx4(xml, {
+      compositeKey,
+      kdf: key,
+      binaries: [{ data: new Uint8Array(1024 * 1024), protected: false }],
+    }),
+    { kind: "resource_limit" },
+  );
+});

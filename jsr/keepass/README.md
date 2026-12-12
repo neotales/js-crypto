@@ -18,32 +18,49 @@ files, or obtain credentials. No keyring or system integration is included.
 ## Open, edit, save
 
 ```ts
-import { openDatabase, saveDatabase, KeePassError } from "jsr:@neotales/keepass";
+import { openDatabase, saveDatabase } from "jsr:@neotales/keepass";
 
-const key = new Uint8Array(32); // Supply already-derived key material.
-let opened: Awaited<ReturnType<typeof openDatabase>> | undefined;
-try {
-  opened = await openDatabase(inputBytes, key, { signal: abortController.signal });
-  opened.database.root.entries[0].setTitle("Updated title");
-  const output = await saveDatabase(opened.database, key, opened.settings);
-  // Persist output using the caller's chosen I/O layer.
-} catch (error) {
-  if (error instanceof KeePassError && error.kind === "cancelled") {
-    // Cancellation waits for any active, uninterruptible crypto step.
+// Both byte arrays come from the caller; compositeKey is already-derived.
+async function editDatabase(
+  inputBytes: Uint8Array,
+  compositeKey: Uint8Array, // exactly 32 bytes
+  signal?: AbortSignal,
+): Promise<Uint8Array> {
+  const opened = await openDatabase(inputBytes, compositeKey, { signal });
+  try {
+    const first = opened.database.root.entries[0];
+    if (first) first.setTitle("Updated title");
+    return await saveDatabase(opened.database, compositeKey, opened.settings, { signal });
+  } finally {
+    // The database is caller-owned; inputBytes and compositeKey remain caller-owned.
+    opened.database.dispose();
   }
-  throw error;
-} finally {
-  opened?.database.dispose();
-  key.fill(0);
 }
 ```
 
-`openDatabase` returns a caller-owned mutable database and a versioned,
-nonsecret settings snapshot. Passing it to `saveDatabase` retains the KDBX
-version, cipher, compression, KDF kind/cost and protected-stream identifier;
-fresh salts, IVs and stream keys are generated for every save. Operations are
-bounded and accept an `AbortSignal`; cancellation is cooperative, and failures
-do not return partial output.
+`openDatabase` supports KDBX4.0/4.1 and returns a caller-owned mutable database
+and versioned nonsecret settings. Supported profiles use AES-256-CBC or
+ChaCha20, no compression or gzip, and AES-KDF, Argon2d or Argon2id within
+transport bounds. Open defaults to a 64 MiB payload maximum and 10,000,000
+AES-KDF rounds. Save profile bounds are 10,000,000 AES-KDF rounds, 64 MiB
+Argon2 memory, 100 iterations and 16 lanes. The default save KDF, when using
+the low-level transport without an explicit KDF, is AES-KDF at 600,000 rounds;
+the high-level settings snapshot carries the parsed KDF and profile validation
+enforces these stated maxima. Reusing settings preserves version,
+cipher, compression, KDF kind/cost and protected-stream identifier; salts, IVs
+and stream keys are fresh for each save. Inputs and key are snapshotted but
+remain caller-owned. Do not mutate the model during save. Cancellation is
+checked during XML parsing and between KDF, compression/decompression, cipher,
+header-authentication and authenticated payload-block operations. A single
+active crypto primitive cannot be interrupted; abort is observed when it
+completes. Failures throw `KeePassError` with stable `kind` values and return no
+partial output.
+
+KDBX4 inner-header attachment fields have a 1 MiB encoded-field limit including
+the one-byte protected flag, so an individual attachment's data is limited to
+1 MiB minus one byte. The aggregate inner payload is separately bounded by the
+64 MiB transport limit. Exceeding either limit is reported as
+`KeePassError.kind === "resource_limit"`.
 
 KDBX3 uses separate explicit opt-in functions:
 `readLegacyDatabase(bytes, key, { allowLegacyKdbx3: true })` returns a database
@@ -52,6 +69,15 @@ and nonsecret settings, while `writeLegacyDatabase(database, key,
 hashed-block checks are not cryptographic authentication; successful parsing
 does not establish file integrity or password validity. Unknown state is
 rejected rather than silently discarded.
+
+Legacy limits default to 64 MiB for input, decompressed/XML/binary content and
+1 MiB for headers; `DEFAULT_LIMITS` lists the complete set. Writes require
+AES-KDF rounds explicitly or from settings. Explicit write options override
+settings, which override defaults (compression 0, stream ID 2, block size 1024);
+rounds have no implicit default. The caller owns and must dispose returned
+models. Legacy cancellation is cooperative between stages and within
+cancellable document operations; synchronous XML/model conversion cannot be
+preempted.
 
 ### Editing the in-memory model
 

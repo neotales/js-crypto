@@ -10,6 +10,7 @@ import {
   saveDatabase,
   type Kdbx4Profile,
 } from "./kdbx4.ts";
+import { readLegacyDatabase } from "./legacy.ts";
 
 const profile: Kdbx4Profile = {
   version: 1,
@@ -66,6 +67,32 @@ test("openDatabase and saveDatabase preserve edited title, history, and attachme
   result.dispose();
 });
 
+test("high-level KDBX4 round trips supported version, cipher, compression, and protected stream settings", async () => {
+  for (const formatVersion of ["4.0", "4.1"] as const) {
+    for (const cipher of ["aes-256-cbc", "chacha20"] as const) {
+      for (const compression of ["none", "gzip"] as const) {
+        for (const streamId of [2, 3] as const) {
+          const settings: Kdbx4Profile = {
+            ...profile,
+            formatVersion,
+            cipher,
+            compression,
+            streamId,
+          };
+          const source = new Database();
+          source.root.entries.push(new Entry("profile-marker"));
+          const bytes = await saveDatabase(source, key, settings);
+          const opened = await openDatabase(bytes, key);
+          assert.deepEqual(opened.settings, settings);
+          assert.equal(opened.database.root.entries[0].title, "profile-marker");
+          opened.database.dispose();
+          source.dispose();
+        }
+      }
+    }
+  }
+});
+
 test("saveDatabase rejects models marked as not losslessly serializable", async () => {
   const database = new Database();
   database.canSaveLosslessly = false;
@@ -77,6 +104,18 @@ test("openDatabase honors an already-aborted signal", async () => {
   const controller = new AbortController();
   controller.abort();
   await assert.rejects(openDatabase(new Uint8Array(), key, { signal: controller.signal }), { kind: "cancelled" });
+});
+
+test("legacy read retains explicit opt-in and caller-owned input on early failure", async () => {
+  const bytes = Uint8Array.of(1, 2, 3);
+  const originalBytes = bytes.slice();
+  const callerKey = key.slice();
+  await assert.rejects(
+    readLegacyDatabase(bytes, callerKey, {} as never),
+    { kind: "unsupported" },
+  );
+  assert.deepEqual(bytes, originalBytes);
+  assert.deepEqual(callerKey, key);
 });
 
 test("openDatabase reports cooperative cancellation after authenticated open", async () => {
@@ -96,6 +135,17 @@ test("saveDatabase checks cancellation after sealing and discards output", async
     { kind: "cancelled" },
   );
   database.dispose();
+});
+
+test("openDatabase propagates cancellation into XML parsing", async () => {
+  const source = new Database();
+  source.root.entries.push(new Entry("synthetic-title"));
+  const bytes = await saveDatabase(source, key, profile);
+  source.dispose();
+  await assert.rejects(
+    openDatabase(bytes, key, { signal: abortOnCheck(4) }),
+    { kind: "cancelled" },
+  );
 });
 
 test("saveDatabase copies Buffer subarray keys and leaves caller memory unchanged", async () => {

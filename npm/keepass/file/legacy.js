@@ -9,8 +9,13 @@ import { readLegacyDocument, writeLegacyDocument, } from "../legacy/document.js"
  *
  * The caller supplies a 32-byte composite key and must opt into legacy format
  * handling. Unknown header/XML state is rejected. The returned model contains
- * no stream key; temporary inner-stream material is wiped on exit. This format
- * uses legacy CBC and checksums, not authenticated encryption.
+ * no stream key; temporary inner-stream material is wiped on exit. The caller
+ * owns and must dispose the returned database. Caller input/key are not modified.
+ * This format uses legacy CBC and checksums, not authenticated encryption;
+ * successful parsing does not prove integrity. Errors are thrown (stable
+ * `KeePassError.kind` for normalized codec failures). Cancellation is cooperative:
+ * cancellable document/WebCrypto work receives the signal; synchronous XML/model
+ * conversion observes it at stage boundaries.
  */
 export async function readLegacyDatabase(input, compositeKey, options) {
     requireOptIn(options);
@@ -18,14 +23,15 @@ export async function readLegacyDatabase(input, compositeKey, options) {
     let document;
     try {
         document = await readLegacyDocument(input, compositeKey, options.limits, options.signal);
-        check(options.signal);
     }
     catch (error) {
         throw normalizeError(error, options.signal);
     }
-    const streamKey = document.innerStream.key;
-    const stream = createInnerStream(document.innerStream.id, streamKey);
+    let stream;
     try {
+        check(options.signal);
+        const streamKey = document.innerStream.key;
+        stream = createInnerStream(document.innerStream.id, streamKey);
         if (document.unknownHeaderFields.length > 0) {
             throw unsupported("unknown KDBX3 header fields cannot be preserved");
         }
@@ -54,8 +60,8 @@ export async function readLegacyDatabase(input, compositeKey, options) {
         throw normalizeError(error, options.signal);
     }
     finally {
-        stream.dispose();
-        streamKey.fill(0);
+        stream?.dispose();
+        document.innerStream.key.fill(0);
         document.innerStream.startBytes.fill(0);
         document.xml.fill(0);
         for (const field of document.unknownHeaderFields)
@@ -65,7 +71,10 @@ export async function readLegacyDatabase(input, compositeKey, options) {
 /**
  * Writes a KDBX3.1 database using a fresh inner stream and fresh encryption
  * seeds. Requires the explicit legacy opt-in and a caller-selected AES-KDF
- * cost. No inner-stream key is returned or accepted from the caller.
+ * cost. No inner-stream key is returned or accepted from the caller. Option
+ * precedence is individual `transformRounds`, `compression`, `innerStreamId`,
+ * and `blockBytes`, then matching `settings`, then documented defaults for all
+ * but required rounds. Concurrent model mutation during serialization is unsupported.
  */
 export async function writeLegacyDatabase(database, compositeKey, options) {
     requireOptIn(options);
@@ -86,14 +95,16 @@ export async function writeLegacyDatabase(database, compositeKey, options) {
     const iv = randomBytes(16);
     const innerStreamKey = randomBytes(32);
     const streamStartBytes = randomBytes(32);
-    const stream = createInnerStream(innerStreamId, innerStreamKey);
+    let stream;
     let xml;
     try {
+        stream = createInnerStream(innerStreamId, innerStreamKey);
         try {
             xml = writeEncryptedDatabaseXml(database, stream, "legacy-xml");
         }
         finally {
-            stream.dispose();
+            stream?.dispose();
+            stream = undefined;
         }
         check(options.signal);
         const text = new TextDecoder("utf-8", { fatal: true }).decode(xml);
@@ -126,6 +137,7 @@ export async function writeLegacyDatabase(database, compositeKey, options) {
         throw normalizeError(error, options.signal);
     }
     finally {
+        stream?.dispose();
         xml?.fill(0);
         masterSeed.fill(0);
         transformSeed.fill(0);

@@ -9,10 +9,15 @@ function check(signal) {
 }
 /**
  * Authenticates and opens a bounded in-memory KDBX4 document into the mutable model.
- * `compositeKey` is already-derived 32-byte material; this API does not handle passwords.
- * The returned database is caller-owned and must be disposed. Cancellation is checked
- * alongside the database. Crypto is cooperatively cancellable: KDF and sealing
- * operations cannot be interrupted, but cancellation is checked after each await.
+ * Supports KDBX4.0/4.1 and the AES-KDF, Argon2d and Argon2id profiles accepted by
+ * the transport. `compositeKey` is already-derived 32-byte material; passwords
+ * are not handled. Caller input and key are snapshotted; neither is modified.
+ * The returned database is caller-owned and must be disposed. Failures throw
+ * `KeePassError` with a stable `kind` (including malformed, unsupported,
+ * resource_limit and cancelled). Cancellation is checked during XML parsing
+ * and between transport KDF, cipher, compression, header authentication and
+ * payload-block operations. An active crypto primitive cannot be interrupted;
+ * abort is observed when it completes.
  */
 export async function openDatabase(bytes, compositeKey, options = {}) {
     if (!(compositeKey instanceof Uint8Array) || compositeKey.length !== 32) {
@@ -23,6 +28,7 @@ export async function openDatabase(bytes, compositeKey, options = {}) {
         compositeKey,
         maxBytes: options.maxBytes,
         maxKdfRounds: options.maxKdfRounds,
+        signal: options.signal,
     });
     try {
         check(options.signal);
@@ -30,6 +36,7 @@ export async function openDatabase(bytes, compositeKey, options = {}) {
             innerStream: stream,
             legacyBinaryReferences: false,
             innerBinaries: opened.binaries,
+            signal: options.signal,
         }));
         check(options.signal);
         const database = semanticToDatabase(semantic);
@@ -52,7 +59,11 @@ export async function openDatabase(bytes, compositeKey, options = {}) {
 /**
  * Serializes and seals a model using settings returned by {@link openDatabase}.
  * A fresh protected-value stream key and stream are created per save. The database is not
- * mutated; failures throw and produce no returned partial document.
+ * mutated, but callers must not mutate it concurrently with a save. The key and
+ * settings are snapshotted. Failures throw `KeePassError` with a stable `kind`;
+ * no partial output is returned. Cancellation is checked between serialization
+ * and transport stages and between payload blocks. An active crypto primitive
+ * cannot be interrupted.
  */
 export async function saveDatabase(database, compositeKey, profile, options = {}) {
     check(options.signal);
@@ -84,6 +95,7 @@ export async function saveDatabase(database, compositeKey, profile, options = {}
             version: settingsSnapshot.formatVersion,
             innerStreamContext: context,
             binaries,
+            signal: options.signal,
         });
         try {
             check(options.signal);

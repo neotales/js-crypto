@@ -22,6 +22,8 @@ export interface SealOptions {
     innerStreamContext?: InnerStreamContext;
     /** Synthetic attachment records included in the inner header. */
     binaries?: readonly InnerBinary[];
+    /** Cooperative cancellation between operations; an active primitive may finish. */
+    signal?: AbortSignal;
 }
 /** Controls the in-memory read boundary; never obtains key material itself. */
 export interface OpenOptions {
@@ -31,6 +33,8 @@ export interface OpenOptions {
     maxBytes?: number;
     /** Maximum AES-KDF rounds; defaults to 10,000,000. */
     maxKdfRounds?: number;
+    /** Cooperative cancellation between operations; an active primitive may finish. */
+    signal?: AbortSignal;
 }
 /** Authenticated document bytes and parsed inner-stream metadata. */
 export interface OpenResult {

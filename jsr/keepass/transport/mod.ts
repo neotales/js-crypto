@@ -2,7 +2,7 @@ import {
   aesCbcDecrypt,
   aesCbcEncrypt,
   aesKdf,
-  argon2,
+  argon2Async,
   type Bytes,
   chacha20,
   sha256Sync,
@@ -14,6 +14,7 @@ import {
   authenticateHeader,
   compressPayload,
   decompressPayload,
+  FramingError,
   extractOuterHeaderFields,
   type InnerBinary,
   parseInnerHeader,
@@ -113,6 +114,11 @@ const uuidArgon2id = Uint8Array.of(
   0xe6,
 );
 const LIMIT = 64 * 1024 * 1024;
+function checkpoint(signal?: AbortSignal): void {
+  if (signal?.aborted) {
+    throw new KeePassError("cancelled", "KDBX operation cancelled");
+  }
+}
 export interface SealOptions {
   /** Synthetic composite key material, exactly 32 bytes; no password processing is performed. */
   compositeKey: Uint8Array;
@@ -132,6 +138,8 @@ export interface SealOptions {
   innerStreamContext?: InnerStreamContext;
   /** Synthetic attachment records included in the inner header. */
   binaries?: readonly InnerBinary[];
+  /** Cooperative cancellation between operations; an active primitive may finish. */
+  signal?: AbortSignal;
 }
 /** Controls the in-memory read boundary; never obtains key material itself. */
 export interface OpenOptions {
@@ -141,6 +149,8 @@ export interface OpenOptions {
   maxBytes?: number;
   /** Maximum AES-KDF rounds; defaults to 10,000,000. */
   maxKdfRounds?: number;
+  /** Cooperative cancellation between operations; an active primitive may finish. */
+  signal?: AbortSignal;
 }
 /** Authenticated document bytes and parsed inner-stream metadata. */
 export interface OpenResult {
@@ -250,6 +260,7 @@ export async function sealKdbx4(
   let binaryCopies: InnerBinary[] = [];
   let contextCopy: InnerStreamContext | undefined;
   try {
+    checkpoint(options.signal);
     xmlCopy = Uint8Array.from(xml);
     keyCopy = Uint8Array.from(options.compositeKey);
     binaryCopies = copyBinaries(options.binaries ?? []);
@@ -262,13 +273,18 @@ export async function sealKdbx4(
     contextCopy = contextState === undefined
       ? undefined
       : createContextCopy(contextState);
-    return await sealKdbx4Owned(xmlCopy, {
-      ...options,
-      compositeKey: keyCopy,
-      kdf,
-      binaries: binaryCopies,
-      innerStreamContext: contextCopy,
-    });
+    try {
+      return await sealKdbx4Owned(xmlCopy, {
+        ...options,
+        compositeKey: keyCopy,
+        kdf,
+        binaries: binaryCopies,
+        innerStreamContext: contextCopy,
+        signal: options.signal,
+      });
+    } catch (error) {
+      throw publicTransportError(error);
+    }
   } finally {
     if (xmlCopy !== undefined) wipeBytes(xmlCopy as Bytes);
     if (keyCopy !== undefined) wipeBytes(keyCopy as Bytes);
@@ -303,8 +319,11 @@ async function sealKdbx4Owned(
     );
   }
   const random = (n: number) => randomBytes(n);
+  checkpoint(options.signal);
   const kdf = options.kdf ?? { kind: "aes-kdf" as const, rounds: 600_000 };
   const seed = random(32);
+  const scratch: Uint8Array[] = [seed];
+  try {
   let transformSeed: Uint8Array;
   let d: Uint8Array;
   if (kdf.kind === "aes-kdf") {
@@ -316,11 +335,13 @@ async function sealKdbx4Owned(
       );
     }
     transformSeed = random(32);
+    scratch.push(transformSeed);
     d = new VariantDictionary([
       { key: "$UUID", value: { type: 0x42, value: uuidAes } },
       { key: "S", value: { type: 0x42, value: transformSeed } },
       { key: "R", value: { type: 0x05, value: BigInt(rounds) } },
     ]).write();
+    scratch.push(d);
   } else {
     const { memoryKiB, iterations, parallelism } = kdf;
     if (
@@ -337,6 +358,7 @@ async function sealKdbx4Owned(
       );
     }
     transformSeed = random(32);
+    scratch.push(transformSeed);
     d = new VariantDictionary([
       {
         key: "$UUID",
@@ -351,9 +373,11 @@ async function sealKdbx4Owned(
       { key: "P", value: { type: 0x04, value: parallelism } },
       { key: "V", value: { type: 0x04, value: 0x13 } },
     ]).write();
+    scratch.push(d);
   }
   const cipher = options.cipher ?? "aes-256-cbc";
   const iv = random(cipher === "aes-256-cbc" ? 16 : 12);
+  scratch.push(iv);
   const resumed = options.innerStreamContext === undefined
     ? undefined
     : streamContexts.get(options.innerStreamContext);
@@ -361,6 +385,7 @@ async function sealKdbx4Owned(
     throw new KeePassError("invalid_argument", "Unknown inner stream context.");
   }
   const streamKey = resumed === undefined ? random(32) : Uint8Array.from(resumed.key);
+  scratch.push(streamKey);
   if (!streamKey.length) {
     throw new KeePassError("invalid_argument", "Inner stream key is empty.");
   }
@@ -372,21 +397,29 @@ async function sealKdbx4Owned(
     encryptionIv: iv,
     kdfDictionary: d,
   });
+  scratch.push(header);
   const transformed = kdf.kind === "aes-kdf"
     ? await aesKdf(
       options.compositeKey as Bytes,
       transformSeed as Bytes,
       kdf.rounds,
     )
-    : argon2(options.compositeKey as Bytes, transformSeed as Bytes, {
-      variant: kdf.kind,
-      iterations: kdf.iterations,
-      memoryKiB: kdf.memoryKiB,
-      parallelism: kdf.parallelism,
-      tagLength: 32,
-    });
+    : await argon2Async(
+      options.compositeKey as Bytes,
+      transformSeed as Bytes,
+      {
+        variant: kdf.kind,
+        iterations: kdf.iterations,
+        memoryKiB: kdf.memoryKiB,
+        parallelism: kdf.parallelism,
+        tagLength: 32,
+      },
+    );
+  scratch.push(transformed);
+  checkpoint(options.signal);
   const cipherKey = sha256Sync(cat(seed, transformed));
   const hmacBase = sha512Sync(cat(seed, transformed, Uint8Array.of(1)));
+  scratch.push(cipherKey, hmacBase);
   let inner: Uint8Array;
   try {
     inner = serializeInnerHeader(
@@ -398,16 +431,21 @@ async function sealKdbx4Owned(
   } finally {
     wipeBytes(streamKey as Bytes);
   }
+  scratch.push(inner);
   if (inner.length > LIMIT - xml.length) {
     throw new KeePassError(
       "resource_limit",
       "Synthetic document exceeds the size limit.",
     );
   }
+  const payload = cat(inner, xml);
+  scratch.push(payload);
   const compressed = await compressPayload(
-    cat(inner, xml),
+    payload,
     options.compression ?? "none",
   );
+  scratch.push(compressed);
+  checkpoint(options.signal);
   let encrypted: Uint8Array;
   if (cipher === "aes-256-cbc") {
     encrypted = await aesCbcEncrypt(
@@ -420,22 +458,21 @@ async function sealKdbx4Owned(
       iv as Bytes,
       compressed as Bytes,
     );}
+  scratch.push(encrypted);
+  checkpoint(options.signal);
   const frame = await authenticateHeader(header, hmacBase);
+  scratch.push(frame);
+  checkpoint(options.signal);
   const blocks = await writeHmacBlocks(encrypted, hmacBase, {
     maxBytes: LIMIT,
+    checkpoint: () => checkpoint(options.signal),
   });
-  wipeBytes(
-    transformed as Bytes,
-    cipherKey as Bytes,
-    hmacBase as Bytes,
-    compressed as Bytes,
-    encrypted as Bytes,
-    seed as Bytes,
-    transformSeed as Bytes,
-    iv as Bytes,
-    d as Bytes,
-  );
+  scratch.push(blocks);
+  checkpoint(options.signal);
   return cat(frame, blocks);
+  } finally {
+    for (const bytes of scratch) wipeBytes(bytes as Bytes);
+  }
 }
 /** Authenticate header and every payload block before decrypting or decompressing. */
 export async function openKdbx4(
@@ -457,15 +494,31 @@ export async function openKdbx4(
   try {
     inputCopy = Uint8Array.from(input);
     keyCopy = Uint8Array.from(options.compositeKey);
-    return await openKdbx4Owned(inputCopy, {
-      compositeKey: keyCopy,
-      maxBytes,
-      maxKdfRounds: options.maxKdfRounds,
-    });
+    try {
+      return await openKdbx4Owned(inputCopy, {
+        compositeKey: keyCopy,
+        maxBytes,
+        maxKdfRounds: options.maxKdfRounds,
+        signal: options.signal,
+      });
+    } catch (error) {
+      throw publicTransportError(error);
+    }
   } finally {
     if (inputCopy !== undefined) wipeBytes(inputCopy as Bytes);
     if (keyCopy !== undefined) wipeBytes(keyCopy as Bytes);
   }
+}
+
+function publicTransportError(error: unknown): unknown {
+  if (error instanceof FramingError && error.code === "LIMIT") {
+    return new KeePassError(
+      "resource_limit",
+      "KDBX transport resource limit exceeded.",
+      { cause: error },
+    );
+  }
+  return error;
 }
 
 async function openKdbx4Owned(
@@ -473,6 +526,7 @@ async function openKdbx4Owned(
   options: OpenOptions,
 ): Promise<OpenResult> {
   const maximum = options.maxBytes ?? LIMIT;
+  checkpoint(options.signal);
   if (
     !(input instanceof Uint8Array) ||
     !(options?.compositeKey instanceof Uint8Array) ||
@@ -502,7 +556,7 @@ async function openKdbx4Owned(
   const entries = VariantDictionary.read(dictBytes).items;
   const get = (key: string) => entries.find((item) => item.key === key)?.value;
   const uuid = get("$UUID");
-  let transformed: Uint8Array;
+  let transformed: Uint8Array | undefined;
   let kdfSettings: NonNullable<SealOptions["kdf"]>;
   if (!uuid || uuid.type !== 0x42 || uuid.value.length !== 16) {
     throw new KeePassError("unsupported", "Unsupported KDF parameters.");
@@ -525,11 +579,17 @@ async function openKdbx4Owned(
         "AES-KDF rounds exceed configured limit.",
       );
     }
-    transformed = await aesKdf(
-      options.compositeKey as Bytes,
-      salt.value as Bytes,
-      rounds,
-    );
+    try {
+      transformed = await aesKdf(
+        options.compositeKey as Bytes,
+        salt.value as Bytes,
+        rounds,
+      );
+      checkpoint(options.signal);
+    } catch (error) {
+      if (typeof transformed !== "undefined") wipeBytes(transformed as Bytes);
+      throw error;
+    }
     kdfSettings = { kind: "aes-kdf", rounds };
   } else {
     const variant = uuid.value.every((byte, i) => byte === uuidArgon2id[i])
@@ -568,13 +628,17 @@ async function openKdbx4Owned(
         "Argon2id costs exceed configured limits.",
       );
     }
-    transformed = argon2(options.compositeKey as Bytes, salt.value as Bytes, {
-      variant,
-      memoryKiB,
-      iterations,
-      parallelism,
-      tagLength: 32,
-    });
+    try {
+      transformed = await argon2Async(
+        options.compositeKey as Bytes,
+        salt.value as Bytes,
+        { variant, memoryKiB, iterations, parallelism, tagLength: 32 },
+      );
+      checkpoint(options.signal);
+    } catch (error) {
+      if (typeof transformed !== "undefined") wipeBytes(transformed as Bytes);
+      throw error;
+    }
     kdfSettings = { kind: variant, memoryKiB, iterations, parallelism };
   }
   const master = extracted.masterSeed, iv = extracted.encryptionIv;
@@ -582,15 +646,18 @@ async function openKdbx4Owned(
     hmacBase = sha512Sync(cat(master, transformed, Uint8Array.of(1)));
   let ciphertext: Uint8Array;
   try {
+    checkpoint(options.signal);
     await verifyAuthenticatedHeader(
       input.subarray(0, headerOffset + 64),
       hmacBase,
     );
+    checkpoint(options.signal);
     ciphertext = await readHmacBlocks(
       input.subarray(headerOffset + 64),
       hmacBase,
-      { maxBytes: maximum },
+      { maxBytes: maximum, checkpoint: () => checkpoint(options.signal) },
     );
+    checkpoint(options.signal);
   } catch (error) {
     wipeBytes(
       transformed as Bytes,
@@ -603,6 +670,7 @@ async function openKdbx4Owned(
   let unpacked: Uint8Array | undefined;
   let inner: ReturnType<typeof parseInnerHeader> | undefined;
   try {
+    checkpoint(options.signal);
     if (parsed.cipher === "aes-256-cbc") {
       plain = await aesCbcDecrypt(
         cipherKey as Bytes,
@@ -612,7 +680,9 @@ async function openKdbx4Owned(
     } else {
       plain = chacha20(cipherKey as Bytes, iv as Bytes, ciphertext as Bytes);
     }
+    checkpoint(options.signal);
     unpacked = await decompressPayload(plain as Bytes, parsed.compression, maximum);
+    checkpoint(options.signal);
     inner = parseInnerHeader(unpacked, maximum);
   } catch (error) {
     wipeBytes(

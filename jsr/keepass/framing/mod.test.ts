@@ -132,10 +132,17 @@ Deno.test("HMAC payload framing includes authenticated end marker and rejects ta
   );
 });
 Deno.test("inner binary records and bounded gzip round-trip", async () => {
-  const encoded = serializeInnerHeader(3, Uint8Array.of(1, 2), [{
-    data: Uint8Array.of(3, 4),
+  const key = Uint8Array.of(1, 2), attachment = Uint8Array.of(3, 4);
+  const encoded = serializeInnerHeader(3, key, [{
+    data: attachment,
     protected: true,
   }]);
+  assertEquals([...key], [1, 2]);
+  assertEquals([...attachment], [3, 4]);
+  assertEquals([...encoded], [
+    1, 4, 0, 0, 0, 3, 0, 0, 0, 2, 2, 0, 0, 0, 1, 2,
+    3, 3, 0, 0, 0, 1, 3, 4, 0, 0, 0, 0, 0,
+  ]);
   const parsed = parseInnerHeader(encoded);
   assertEquals(parsed.streamId, 3);
   assertEquals(parsed.binaries[0].protected, true);

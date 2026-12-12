@@ -256,6 +256,7 @@ export { entriesByPath, findEntryByPath, findGroupByPath } from "./path.ts";
 export { KeePassColor, KeePassTimestamp, KeePassUuid } from "./primitives.ts";
 export { VariantDictionary } from "./variant_dictionary.ts";
 export { KeePassError } from "./errors.ts";
+export type { KeePassFailureKind } from "./errors.ts";
 export { DEFAULT_LIMITS, resolveLimits } from "./limits.ts";
 export type { KeePassLimits } from "./limits.ts";
 export { ProtectedValue } from "./secrets.ts";

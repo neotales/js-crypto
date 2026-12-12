@@ -16,7 +16,15 @@ import { cancelled, invalidArgument } from "../errors.ts";
 /** Synthetic already-derived key and explicit supported save profile. */
 export type Kdbx4Profile = Kdbx4SaveSettings;
 
-/** Bounds and cancellation for in-memory database operations. */
+/**
+ * Bounds and cancellation for in-memory KDBX4 operations.
+ *
+ * `maxBytes` defaults to 64 MiB for authenticated/decompressed payloads;
+ * `maxKdfRounds` defaults to 10,000,000 AES-KDF rounds. Both are upper limits
+ * on work/data accepted, not target costs. Inputs and the composite key are
+ * snapshotted by the transport before processing; caller-owned bytes are not
+ * wiped or modified.
+ */
 export interface Kdbx4Options {
   signal?: AbortSignal;
   maxBytes?: number;
@@ -29,10 +37,15 @@ function check(signal?: AbortSignal): void {
 
 /**
  * Authenticates and opens a bounded in-memory KDBX4 document into the mutable model.
- * `compositeKey` is already-derived 32-byte material; this API does not handle passwords.
- * The returned database is caller-owned and must be disposed. Cancellation is checked
- * alongside the database. Crypto is cooperatively cancellable: KDF and sealing
- * operations cannot be interrupted, but cancellation is checked after each await.
+ * Supports KDBX4.0/4.1 and the AES-KDF, Argon2d and Argon2id profiles accepted by
+ * the transport. `compositeKey` is already-derived 32-byte material; passwords
+ * are not handled. Caller input and key are snapshotted; neither is modified.
+ * The returned database is caller-owned and must be disposed. Failures throw
+ * `KeePassError` with a stable `kind` (including malformed, unsupported,
+ * resource_limit and cancelled). Cancellation is checked during XML parsing
+ * and between transport KDF, cipher, compression, header authentication and
+ * payload-block operations. An active crypto primitive cannot be interrupted;
+ * abort is observed when it completes.
  */
 export async function openDatabase(
   bytes: Uint8Array,
@@ -47,6 +60,7 @@ export async function openDatabase(
     compositeKey,
     maxBytes: options.maxBytes,
     maxKdfRounds: options.maxKdfRounds,
+    signal: options.signal,
   });
   try {
     check(options.signal);
@@ -55,6 +69,7 @@ export async function openDatabase(
         innerStream: stream,
         legacyBinaryReferences: false,
         innerBinaries: opened.binaries,
+        signal: options.signal,
       })
     );
     check(options.signal);
@@ -76,7 +91,11 @@ export async function openDatabase(
 /**
  * Serializes and seals a model using settings returned by {@link openDatabase}.
  * A fresh protected-value stream key and stream are created per save. The database is not
- * mutated; failures throw and produce no returned partial document.
+ * mutated, but callers must not mutate it concurrently with a save. The key and
+ * settings are snapshotted. Failures throw `KeePassError` with a stable `kind`;
+ * no partial output is returned. Cancellation is checked between serialization
+ * and transport stages and between payload blocks. An active crypto primitive
+ * cannot be interrupted.
  */
 export async function saveDatabase(
   database: Database,
@@ -115,6 +134,7 @@ export async function saveDatabase(
       version: settingsSnapshot.formatVersion,
       innerStreamContext: context,
       binaries,
+      signal: options.signal,
     });
     try {
       check(options.signal);

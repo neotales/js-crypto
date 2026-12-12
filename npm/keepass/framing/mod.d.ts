@@ -8,6 +8,8 @@ export declare class FramingError extends Error {
     });
 }
 export interface Limits {
+    /** Called between authenticated block operations for cooperative cancellation. */
+    checkpoint?: () => void;
     maxBytes?: number;
     maxBlocks?: number;
     /** Maximum size of each authenticated payload block. */
