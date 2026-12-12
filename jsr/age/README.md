@@ -15,10 +15,22 @@ RSA recipients are encryption-only. Tagged `age1tag…` and `age1tagpq…`
 recipients write Rust-compatible v2 stanzas but do not support decryption.
 Native hybrid recipients use ML-KEM-768 + X25519. Recipient classes cannot be
 mixed; in particular SSH recipients are used through their dedicated API.
-Plaintext byte and stream operations are limited to 64 MiB, ciphertext to 64
-MiB + 32 KiB, headers to 1 MiB, lists to 64 identities/recipients, and scrypt
-logN to 10–20 (default 18). Seek readers use the separate limits documented in
+Byte-array plaintext operations remain limited to 64 MiB; their ciphertext
+limit is 64 MiB + 32 KiB. Stream operations default to 64 MiB plaintext and
+accept an explicit finite safe-integer `maxBytes` for larger streams. The
+matching ciphertext budget is derived from that plaintext limit and includes
+the 1 MiB header, STREAM nonce, and authenticated chunk tags. Headers remain
+limited to 1 MiB, lists to 64 identities/recipients, and scrypt logN to 10–20
+(default 18). Seek readers use the separate limits documented in
 [SEEK.md](SEEK.md).
+
+The 64 MiB defaults, header limit, and scrypt policy are intentional resource
+and work-factor restrictions introduced by this wrapper, and can reject inputs
+that older versions passed to upstream unchanged. Larger native age streams
+can migrate by setting `maxBytes` on both streaming operations; the byte-array
+APIs remain capped and the scrypt policy is not configurable beyond its
+documented range. For age profiles or operations this package does not support,
+use the native `age` CLI directly rather than weakening these limits.
 Passphrase-based age encryption permits offline guessing; use a strong, unique
 passphrase.
 
@@ -95,8 +107,15 @@ edit generated `npm/age` files by hand.
   `decryptWithPassphrase(ciphertext, passphrase)` use age's scrypt passphrase
   stanza.
 
-Errors from invalid inputs, wrong identities/passphrases, or corrupted files are
-propagated from the upstream implementation.
+The wrapper raises `AgeError` with stable codes `AGE_INVALID_INPUT`,
+`AGE_UNSUPPORTED_CAPABILITY`, or `AGE_ABORTED` for its own validation,
+capability, and cancellation failures. In particular, invalid recipient
+classes and input limits can fail before upstream is called. Single-recipient
+encryption accepts native X25519 and hybrid recipients and tagged-v2
+`age1tag…` / `age1tagpq…` recipients; SSH public keys use the dedicated
+`encryptForSshRecipient()` API. Wrong identities/passphrases and authenticated
+file failures are reported by upstream and are not promised to have wrapper
+codes.
 
 Additional API:
 
@@ -116,3 +135,21 @@ Additional API:
 - `createAgeSeekReader()` opens a detached header plus payload source;
   `openSeekableAge()` discovers the header in a complete-file source. See
   [SEEK.md](SEEK.md) for authentication and source contracts.
+
+### Migrating large native files to streams
+
+The stream default remains 64 MiB. Set the same finite cap on both operations
+when processing a larger file; output must be consumed through EOF to verify
+the final authenticated chunk:
+
+```ts
+const maxBytes = 2 * 1024 * 1024 * 1024;
+const encrypted = await encryptStream(plaintextSource, recipient, { maxBytes });
+const decrypted = await decryptStream(encrypted, [identity], { maxBytes });
+await decrypted.pipeTo(destination);
+```
+
+This does not change byte-array limits, header/scrypt policy, or add support for
+other age profiles. `maxBytes` is snapshotted at call time and must be a
+non-negative safe integer. The source remains streaming with backpressure; no
+whole-file buffering is introduced.

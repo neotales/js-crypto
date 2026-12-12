@@ -150,16 +150,25 @@ export declare function encodeArmor(ciphertext: Uint8Array): string;
 /** Decode ASCII armor with an input bound; returns the binary age file. */
 export declare function decodeArmor(encoded: string): Uint8Array;
 /**
- * Encrypt at most 64 MiB from a Web Stream with upstream backpressure.
+ * Encrypt a bounded Web Stream with upstream backpressure. `maxBytes` defaults
+ * to 64 MiB; a larger finite safe integer opts into a larger stream. The
+ * matching ciphertext budget includes a 1 MiB header and STREAM framing.
  * The input is locked/consumed until output EOF or cancellation; canceling output
- * cancels input. Abort is observed at the next stream boundary, not as rollback.
+ * cancels input. Options are snapshotted. Abort is observed at the next stream
+ * boundary, not as rollback. The source reader lock and abort listener are
+ * released on completion, cancellation, or failure.
  */
 export declare function encryptStream(plaintext: ReadableStream<Uint8Array>, recipient: string, options?: {
     signal?: AbortSignal;
+    maxBytes?: number;
 }): Promise<ReadableStream<Uint8Array>>;
 /**
- * Decrypt a bounded age stream; consume to EOF to verify final authentication.
- * The ciphertext stream is locked/consumed until output EOF or cancellation.
+ * Decrypt an age stream; consume to EOF to verify final authentication.
+ * `maxBytes` defaults to 64 MiB; larger finite safe integers opt into larger
+ * streams. Ciphertext allowance includes the 1 MiB header and STREAM framing.
+ * Options and identities are snapshotted. The ciphertext stream is locked/
+ * consumed until output EOF or cancellation; its lock and abort listener are
+ * released on completion, cancellation, setup failure, or malformed headers.
  * Earlier plaintext chunks may already be emitted if a later chunk fails;
  * cancellation/abort does not retract them.
  */

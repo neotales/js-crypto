@@ -204,6 +204,26 @@ function resolveMaxBytes(maxBytes) {
     }
     return maxBytes;
 }
+const STREAM_CHUNK_BYTES = 64 * 1024;
+const STREAM_TAG_BYTES = 16;
+const STREAM_NONCE_BYTES = 16;
+const MAX_HEADER_BYTES = 1024 * 1024;
+function streamCiphertextBudget(maxBytes) {
+    const budget = maxBytes + MAX_HEADER_BYTES + STREAM_NONCE_BYTES +
+        (Math.ceil(maxBytes / STREAM_CHUNK_BYTES) + 1) * STREAM_TAG_BYTES;
+    if (!Number.isSafeInteger(budget)) {
+        throw new AgeError("AGE_INVALID_INPUT", "maxBytes is too large to bound safely");
+    }
+    return budget;
+}
+function resolveStreamMaxBytes(maxBytes) {
+    const resolved = maxBytes ?? MAX_BYTES;
+    if (!Number.isSafeInteger(resolved) || resolved < 0) {
+        throw new AgeError("AGE_INVALID_INPUT", "maxBytes must be a non-negative safe integer");
+    }
+    streamCiphertextBudget(resolved);
+    return resolved;
+}
 function checkRecipients(recipients) {
     if (recipients.length === 0 || recipients.length > MAX_IDENTITIES) {
         throw new AgeError("AGE_INVALID_INPUT", "Provide between 1 and 64 recipients");
@@ -380,128 +400,220 @@ export function decodeArmor(encoded) {
     return binary;
 }
 /**
- * Encrypt at most 64 MiB from a Web Stream with upstream backpressure.
+ * Encrypt a bounded Web Stream with upstream backpressure. `maxBytes` defaults
+ * to 64 MiB; a larger finite safe integer opts into a larger stream. The
+ * matching ciphertext budget includes a 1 MiB header and STREAM framing.
  * The input is locked/consumed until output EOF or cancellation; canceling output
- * cancels input. Abort is observed at the next stream boundary, not as rollback.
+ * cancels input. Options are snapshotted. Abort is observed at the next stream
+ * boundary, not as rollback. The source reader lock and abort listener are
+ * released on completion, cancellation, or failure.
  */
 export async function encryptStream(plaintext, recipient, options = {}) {
-    checkSignal(options.signal);
+    const signal = options.signal;
+    const maxBytes = resolveStreamMaxBytes(options.maxBytes);
+    const maxCiphertextBytes = streamCiphertextBudget(maxBytes);
+    checkSignal(signal);
     checkRecipients([recipient]);
     const sourceReader = plaintext.getReader();
+    let cleaned = false;
+    const cleanup = () => {
+        if (cleaned)
+            return;
+        cleaned = true;
+        signal?.removeEventListener("abort", cancelSource);
+        try {
+            sourceReader.releaseLock();
+        }
+        catch { /* A pending read releases it when settled. */ }
+    };
     let total = 0;
     const cancelSource = () => {
         void sourceReader.cancel(new AgeError("AGE_ABORTED", "Age stream was aborted")).catch(() => { });
     };
-    options.signal?.addEventListener("abort", cancelSource, { once: true });
+    signal?.addEventListener("abort", cancelSource, { once: true });
     const bounded = new ReadableStream({
         async pull(controller) {
-            checkSignal(options.signal);
-            const { done, value } = await sourceReader.read();
-            checkSignal(options.signal);
-            if (done) {
-                controller.close();
-                return;
+            try {
+                checkSignal(signal);
+                const { done, value } = await sourceReader.read();
+                checkSignal(signal);
+                if (done) {
+                    cleanup();
+                    controller.close();
+                    return;
+                }
+                total += value.byteLength;
+                if (total > maxBytes) {
+                    await sourceReader.cancel();
+                    cleanup();
+                    controller.error(new AgeError("AGE_INVALID_INPUT", "Plaintext stream exceeds maxBytes"));
+                    return;
+                }
+                controller.enqueue(Uint8Array.from(value));
             }
-            total += value.byteLength;
-            if (total > MAX_BYTES) {
-                await sourceReader.cancel();
-                controller.error(new AgeError("AGE_INVALID_INPUT", "Plaintext stream exceeds 64 MiB"));
-                return;
+            catch (error) {
+                await sourceReader.cancel(error).catch(() => { });
+                cleanup();
+                controller.error(error);
             }
-            controller.enqueue(Uint8Array.from(value));
         },
-        cancel(reason) {
-            options.signal?.removeEventListener("abort", cancelSource);
-            return sourceReader.cancel(reason);
+        async cancel(reason) {
+            await sourceReader.cancel(reason).catch(() => { });
+            cleanup();
         },
     });
-    const encrypter = new Encrypter();
-    encrypter.addRecipient(upstreamRecipient(recipient));
-    const encrypted = await encrypter.encrypt(bounded);
-    const encryptedReader = encrypted.getReader();
+    let outputBytes = 0;
+    let encryptedReader;
+    try {
+        const encrypter = new Encrypter();
+        encrypter.addRecipient(upstreamRecipient(recipient));
+        encryptedReader = (await encrypter.encrypt(bounded)).getReader();
+    }
+    catch (error) {
+        await bounded.cancel(error).catch(() => { });
+        cleanup();
+        throw error;
+    }
     return new ReadableStream({
         async pull(controller) {
             try {
-                checkSignal(options.signal);
+                checkSignal(signal);
                 const { done, value } = await encryptedReader.read();
-                checkSignal(options.signal);
+                checkSignal(signal);
                 if (done) {
-                    options.signal?.removeEventListener("abort", cancelSource);
+                    cleanup();
                     controller.close();
                 }
-                else
+                else {
+                    outputBytes += value.byteLength;
+                    if (outputBytes > maxCiphertextBytes) {
+                        throw new AgeError("AGE_INVALID_INPUT", "Encrypted stream exceeds maxBytes budget");
+                    }
                     controller.enqueue(value);
+                }
             }
             catch (error) {
                 await encryptedReader.cancel(error).catch(() => { });
                 await sourceReader.cancel(error).catch(() => { });
-                options.signal?.removeEventListener("abort", cancelSource);
+                cleanup();
                 controller.error(error);
             }
         },
         async cancel(reason) {
             await encryptedReader.cancel(reason).catch(() => { });
             await sourceReader.cancel(reason).catch(() => { });
-            options.signal?.removeEventListener("abort", cancelSource);
+            cleanup();
         },
     });
 }
 /**
- * Decrypt a bounded age stream; consume to EOF to verify final authentication.
- * The ciphertext stream is locked/consumed until output EOF or cancellation.
+ * Decrypt an age stream; consume to EOF to verify final authentication.
+ * `maxBytes` defaults to 64 MiB; larger finite safe integers opt into larger
+ * streams. Ciphertext allowance includes the 1 MiB header and STREAM framing.
+ * Options and identities are snapshotted. The ciphertext stream is locked/
+ * consumed until output EOF or cancellation; its lock and abort listener are
+ * released on completion, cancellation, setup failure, or malformed headers.
  * Earlier plaintext chunks may already be emitted if a later chunk fails;
  * cancellation/abort does not retract them.
  */
 export async function decryptStream(ciphertext, identities, options = {}) {
-    checkSignal(options.signal);
-    const maxBytes = resolveMaxBytes(options.maxBytes);
+    const signal = options.signal;
+    const maxBytes = resolveStreamMaxBytes(options.maxBytes);
+    const maxCiphertextBytes = streamCiphertextBudget(maxBytes);
+    checkSignal(signal);
     if (identities.length === 0 || identities.length > MAX_IDENTITIES) {
         throw new AgeError("AGE_INVALID_INPUT", "Provide between 1 and 64 identities");
     }
     const decrypter = new Decrypter();
-    for (const identity of identities)
+    for (const identity of [...identities])
         decrypter.addIdentity(identity);
     const cipherReader = ciphertext.getReader();
+    let cleaned = false;
+    const cleanup = () => {
+        if (cleaned)
+            return;
+        cleaned = true;
+        signal?.removeEventListener("abort", cancelCiphertext);
+        try {
+            cipherReader.releaseLock();
+        }
+        catch { /* A pending read releases it when settled. */ }
+    };
     let inputBytes = 0;
     const cancelCiphertext = () => {
         void cipherReader.cancel(new AgeError("AGE_ABORTED", "Age stream was aborted")).catch(() => { });
     };
-    options.signal?.addEventListener("abort", cancelCiphertext, { once: true });
+    signal?.addEventListener("abort", cancelCiphertext, { once: true });
     const boundedCiphertext = new ReadableStream({
         async pull(controller) {
-            checkSignal(options.signal);
-            const { done, value } = await cipherReader.read();
-            checkSignal(options.signal);
-            if (done) {
-                options.signal?.removeEventListener("abort", cancelCiphertext);
-                controller.close();
-                return;
+            try {
+                checkSignal(signal);
+                const { done, value } = await cipherReader.read();
+                checkSignal(signal);
+                if (done) {
+                    cleanup();
+                    controller.close();
+                    return;
+                }
+                inputBytes += value.byteLength;
+                if (inputBytes > maxCiphertextBytes) {
+                    await cipherReader.cancel();
+                    cleanup();
+                    controller.error(new AgeError("AGE_INVALID_INPUT", "Ciphertext stream exceeds maxBytes budget"));
+                    return;
+                }
+                controller.enqueue(value);
             }
-            inputBytes += value.byteLength;
-            if (inputBytes > MAX_CIPHERTEXT_BYTES) {
-                await cipherReader.cancel();
-                controller.error(new AgeError("AGE_INVALID_INPUT", "Ciphertext stream exceeds limit"));
-                return;
+            catch (error) {
+                await cipherReader.cancel(error).catch(() => { });
+                cleanup();
+                controller.error(error);
             }
-            controller.enqueue(value);
         },
         cancel(reason) {
-            options.signal?.removeEventListener("abort", cancelCiphertext);
-            return cipherReader.cancel(reason);
+            return cipherReader.cancel(reason).finally(cleanup);
         },
     });
-    const guardedCiphertext = boundedCiphertext.pipeThrough(guardHeaderWorkFactor());
-    const plaintext = await decrypter.decrypt(guardedCiphertext);
+    let plaintextReader;
+    try {
+        const guardedCiphertext = boundedCiphertext.pipeThrough(guardHeaderWorkFactor());
+        plaintextReader = (await decrypter.decrypt(guardedCiphertext)).getReader();
+    }
+    catch (error) {
+        await cipherReader.cancel(error).catch(() => { });
+        cleanup();
+        throw error;
+    }
     let outputBytes = 0;
-    return plaintext.pipeThrough(new TransformStream({
-        transform(chunk, controller) {
-            checkSignal(options.signal);
-            outputBytes += chunk.byteLength;
-            if (outputBytes > maxBytes)
-                throw new AgeError("AGE_INVALID_INPUT", "Plaintext stream exceeds maxBytes");
-            controller.enqueue(chunk);
+    return new ReadableStream({
+        async pull(controller) {
+            try {
+                checkSignal(signal);
+                const { done, value } = await plaintextReader.read();
+                checkSignal(signal);
+                if (done) {
+                    cleanup();
+                    controller.close();
+                    return;
+                }
+                outputBytes += value.byteLength;
+                if (outputBytes > maxBytes)
+                    throw new AgeError("AGE_INVALID_INPUT", "Plaintext stream exceeds maxBytes");
+                controller.enqueue(value);
+            }
+            catch (error) {
+                await plaintextReader.cancel(error).catch(() => { });
+                await cipherReader.cancel(error).catch(() => { });
+                cleanup();
+                controller.error(error);
+            }
         },
-    }));
+        async cancel(reason) {
+            await plaintextReader.cancel(reason).catch(() => { });
+            await cipherReader.cancel(reason).catch(() => { });
+            cleanup();
+        },
+    });
 }
 /**
  * Authenticate a detached header without exposing its file key.

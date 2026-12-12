@@ -543,3 +543,86 @@ Deno.test("Web Stream byte limit accepts the exact maximum and rejects one extra
     "stream accepted one byte over the maximum",
   );
 });
+
+Deno.test("stream maxBytes is validated and bounds exact and over-cap inputs", async () => {
+  const pair = await generateX25519KeyPair();
+  for (const invalid of [-1, 1.5, Number.NaN, Number.POSITIVE_INFINITY, Number.MAX_SAFE_INTEGER]) {
+    await assertRejects(
+      () => encryptStream(streamOf([]), pair.recipient, { maxBytes: invalid }),
+      "invalid stream maxBytes was accepted",
+    );
+    await assertRejects(
+      () => decryptStream(streamOf([]), [pair.identity], { maxBytes: invalid }),
+      "invalid decrypt maxBytes was accepted",
+    );
+  }
+  const encryptOptions = { maxBytes: 4 };
+  const pendingEncryption = encryptStream(streamOf([new Uint8Array(4)]), pair.recipient, encryptOptions);
+  encryptOptions.maxBytes = 0;
+  const encrypted = await collect(await pendingEncryption);
+  const decryptOptions = { maxBytes: 4 };
+  const pendingDecryption = decryptStream(streamOf([encrypted]), [pair.identity], decryptOptions);
+  decryptOptions.maxBytes = 0;
+  const restored = await collect(await pendingDecryption);
+  if (restored.length !== 4) throw new Error("exact stream cap did not pass");
+  await assertRejects(
+    async () => collect(await encryptStream(streamOf([new Uint8Array(5)]), pair.recipient, { maxBytes: 4 })),
+    "encryption accepted one byte over its stream cap",
+  );
+  await assertRejects(
+    async () => collect(await decryptStream(streamOf([encrypted]), [pair.identity], { maxBytes: 3 })),
+    "decryption accepted one byte over its stream cap",
+  );
+
+  const startupFailure = new ReadableStream<Uint8Array>({
+    start(controller) { controller.error(new Error("startup")); },
+  });
+  await assertRejects(
+    async () => collect(await encryptStream(startupFailure, pair.recipient)),
+    "encryption startup error was swallowed",
+  );
+  if (startupFailure.locked) throw new Error("startup failure left source locked");
+  const malformed = streamOf([new Uint8Array([0, 1, 2])]);
+  await assertRejects(
+    () => decryptStream(malformed, [pair.identity]),
+    "malformed header was accepted",
+  );
+  if (malformed.locked) throw new Error("malformed header left source locked");
+});
+
+Deno.test("stream maxBytes supports a synthetic 65 MiB file incrementally", async () => {
+  const pair = await generateX25519KeyPair();
+  const totalBytes = 65 * 1024 * 1024;
+  const chunkBytes = 64 * 1024;
+  let sourceOffset = 0;
+  const source = new ReadableStream<Uint8Array>({
+    pull(controller) {
+      if (sourceOffset === totalBytes) {
+        controller.close();
+        return;
+      }
+      const length = Math.min(chunkBytes, totalBytes - sourceOffset);
+      const chunk = new Uint8Array(length);
+      for (let index = 0; index < length; index++) chunk[index] = (sourceOffset + index) % 251;
+      sourceOffset += length;
+      controller.enqueue(chunk);
+    },
+  });
+  const encrypted = await encryptStream(source, pair.recipient, { maxBytes: totalBytes });
+  const decrypted = await decryptStream(encrypted, [pair.identity], { maxBytes: totalBytes });
+  const reader = decrypted.getReader();
+  let verified = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      for (let index = 0; index < value.length; index++) {
+        if (value[index] !== (verified + index) % 251) throw new Error("streamed round-trip bytes differed");
+      }
+      verified += value.length;
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  if (verified !== totalBytes) throw new Error("large streaming round-trip length differed");
+});
