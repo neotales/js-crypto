@@ -1,0 +1,12 @@
+[package]
+name = "age-ssh-interop-probe"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+base64 = "0.23"
+getrandom = { version = "0.4", features = ["sys_rng"] }
+neotales-age = { git = "https://github.com/neotales/rs-age", rev = "29bc07a2fb634d34f526fb79acf723669234f268" }
+rsa = "0.10.0"
+zeroize = "1.9.2"

@@ -1,7 +1,8 @@
 use std::io::{self, BufRead, Write};
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
-use neotales_age::{AgeIdentity, SshEd25519Key, decrypt_with_identities};
+use neotales_age::{AgeIdentity, SshEd25519Key, SshRsaKey, decrypt_with_identities};
+use rsa::PrivateKey;
 use zeroize::{Zeroize, Zeroizing};
 
 fn write_string(output: &mut Vec<u8>, value: &[u8]) {
@@ -9,13 +10,7 @@ fn write_string(output: &mut Vec<u8>, value: &[u8]) {
     output.extend_from_slice(value);
 }
 
-fn open_ssh_key(seed: &[u8; 32], public_blob: &[u8]) -> AgeIdentity {
-    let mut private = Zeroizing::new(Vec::new());
-    let mut check = [0; 4];
-    getrandom::fill(&mut check).expect("OS randomness for ephemeral interop key");
-    private.extend_from_slice(&check);
-    private.extend_from_slice(&check);
-    write_string(&mut private, b"ssh-ed25519");
+fn make_ed25519_identity(seed: &[u8; 32], public_blob: &[u8]) -> AgeIdentity {
     let kind_length = u32::from_be_bytes(public_blob[..4].try_into().unwrap()) as usize;
     let public_length_offset = 4 + kind_length;
     let public_length = u32::from_be_bytes(
@@ -25,6 +20,13 @@ fn open_ssh_key(seed: &[u8; 32], public_blob: &[u8]) -> AgeIdentity {
     ) as usize;
     let public_offset = public_length_offset + 4;
     let public = &public_blob[public_offset..public_offset + public_length];
+
+    let mut private = Zeroizing::new(Vec::new());
+    let mut check = [0; 4];
+    getrandom::fill(&mut check).expect("OS randomness for ephemeral SSH check value");
+    private.extend_from_slice(&check);
+    private.extend_from_slice(&check);
+    write_string(&mut private, b"ssh-ed25519");
     write_string(&mut private, public);
     let mut expanded_private = Zeroizing::new(Vec::with_capacity(64));
     expanded_private.extend_from_slice(seed);
@@ -54,10 +56,8 @@ fn open_ssh_key(seed: &[u8; 32], public_blob: &[u8]) -> AgeIdentity {
     }
     pem.push_str("-----END OPENSSH PRIVATE KEY-----\n");
     let mut pem_bytes = Zeroizing::new(pem.as_bytes().to_vec());
-    // AgeIdentity parses the in-memory PEM; neither the identity nor its
-    // generated private encoding is written to a file or emitted on stdout.
     let identity = AgeIdentity::from_ssh_private_key_bytes(&pem_bytes)
-        .expect("construct ephemeral SSH identity");
+        .expect("construct ephemeral SSH Ed25519 identity");
     pem.zeroize();
     encoded.zeroize();
     pem_bytes.zeroize();
@@ -66,29 +66,40 @@ fn open_ssh_key(seed: &[u8; 32], public_blob: &[u8]) -> AgeIdentity {
     identity
 }
 
-fn main() {
-    let mut seed = Zeroizing::new([0; 32]);
-    getrandom::fill(seed.as_mut()).expect("OS randomness for ephemeral SSH seed");
-    let line = SshEd25519Key::export_public_key(&seed).expect("export synthetic public key");
-    let encoded = line.split_whitespace().nth(1).expect("public key encoding");
-    let public_blob = STANDARD.decode(encoded).expect("public key base64");
-    let identity = open_ssh_key(&seed, &public_blob);
-    seed.zeroize();
-    println!("{line}");
-    io::stdout()
-        .flush()
-        .expect("flush ephemeral public recipient");
+fn run() -> Result<(), Box<dyn std::error::Error>> {
+    let kind = std::env::args().nth(1).ok_or("expected ed25519 or rsa")?;
+    let (recipient, identity) = match kind.as_str() {
+        "ed25519" => {
+            let mut seed = Zeroizing::new([0; 32]);
+            getrandom::fill(seed.as_mut()).expect("OS randomness for ephemeral SSH seed");
+            let recipient = SshEd25519Key::export_public_key(&seed)?;
+            let encoded = recipient
+                .split_whitespace()
+                .nth(1)
+                .ok_or("public encoding")?;
+            let public_blob = STANDARD.decode(encoded)?;
+            let identity = make_ed25519_identity(&seed, &public_blob);
+            seed.zeroize();
+            (recipient, identity)
+        }
+        "rsa" => {
+            let mut rng = getrandom::rand_core::UnwrapErr(getrandom::SysRng);
+            let private = rsa::RsaPrivateKey::new(&mut rng, 2048)?;
+            let recipient = SshRsaKey::export_public_key(&private.to_public_key())?;
+            let identity = AgeIdentity::from_ssh_rsa_private_key(&private)?;
+            (recipient, identity)
+        }
+        _ => return Err("expected ed25519 or rsa".into()),
+    };
 
+    // The identity is retained only in this process; the boundary receives its
+    // public line and later receives the JS ciphertext through stdin.
+    println!("{recipient}");
+    io::stdout().flush()?;
     let mut encoded_ciphertext = String::new();
-    io::stdin()
-        .lock()
-        .read_line(&mut encoded_ciphertext)
-        .expect("read ciphertext sent over stdin");
-    let ciphertext = STANDARD
-        .decode(encoded_ciphertext.trim())
-        .expect("ciphertext base64");
-    let plaintext = decrypt_with_identities(&ciphertext, &[Box::new(identity)])
-        .expect("Rust age implementation decrypts JS ciphertext");
+    io::stdin().lock().read_line(&mut encoded_ciphertext)?;
+    let ciphertext = STANDARD.decode(encoded_ciphertext.trim())?;
+    let plaintext = decrypt_with_identities(&ciphertext, &[Box::new(identity)])?;
     println!(
         "{}",
         plaintext
@@ -96,4 +107,12 @@ fn main() {
             .map(|byte| format!("{byte:02x}"))
             .collect::<String>()
     );
+    Ok(())
+}
+
+fn main() {
+    if let Err(error) = run() {
+        eprintln!("{error}");
+        std::process::exit(1);
+    }
 }
