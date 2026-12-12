@@ -1,3 +1,4 @@
+export * from "./otp.js";
 /** Error parsing an untrusted KDBX header. */
 export class KdbxHeaderError extends Error {
     code;

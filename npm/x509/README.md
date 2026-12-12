@@ -5,11 +5,14 @@ fingerprints, plus synthetic EC/RSA/Ed25519 CA and leaf issuance and PKCS#10 CSR
 creation with Web Crypto. Generated private keys are nonextractable.
 
 `verifyCertificateSignature` verifies a signature against the explicitly
-provided issuer public key after checking the issuer name. It does not validate
-a certification path, CA constraints across a path, revocation, policy, or
-trust. CSR verification proves possession of the corresponding key, not the
-truth of the requested identity. `inspectCertificateExtensions` reports OIDs
-and critical bits; it is not extension policy processing.
+provided issuer public key after checking the issuer name. Issuance checks CA
+constraints and key usage and confirms the issuer private key matches that
+certificate's public key by verifying the new signature; it does not verify the
+issuer certificate's own signature or chain. Neither helper validates a
+certification path, revocation, policy, or trust. CSR verification proves
+possession of the corresponding key, not the truth of the requested identity.
+`inspectCertificateExtensions` reports OIDs, critical bits, and supported SAN,
+key-usage and EKU values; it is not extension policy processing.
 
 The portable certificate helper limits requested validity to 398 days, and
 issued validity must fit inside the supplied issuer's validity interval (an
@@ -23,11 +26,16 @@ validator or a production CA: callers must protect their issuer signing key
 and make their own authorization and trust decisions. Supported key
 algorithms depend on the active Web Crypto provider; ECDSA P-384/P-521 and
 Ed25519 may be unavailable in some runtimes.
+Without an explicit subject-key algorithm, issuance matches the issuer key
+family (including RSA); with a caller-provided public key, that algorithm
+option is not used for the subject. Subjects and SAN/EKU collections have
+explicit size bounds, and serials are positive hexadecimal integers within
+the RFC 5280 20-octet limit.
 Post-quantum support is limited to parsing ML-DSA/ML-KEM identifiers and
 verifying one ML-DSA certificate signature with an explicitly supplied issuer
 key. It does not provide ML-KEM operations or certificate-chain validation; see
-[PQ.md](./PQ.md) for the scope and implementation limits. There is no private-key
-import, persistent key storage, network access, trust-store integration, or
+[PQ.md](./PQ.md) for the scope and implementation limits. There is no private
+key import, persistent key storage, network access, trust-store integration, or
 revocation checking.
 
 ## Deno
@@ -113,3 +121,10 @@ await verifyOpenSshCertificate(certificate, trustedCaPublicKeyBlob, {
   now: BigInt(Math.floor(Date.now() / 1000)),
 });
 ```
+
+## Independent interoperability
+
+The opt-in synthetic interoperability check is documented in
+[`test/interop/x509/README.md`](../../test/interop/x509/README.md). It requires
+OpenSSL, Node.js, .NET, and VaelJS and performs no network or trust-store
+operations.

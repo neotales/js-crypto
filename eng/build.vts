@@ -20,7 +20,7 @@ for (const area of areas) {
       : area === "age"
       ? "age v1 encryption helpers for Neotales"
       : area === "keepass"
-      ? "Bounded KDBX4 public header metadata inspection"
+      ? "Bounded KDBX4 header inspection and standalone HOTP/TOTP helpers"
       : "X.509 public certificate metadata utilities",
     type: "module",
     module: "./mod.js",

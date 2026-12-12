@@ -4,6 +4,8 @@ export type OuterCipher = "aes-256-cbc" | "chacha20";
 /** Supported KDBX4 key derivation function identifiers. */
 export type KdfKind = "aes-kdf" | "argon2d" | "argon2id";
 
+export * from "./otp.ts";
+
 /** Parsed public KDBX4 file header metadata; contains no decrypted database data. */
 export interface Kdbx4Header {
   readonly version: "4.0" | "4.1";

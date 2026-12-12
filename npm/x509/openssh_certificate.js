@@ -4,8 +4,8 @@ export class OpenSshCertificateError extends Error {
     code;
     constructor(code, message) {
         super(message);
-        this.code = code;
         this.name = "OpenSshCertificateError";
+        this.code = code;
     }
 }
 const MAX_CERTIFICATE_BYTES = 1_048_576;
@@ -16,9 +16,9 @@ function invalid(message) {
     throw new OpenSshCertificateError("INVALID_FORMAT", message);
 }
 class Reader {
+    offset = 0;
     data;
     end;
-    offset = 0;
     constructor(data, end = data.length) {
         this.data = data;
         this.end = end;

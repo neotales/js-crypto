@@ -35,9 +35,11 @@ export type CertificateErrorCode =
 
 /** Stable, non-sensitive parse, policy, and verification failure. */
 export class OpenSshCertificateError extends Error {
-  constructor(readonly code: CertificateErrorCode, message: string) {
+  readonly code: CertificateErrorCode;
+  constructor(code: CertificateErrorCode, message: string) {
     super(message);
     this.name = "OpenSshCertificateError";
+    this.code = code;
   }
 }
 
@@ -61,7 +63,12 @@ function invalid(message: string): never {
 
 class Reader {
   offset = 0;
-  constructor(readonly data: Uint8Array, readonly end = data.length) {}
+  readonly data: Uint8Array;
+  readonly end: number;
+  constructor(data: Uint8Array, end = data.length) {
+    this.data = data;
+    this.end = end;
+  }
   take(length: number): Uint8Array {
     if (!Number.isSafeInteger(length) || length < 0 || this.offset + length > this.end) {
       invalid("Truncated OpenSSH certificate");

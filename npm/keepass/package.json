@@ -1,7 +1,7 @@
 {
   "name": "@neotales/keepass",
   "version": "0.0.0-alpha.0",
-  "description": "Bounded KDBX4 public header metadata inspection",
+  "description": "Bounded KDBX4 header inspection and standalone HOTP/TOTP helpers",
   "type": "module",
   "module": "./mod.js",
   "types": "./mod.d.ts",

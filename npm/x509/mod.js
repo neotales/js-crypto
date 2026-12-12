@@ -14,6 +14,10 @@ export const CertificateKeyUsage = Object.freeze({
     encipherOnly: KeyUsageFlags.encipherOnly,
     decipherOnly: KeyUsageFlags.decipherOnly,
 });
+const MAX_SUBJECT_LENGTH = 4096;
+const MAX_SAN_COUNT = 100;
+const MAX_EKU_COUNT = 100;
+const MAX_OID_LENGTH = 128;
 const MAX_VALIDITY_MS = 398 * 24 * 60 * 60 * 1000;
 const DEFAULT_VALIDITY_MS = 90 * 24 * 60 * 60 * 1000;
 const SIGNING_ALGORITHM = { name: "ECDSA", namedCurve: "P-256" };
@@ -24,6 +28,9 @@ function validateCertificateOptions(options) {
     }
     if (!options.subject.trim())
         throw new TypeError("Certificate subject must not be empty");
+    if (options.subject.length > MAX_SUBJECT_LENGTH) {
+        throw new RangeError(`Certificate subject must not exceed ${MAX_SUBJECT_LENGTH} characters`);
+    }
     if (options.serialNumber !== undefined && !/^[0-9a-f]+$/i.test(options.serialNumber.replace(/^0+/, "") || "")) {
         throw new TypeError("Serial number must be a positive hexadecimal integer");
     }
@@ -31,7 +38,33 @@ function validateCertificateOptions(options) {
     if (normalizedSerial.length > 40 || (normalizedSerial.length === 40 && parseInt(normalizedSerial[0], 16) > 7)) {
         throw new RangeError("Serial number must not exceed the RFC 5280 limit of 20 octets");
     }
+    validateRequestExtensions(options);
     return validityMs;
+}
+function validateRequestExtensions(options) {
+    const dnsNames = options.dnsNames ?? [];
+    const ipAddresses = options.ipAddresses ?? [];
+    const extendedKeyUsages = options.extendedKeyUsages ?? [];
+    const keyUsages = options.keyUsages;
+    if (keyUsages !== undefined &&
+        (!Number.isInteger(keyUsages) || keyUsages <= 0 || (keyUsages & ~0x1ff) !== 0)) {
+        throw new RangeError("Key usage must be a non-zero combination of defined X.509 usage flags");
+    }
+    if (dnsNames.length + ipAddresses.length > MAX_SAN_COUNT) {
+        throw new RangeError(`A certificate may contain at most ${MAX_SAN_COUNT} DNS/IP SANs`);
+    }
+    if (dnsNames.some((name) => !name || name.length > 253)) {
+        throw new RangeError("DNS SAN values must contain 1 to 253 characters");
+    }
+    if (ipAddresses.some((address) => !address || address.length > 45)) {
+        throw new RangeError("IP SAN values must contain 1 to 45 characters");
+    }
+    if (extendedKeyUsages.length > MAX_EKU_COUNT) {
+        throw new RangeError(`A certificate may contain at most ${MAX_EKU_COUNT} EKUs`);
+    }
+    if (extendedKeyUsages.some((oid) => oid.length > MAX_OID_LENGTH || !/^(?:0|[1-9]\d*)(?:\.(?:0|[1-9]\d*))+$/u.test(oid))) {
+        throw new TypeError("Each EKU must be a dotted-decimal object identifier of at most 128 characters");
+    }
 }
 function algorithmParams(algorithm) {
     if (algorithm === "ECDSA")
@@ -69,8 +102,32 @@ function signingAlgorithmForKey(key) {
         return { name: key.algorithm.name };
     throw new TypeError("Unsupported issuer signing key algorithm");
 }
+function certificateAlgorithmForKey(key) {
+    if (key.algorithm.name === "ECDSA") {
+        const curve = key.algorithm.namedCurve;
+        if (curve === "P-256")
+            return "ECDSA";
+        if (curve === "P-384")
+            return "ECDSA-P384";
+        if (curve === "P-521")
+            return "ECDSA-P521";
+    }
+    if (key.algorithm.name === "Ed25519")
+        return "Ed25519";
+    if (key.algorithm.name === "RSASSA-PKCS1-v1_5")
+        return "RSA";
+    throw new TypeError("Unsupported issuer key algorithm for default subject-key generation");
+}
 async function createKeyPair(algorithm) {
-    return await crypto.subtle.generateKey(algorithmParams(algorithm), false, ["sign", "verify"]);
+    try {
+        return await crypto.subtle.generateKey(algorithmParams(algorithm), false, ["sign", "verify"]);
+    }
+    catch (error) {
+        if (error instanceof DOMException && error.name === "NotSupportedError") {
+            throw new DOMException(`Web Crypto provider does not support requested ${algorithm} keys`, "NotSupportedError");
+        }
+        throw error;
+    }
 }
 function requestExtensions(options) {
     const extensions = [];
@@ -82,6 +139,20 @@ function requestExtensions(options) {
         extensions.push(new SubjectAlternativeNameExtension(names));
     }
     extensions.push(new KeyUsagesExtension(options.keyUsages ?? 1, true));
+    if (options.extendedKeyUsages?.length) {
+        extensions.push(new ExtendedKeyUsageExtension([...options.extendedKeyUsages]));
+    }
+    return extensions;
+}
+function subjectIdentityExtensions(options) {
+    const extensions = [];
+    if (options.dnsNames?.length || options.ipAddresses?.length) {
+        const names = [
+            ...(options.dnsNames ?? []).map((value) => ({ type: "dns", value })),
+            ...(options.ipAddresses ?? []).map((value) => ({ type: "ip", value })),
+        ];
+        extensions.push(new SubjectAlternativeNameExtension(names));
+    }
     if (options.extendedKeyUsages?.length) {
         extensions.push(new ExtendedKeyUsageExtension([...options.extendedKeyUsages]));
     }
@@ -114,13 +185,21 @@ export async function createCertificateAuthority(options) {
         extensions: [
             new BasicConstraintsExtension(true, options.pathLength, true),
             new KeyUsagesExtension(options.keyUsages ?? 32, true),
+            ...subjectIdentityExtensions(options),
         ],
     });
     return { certificate, keys };
 }
-/** Issues a leaf certificate after checking issuer name, CA capability and issuer signature. */
+/** Issues a certificate after checking issuer CA constraints and key usage. The issuer key match is checked after signing; the issuer certificate's own signature and path are not validated. */
 export async function issueCertificate(issuer, issuerPrivateKey, options) {
     const validityMs = validateCertificateOptions(options);
+    if (!options.isCertificateAuthority && options.pathLength !== undefined) {
+        throw new TypeError("pathLength is only valid when issuing a CA certificate");
+    }
+    if (!options.isCertificateAuthority &&
+        ((options.keyUsages ?? 1) & KeyUsageFlags.keyCertSign) !== 0) {
+        throw new TypeError("keyCertSign usage is only valid when issuing a CA certificate");
+    }
     const constraints = issuer.getExtension(BasicConstraintsExtension);
     const issuerUsage = issuer.getExtension(KeyUsagesExtension);
     if (!constraints?.ca || !issuerUsage || !(issuerUsage.usages & KeyUsageFlags.keyCertSign)) {
@@ -140,7 +219,7 @@ export async function issueCertificate(issuer, issuerPrivateKey, options) {
     if (issuerPrivateKey.type !== "private" || issuerPrivateKey.extractable) {
         throw new TypeError("Issuer signing key must be a nonextractable private key");
     }
-    const algorithm = options.algorithm ?? (issuerPrivateKey.algorithm.name === "Ed25519" ? "Ed25519" : "ECDSA");
+    const algorithm = options.algorithm ?? certificateAlgorithmForKey(issuerPrivateKey);
     const now = new Date();
     const requestedEnd = options.validityMs === undefined
         ? Math.min(now.getTime() + DEFAULT_VALIDITY_MS, issuer.notAfter.getTime())
@@ -159,9 +238,12 @@ export async function issueCertificate(issuer, issuerPrivateKey, options) {
         notAfter: new Date(requestedEnd),
         signingAlgorithm: signingAlgorithmForKey(issuerPrivateKey),
         extensions: [
-            new BasicConstraintsExtension(options.isCertificateAuthority ?? false, options.pathLength),
+            new BasicConstraintsExtension(options.isCertificateAuthority ?? false, options.pathLength, options.isCertificateAuthority ?? false),
             ...(options.isCertificateAuthority
-                ? [new KeyUsagesExtension(options.keyUsages ?? KeyUsageFlags.keyCertSign, true)]
+                ? [
+                    new KeyUsagesExtension(options.keyUsages ?? KeyUsageFlags.keyCertSign, true),
+                    ...subjectIdentityExtensions(options),
+                ]
                 : requestExtensions(options)),
         ],
     });
@@ -174,6 +256,10 @@ export async function issueCertificate(issuer, issuerPrivateKey, options) {
 export async function createCertificateRequest(options) {
     if (!options.subject.trim())
         throw new TypeError("Certificate subject must not be empty");
+    if (options.subject.length > MAX_SUBJECT_LENGTH) {
+        throw new RangeError(`Certificate subject must not exceed ${MAX_SUBJECT_LENGTH} characters`);
+    }
+    validateRequestExtensions(options);
     const algorithm = options.algorithm ?? "ECDSA";
     const keys = await createKeyPair(algorithm);
     const request = await Pkcs10CertificateRequestGenerator.create({

@@ -6,7 +6,7 @@ import {
   OtpError,
   parseOtpUri,
   totp,
-} from "./otp.ts";
+} from "./mod.ts";
 
 Deno.test("HOTP matches RFC 4226 Appendix D vectors", async () => {
   const secret = new TextEncoder().encode("12345678901234567890");

@@ -61,7 +61,7 @@ export declare function createCertificateAuthority(options: CertificateAuthority
     certificate: X509Certificate;
     keys: CryptoKeyPair;
 }>;
-/** Issues a leaf certificate after checking issuer name, CA capability and issuer signature. */
+/** Issues a certificate after checking issuer CA constraints and key usage. The issuer key match is checked after signing; the issuer certificate's own signature and path are not validated. */
 export declare function issueCertificate(issuer: X509Certificate, issuerPrivateKey: CryptoKey, options: CertificateOptions): Promise<{
     certificate: X509Certificate;
     keys?: CryptoKeyPair;

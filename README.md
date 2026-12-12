@@ -8,8 +8,9 @@ authenticated, and JavaScript cryptography has no constant-time guarantee. Use
 the authenticated APIs where appropriate. The age package provides binary age
 v1 passphrase, X25519, and hybrid ML-KEM-768 + X25519 encryption through the
 pinned upstream `age-encryption` implementation. KeePass exposes bounded,
-read-only KDBX4 outer-header metadata inspection only; X.509 exposes public
-certificate metadata and encoding utilities plus limited ML-DSA signature
+read-only KDBX4 outer-header metadata inspection and standalone HOTP/TOTP
+helpers; the OTP API does not read or authenticate KeePass files. X.509 exposes
+public certificate metadata and encoding utilities plus limited ML-DSA signature
 verification, not trust validation. The in-repository cryptographic
 implementations have not received an independent security audit.
 
