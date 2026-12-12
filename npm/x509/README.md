@@ -23,8 +23,12 @@ validator or a production CA: callers must protect their issuer signing key
 and make their own authorization and trust decisions. Supported key
 algorithms depend on the active Web Crypto provider; ECDSA P-384/P-521 and
 Ed25519 may be unavailable in some runtimes.
-There is no private-key import, persistent key storage, network access, trust
-store integration, revocation checking, or post-quantum support.
+Post-quantum support is limited to parsing ML-DSA/ML-KEM identifiers and
+verifying one ML-DSA certificate signature with an explicitly supplied issuer
+key. It does not provide ML-KEM operations or certificate-chain validation; see
+[PQ.md](./PQ.md) for the scope and implementation limits. There is no private-key
+import, persistent key storage, network access, trust-store integration, or
+revocation checking.
 
 ## Deno
 

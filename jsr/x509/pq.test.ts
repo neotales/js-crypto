@@ -1,5 +1,5 @@
 import { ml_dsa44, ml_dsa65, ml_dsa87 } from "@noble/post-quantum/ml-dsa.js";
-import { parsePqCertificate, PQ_OIDS, verifyPqCertificateSignature } from "./pq.ts";
+import { parsePqCertificate, PQ_OIDS, verifyPqCertificateSignature } from "./mod.ts";
 
 const denoRuntime = (globalThis as typeof globalThis & { Deno?: { test: (name: string, run: () => void | Promise<void>) => void } }).Deno;
 const test = denoRuntime?.test.bind(denoRuntime) ??

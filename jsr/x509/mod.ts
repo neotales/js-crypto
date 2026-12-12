@@ -13,6 +13,9 @@ import {
   type JsonGeneralNames,
 } from "@peculiar/x509";
 
+export { parsePqCertificate, PQ_OIDS, verifyPqCertificateSignature } from "./pq.ts";
+export type { MlDsaName, MlKemName, ParsedPqCertificate } from "./pq.ts";
+
 /** Algorithms supported by the portable Web Crypto certificate helpers. */
 export type CertificateAlgorithm = "ECDSA" | "ECDSA-P384" | "ECDSA-P521" | "Ed25519" | "RSA";
 

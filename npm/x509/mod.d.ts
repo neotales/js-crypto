@@ -1,5 +1,7 @@
 import "reflect-metadata";
 import { KeyUsageFlags, Pkcs10CertificateRequest, X509Certificate } from "@peculiar/x509";
+export { parsePqCertificate, PQ_OIDS, verifyPqCertificateSignature } from "./pq.ts";
+export type { MlDsaName, MlKemName, ParsedPqCertificate } from "./pq.ts";
 /** Algorithms supported by the portable Web Crypto certificate helpers. */
 export type CertificateAlgorithm = "ECDSA" | "ECDSA-P384" | "ECDSA-P521" | "Ed25519" | "RSA";
 /** Standard X.509 key usage masks (RFC 5280). Combine with bitwise OR. */

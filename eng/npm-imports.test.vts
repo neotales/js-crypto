@@ -25,6 +25,12 @@ const deps = packageDependencies({
 if (deps["@noble/hashes"] !== "1.8.0" || Object.keys(deps).length !== 1) {
   throw new Error("Subpath imports must collapse to one exact root dependency");
 }
+const pqDeps = packageDependencies({
+  "@noble/post-quantum/ml-dsa.js": "npm:@noble/post-quantum@0.7.1/ml-dsa.js",
+});
+if (pqDeps["@noble/post-quantum"] !== "0.7.1" || Object.keys(pqDeps).length !== 1) {
+  throw new Error("PQ subpath import must emit its exactly pinned package-root dependency");
+}
 const siblingDeps = packageDependencies(
   { "@neotales/crypto": "npm:@neotales/crypto@0.0.0-alpha.0" },
   { "@neotales/crypto": "0.0.0-alpha.0" },

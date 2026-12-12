@@ -1,5 +1,6 @@
 import "reflect-metadata";
 import { BasicConstraintsExtension, ExtendedKeyUsageExtension, KeyUsageFlags, KeyUsagesExtension, Pkcs10CertificateRequestGenerator, SubjectAlternativeNameExtension, X509Certificate, X509CertificateGenerator, } from "@peculiar/x509";
+export { parsePqCertificate, PQ_OIDS, verifyPqCertificateSignature } from "./pq.js";
 /** Standard X.509 key usage masks (RFC 5280). Combine with bitwise OR. */
 export const CertificateKeyUsage = Object.freeze({
     digitalSignature: KeyUsageFlags.digitalSignature,
