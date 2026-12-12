@@ -6,8 +6,12 @@
     "age-encryption": "npm:age-encryption@0.3.1",
     "@noble/ciphers/chacha.js": "npm:@noble/ciphers@2.5.0/chacha.js",
     "@noble/curves/ed25519.js": "npm:@noble/curves@2.5.0/ed25519.js",
+    "@noble/curves/nist.js": "npm:@noble/curves@2.5.0/nist.js",
     "@noble/hashes/hkdf.js": "npm:@noble/hashes@2.5.0/hkdf.js",
-    "@noble/hashes/sha2.js": "npm:@noble/hashes@2.5.0/sha2.js"
+    "@noble/hashes/sha2.js": "npm:@noble/hashes@2.5.0/sha2.js",
+    "@panva/hpke-noble": "npm:@panva/hpke-noble@1.1.9",
+    "@scure/base": "npm:@scure/base@2.5.1",
+    "hpke": "npm:hpke@1.1.10"
   },
   "publish": {
     "exclude": [

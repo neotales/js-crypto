@@ -8,6 +8,7 @@ on:
       - ".github/workflows/**"
       - "test/interop/age/**"
       - "test/interop/age-ssh/**"
+      - "test/interop/age-tagged/**"
       - "package.json"
       - "package-lock.json"
       - "deno.json"
@@ -24,6 +25,7 @@ on:
       - ".github/workflows/**"
       - "test/interop/age/**"
       - "test/interop/age-ssh/**"
+      - "test/interop/age-tagged/**"
       - "package.json"
       - "package-lock.json"
       - "deno.json"
@@ -90,6 +92,8 @@ jobs:
             git status --short -- npm
             exit 1
           fi
+      - name: Test tagged age v2 interop with locked Rust
+        run: cargo +1.100.0 test --locked --manifest-path test/interop/age-tagged/Cargo.toml
       - name: Build .NET Age interoperability bridge
         run: dotnet build test/interop/age/dotnet/AgeInteropBridge.csproj --configuration Release --property:DnLibRoot="$GITHUB_WORKSPACE/interop-dn-lib"
       - name: Verify .NET platform provides ML-KEM

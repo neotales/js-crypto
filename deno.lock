@@ -5,11 +5,14 @@
     "npm:@noble/curves@2.5.0": "2.5.0",
     "npm:@noble/hashes@2.5.0": "2.5.0",
     "npm:@noble/post-quantum@0.7.1": "0.7.1",
+    "npm:@panva/hpke-noble@1.1.9": "1.1.9_hpke@1.1.10",
     "npm:@peculiar/asn1-schema@3.1.0": "3.1.0_asn1js@4.1.0",
     "npm:@peculiar/asn1-x509@3.1.0": "3.1.0_@peculiar+asn1-schema@3.1.0_asn1js@4.1.0",
     "npm:@peculiar/x509@3.1.0": "3.1.0_@peculiar+asn1-schema@3.1.0_asn1js@4.1.0",
+    "npm:@scure/base@2.5.1": "2.5.1",
     "npm:@types/node@22.20.8": "22.20.8",
     "npm:age-encryption@0.3.1": "0.3.1",
+    "npm:hpke@1.1.10": "1.1.10",
     "npm:reflect-metadata@0.2.2": "0.2.2",
     "npm:typescript@6.0.3": "6.0.3"
   },
@@ -60,6 +63,16 @@
         "@noble/ciphers@2.4.0",
         "@noble/curves@2.4.0",
         "@noble/hashes@2.4.0"
+      ]
+    },
+    "@panva/hpke-noble@1.1.9_hpke@1.1.10": {
+      "integrity": "sha512-vTMUasUY5oN6UAtkbfEYH8FTBrPsmkYNrpyFpuaqA/SQmFQPc8+uDFNQJzNKDw9nTdbAIHrIEiKmde7j6BlBQA==",
+      "dependencies": [
+        "@noble/ciphers@2.5.0",
+        "@noble/curves@2.5.0",
+        "@noble/hashes@2.5.0",
+        "@noble/post-quantum@0.7.1",
+        "hpke"
       ]
     },
     "@peculiar/asn1-asym-key@3.1.0_@peculiar+asn1-schema@3.1.0_asn1js@4.1.0": {
@@ -199,6 +212,9 @@
         "@peculiar/utils"
       ]
     },
+    "hpke@1.1.10": {
+      "integrity": "sha512-7jncBw+ZrgPtUt9CTe70sghBMggZQ1EwcIY32pwBuvRG7FMmBwmFzRUEfDEAOHnCVMafLKnW0D383USoTo5ukA=="
+    },
     "reflect-metadata@0.2.2": {
       "integrity": "sha512-urBwgfrvVP/eAyXx4hluJivBKzuEbSQs9rKWCrCkbSxNv8mxPcUZKeuoF3Uy4mJl3Lwprp6yy5/39VWigZ4K6Q=="
     },
@@ -226,11 +242,14 @@
         "npm:@noble/curves@2.5.0",
         "npm:@noble/hashes@2.5.0",
         "npm:@noble/post-quantum@0.7.1",
+        "npm:@panva/hpke-noble@1.1.9",
         "npm:@peculiar/asn1-schema@3.1.0",
         "npm:@peculiar/asn1-x509@3.1.0",
         "npm:@peculiar/x509@3.1.0",
+        "npm:@scure/base@2.5.1",
         "npm:@types/node@22.20.8",
         "npm:age-encryption@0.3.1",
+        "npm:hpke@1.1.10",
         "npm:reflect-metadata@0.2.2",
         "npm:typescript@6.0.3"
       ]
@@ -241,7 +260,10 @@
           "npm:@noble/ciphers@2.5.0",
           "npm:@noble/curves@2.5.0",
           "npm:@noble/hashes@2.5.0",
-          "npm:age-encryption@0.3.1"
+          "npm:@panva/hpke-noble@1.1.9",
+          "npm:@scure/base@2.5.1",
+          "npm:age-encryption@0.3.1",
+          "npm:hpke@1.1.10"
         ]
       },
       "jsr/crypto": {
@@ -265,7 +287,10 @@
             "npm:@noble/ciphers@2.5.0",
             "npm:@noble/curves@2.5.0",
             "npm:@noble/hashes@2.5.0",
-            "npm:age-encryption@0.3.1"
+            "npm:@panva/hpke-noble@1.1.9",
+            "npm:@scure/base@2.5.1",
+            "npm:age-encryption@0.3.1",
+            "npm:hpke@1.1.10"
           ]
         }
       },

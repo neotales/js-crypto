@@ -15,7 +15,10 @@
     "age-encryption": "0.3.1",
     "@noble/ciphers": "2.5.0",
     "@noble/curves": "2.5.0",
-    "@noble/hashes": "2.5.0"
+    "@noble/hashes": "2.5.0",
+    "@panva/hpke-noble": "1.1.9",
+    "@scure/base": "2.5.1",
+    "hpke": "1.1.10"
   },
   "files": [
     "**/*.js",

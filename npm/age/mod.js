@@ -1,4 +1,10 @@
-import { Decrypter, Encrypter, generateX25519Identity, generateHybridIdentity, identityToRecipient, armor, } from "age-encryption";
+import { Decrypter, Encrypter, generateX25519Identity, generateHybridIdentity, identityToRecipient, armor, Stanza, } from "age-encryption";
+import { p256 } from "@noble/curves/nist.js";
+import { extract } from "@noble/hashes/hkdf.js";
+import { sha256 } from "@noble/hashes/sha2.js";
+import { AEAD_ChaCha20Poly1305, KDF_HKDF_SHA256, KEM_DHKEM_P256_HKDF_SHA256, KEM_MLKEM768_P256, } from "@panva/hpke-noble";
+import { bech32, base64nopad } from "@scure/base";
+import { CipherSuite } from "hpke";
 import { SshRecipient } from "./ssh_recipient.js";
 import { createAgeSeekReaderInternal, openSeekableAgeInternal, } from "./seek.js";
 /** Stable capability and input errors surfaced by this wrapper. */
@@ -15,6 +21,73 @@ const MAX_CIPHERTEXT_BYTES = MAX_BYTES + 32 * 1024;
 const MAX_IDENTITIES = 64;
 const MIN_SCRYPT_LOG_N = 10;
 const MAX_SCRYPT_LOG_N = 20;
+const TAG_LABEL_CLASSIC = new TextEncoder().encode("age-encryption.org/p256tagv2");
+const TAG_LABEL_HYBRID = new TextEncoder().encode("age-encryption.org/mlkem768p256tagv2");
+const TAGGED_SUITE_CLASSIC = new CipherSuite(KEM_DHKEM_P256_HKDF_SHA256, KDF_HKDF_SHA256, AEAD_ChaCha20Poly1305);
+const TAGGED_SUITE_HYBRID = new CipherSuite(KEM_MLKEM768_P256, KDF_HKDF_SHA256, AEAD_ChaCha20Poly1305);
+function taggedRecipient(recipient) {
+    if (recipient.length < 50 || recipient.length > 2100) {
+        throw new AgeError("AGE_INVALID_INPUT", "Tagged recipient length is outside the supported range");
+    }
+    const decoded = bech32.decode(recipient, false);
+    const hybrid = decoded.prefix === "age1tagpq";
+    if (!hybrid && decoded.prefix !== "age1tag") {
+        throw new AgeError("AGE_INVALID_INPUT", "Invalid tagged recipient prefix");
+    }
+    const key = Uint8Array.from(bech32.fromWords(decoded.words));
+    if (hybrid) {
+        if (key.length !== 1249) {
+            throw new AgeError("AGE_INVALID_INPUT", "Invalid tagged hybrid public key");
+        }
+        p256.Point.fromBytes(key.subarray(1184));
+    }
+    else {
+        if (key.length !== 33) {
+            throw new AgeError("AGE_INVALID_INPUT", "Invalid tagged P-256 public key");
+        }
+        p256.Point.fromBytes(key);
+    }
+    return { key, hybrid };
+}
+function ageBase64(bytes) {
+    return base64nopad.encode(bytes);
+}
+/**
+ * Create the pinned upstream recipient callback for a tagged-v2 public key.
+ * Accepts `age1tag…` P-256 or `age1tagpq…` ML-KEM-768/P-256 public recipients;
+ * no tagged private identity or decryptor is exposed.
+ */
+export function createTaggedV2Recipient(recipient) {
+    const { key, hybrid } = taggedRecipient(recipient);
+    const suite = hybrid ? TAGGED_SUITE_HYBRID : TAGGED_SUITE_CLASSIC;
+    const label = hybrid ? TAG_LABEL_HYBRID : TAG_LABEL_CLASSIC;
+    return {
+        async wrapFileKey(fileKey) {
+            if (fileKey.byteLength !== 16) {
+                throw new AgeError("AGE_INVALID_INPUT", "Age file key must be 16 bytes");
+            }
+            const publicBytes = hybrid ? key : p256.Point.fromBytes(key).toBytes(false);
+            const publicKey = await suite.DeserializePublicKey(publicBytes);
+            const { encapsulatedSecret, ciphertext } = await suite.Seal(publicKey, fileKey, { info: label });
+            const tagInput = new Uint8Array(encapsulatedSecret.length + 32);
+            tagInput.set(encapsulatedSecret);
+            tagInput.set(sha256(key), encapsulatedSecret.length);
+            const tag = extract(sha256, tagInput, label).subarray(0, 4);
+            return [
+                new Stanza([
+                    hybrid ? "mlkem768p256tagv2" : "p256tagv2",
+                    ageBase64(tag),
+                    ageBase64(encapsulatedSecret),
+                ], ciphertext),
+            ];
+        },
+    };
+}
+function upstreamRecipient(recipient) {
+    return recipient.startsWith("age1tag")
+        ? createTaggedV2Recipient(recipient)
+        : recipient;
+}
 /**
  * Open a detached age header and its separate STREAM payload for random access.
  * `header` is copied before async authentication. Header authentication uses
@@ -137,7 +210,9 @@ function checkRecipients(recipients) {
     }
     const classes = new Set(recipients.map((recipient) => {
         if (recipient.startsWith("age1tag")) {
-            throw new AgeError("AGE_UNSUPPORTED_CAPABILITY", "Tagged recipients are not supported by this API");
+            return recipient.startsWith("age1tagpq")
+                ? "tagged-hybrid"
+                : "tagged-classic";
         }
         if (recipient.startsWith("age1pq1"))
             return "hybrid";
@@ -172,7 +247,7 @@ export async function encryptForRecipient(plaintext, recipient) {
     plaintext = Uint8Array.from(plaintext);
     checkRecipients([recipient]);
     const encrypter = new Encrypter();
-    encrypter.addRecipient(recipient);
+    encrypter.addRecipient(upstreamRecipient(recipient));
     const ciphertext = await encrypter.encrypt(plaintext);
     checkCiphertext(ciphertext);
     return ciphertext;
@@ -184,8 +259,9 @@ export async function encryptForRecipients(plaintext, recipients, options = {}) 
     checkSignal(options.signal);
     checkRecipients(recipients);
     const encrypter = new Encrypter();
-    for (const recipient of recipients)
-        encrypter.addRecipient(recipient);
+    for (const recipient of recipients) {
+        encrypter.addRecipient(upstreamRecipient(recipient));
+    }
     const ciphertext = await encrypter.encrypt(plaintext);
     checkSignal(options.signal);
     checkCiphertext(ciphertext);
@@ -199,25 +275,25 @@ export async function encryptForHybridRecipient(plaintext, recipient, options = 
     return await encryptForRecipients(plaintext, [recipient], options);
 }
 /**
- * Decrypt an age file using a native age identity.
- * Copies ciphertext before awaiting; output above `maxBytes` is rejected.
- */
-/**
- * Encrypt for an unadorned OpenSSH ssh-ed25519 or ssh-rsa public key line.
- * Copies plaintext before asynchronous work, rejects inputs over 64 MiB, and
- * supports classical age v1 recipients only.
+ * Encrypt for an unadorned OpenSSH Ed25519 or RSA public key line. Plaintext is
+ * checked against the 64 MiB cap and snapshotted before asynchronous parsing.
+ * SSH identities are not accepted; SSH recipients cannot be mixed with tagged,
+ * native hybrid, or X25519 recipients through this API.
  */
 export async function encryptForSshRecipient(plaintext, publicKeyLine) {
-    if (!(plaintext instanceof Uint8Array) || plaintext.byteLength > MAX_BYTES) {
-        throw new RangeError("SSH plaintext exceeds 64 MiB.");
-    }
-    const snapshot = Uint8Array.from(plaintext);
+    checkBytes(plaintext, "plaintext");
+    const plaintextSnapshot = Uint8Array.from(plaintext);
+    const recipient = await SshRecipient.parse(publicKeyLine);
     const encrypter = new Encrypter();
-    encrypter.addRecipient(await SshRecipient.parse(publicKeyLine));
-    const ciphertext = await encrypter.encrypt(snapshot);
+    encrypter.addRecipient(recipient);
+    const ciphertext = await encrypter.encrypt(plaintextSnapshot);
     checkCiphertext(ciphertext);
     return ciphertext;
 }
+/**
+ * Decrypt an age file using a native age identity.
+ * Copies ciphertext before awaiting; output above `maxBytes` is rejected.
+ */
 export async function decryptWithIdentity(ciphertext, identity, options = {}) {
     const maxBytes = resolveMaxBytes(options.maxBytes);
     checkCiphertext(ciphertext);
@@ -340,7 +416,7 @@ export async function encryptStream(plaintext, recipient, options = {}) {
         },
     });
     const encrypter = new Encrypter();
-    encrypter.addRecipient(recipient);
+    encrypter.addRecipient(upstreamRecipient(recipient));
     const encrypted = await encrypter.encrypt(bounded);
     const encryptedReader = encrypted.getReader();
     return new ReadableStream({

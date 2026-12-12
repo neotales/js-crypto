@@ -3,7 +3,33 @@ name: KeePass interoperability
 on:
   push:
     branches: [dev]
+    paths:
+      - ".github/workflows/keepass-interop.yml"
+      - "jsr/crypto/**"
+      - "jsr/keepass/**"
+      - "npm/crypto/**"
+      - "npm/keepass/**"
+      - "test/interop/keepass/**"
+      - "test/interop/keepass-edit-modern/**"
+      - "eng/build.vts"
+      - "package.json"
+      - "package-lock.json"
+      - "deno.json"
+      - "deno.lock"
   pull_request:
+    paths:
+      - ".github/workflows/keepass-interop.yml"
+      - "jsr/crypto/**"
+      - "jsr/keepass/**"
+      - "npm/crypto/**"
+      - "npm/keepass/**"
+      - "test/interop/keepass/**"
+      - "test/interop/keepass-edit-modern/**"
+      - "eng/build.vts"
+      - "package.json"
+      - "package-lock.json"
+      - "deno.json"
+      - "deno.lock"
 
 permissions:
   contents: read
@@ -17,6 +43,9 @@ jobs:
         with:
           node-version: 26.15.0
           cache: npm
+      - uses: denoland/setup-deno@22d081ff2d3a40755e97629de92e3bcbfa7cf2ed # v2.0.5
+        with:
+          deno-version: v2.9.9
       - name: Install Rust 1.100.0
         run: rustup toolchain install 1.100.0 --profile minimal
       - name: Install pinned VaelJS
@@ -44,5 +73,11 @@ jobs:
           fi
       - name: Test Rust peer
         run: cargo +1.100.0 test --locked --manifest-path test/interop/keepass/Cargo.toml
+      - name: Verify generated npm KeePass edit interoperability
+        run: node test/interop/keepass/npm-edit.mjs
       - name: Verify KeePass XML interoperability
         run: node test/interop/keepass/bridge.mjs
+      - name: Verify KeePass modern Rust edit interoperability
+        run: deno run --allow-run=rustup test/interop/keepass-edit-modern/run.ts "$PWD"
+      - name: Verify KeePass legacy Rust edit interoperability
+        run: deno test --allow-run=rustup test/interop/keepass/legacy_edit_test.ts

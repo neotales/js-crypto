@@ -29,17 +29,19 @@ document, key, or credential. Framing is little-endian u32 length plus at most
 64 KiB of XML. Rust reimports and asserts semantic fields and resolved marker
 bytes for current and history attachments.
 
-From the JS crypto checkout root, invoke this script by its path within the Rust
-peer checkout:
+From the repository root, build the generated npm package and run the XML bridge:
 
 ```sh
-node <rust-peer-checkout>/test/interop/keepass/bridge.mjs
+npm ci
+npm run build
+node test/interop/keepass/bridge.mjs
 ```
 
-The bridge self-test (pipe and Rust assertions only, no JS API) is:
+The XML bridge uses the compiled public KeePass module and its XML import/export
+API. Its protocol self-test (pipe and Rust assertions only) is:
 
 ```sh
-node <rust-peer-checkout>/test/interop/keepass/bridge.mjs --self-test
+node test/interop/keepass/bridge.mjs --self-test
 ```
 
 ## KDBX byte-pipe peer
@@ -83,26 +85,38 @@ only to anonymous stdin/stdout pipes.
 Verify the transport and Rust producer/consumer matrix without a JS KDBX API:
 
 ```sh
-node <rust-peer-checkout>/test/interop/keepass/kdbx-pipe-self-test.mjs
+node test/interop/keepass/kdbx-pipe-self-test.mjs
 ```
 
-For a future JS adapter, consume only these framed bytes, parse them in memory,
-assert the agreed synthetic semantics, and return the rewritten KDBX bytes.
-Use the local fixture marker (`MARKER` in `kdbx_pipe.rs`) to derive the
-test-only composite credential entirely in adapter memory; do not send it in
-the pipe, read it from the environment, prompt for it, or log it. The Rust
-producer supplies it to `KdbxCredentials::password`, which derives the Rust
-composite internally. The JavaScript source interface inspected for this task
-does not yet expose a public KDBX read/write API; do not guess a method name.
-The exact adapter invocation is therefore pending that public API. Existing
-public `npm/keepass/mod.js` header inspection is not a decrypt/read/write gate.
+`npm-edit.mjs` is the seven-case public npm adapter. From the repository root,
+after the build above, run:
 
-The source interface at JS commit `a1f6d3b` exports `importXml` and
-`exportSemanticXml`; the generated public npm package in the checkout used here
-does not yet include that XML API. Once the generated artifact includes it, run
-the integration invocation above from that checkout root.
+```sh
+node test/interop/keepass/npm-edit.mjs
+```
 
-Rust supports KDBX 4.1 with selectable AES/ChaCha20, None/GZip and AES-KDF or
-Argon2d/Argon2id; this test pins AES-CBC, no compression, AES-KDF. KDBX 3.1
-supports AES-CBC/AES-KDF and None/GZip; this test pins no compression. Read
-limits use the library defaults. Invalid credentials fail with an error.
+The script imports only the named functions from the generated public
+`npm/keepass/mod.js`: KDBX4 uses `openDatabase`/`saveDatabase`, and KDBX3 uses
+`readLegacyDatabase`/`writeLegacyDatabase` with the required
+`allowLegacyKdbx3: true` opt-in. It asserts lossless-model flags, exact returned
+settings for each fixture, and untouched marker fields/attachment bytes before
+changing only `entry.title`. Rust verifies the saved document's title,
+remaining semantics, profile, and changed ciphertext.
+
+The adapter derives the test-only 32-byte composite as
+`SHA256(SHA256(UTF8(MARKER)))` in memory, matching Rust's
+`KdbxCredentials::password(MARKER)` derivation. It wipes temporary key bytes;
+the key is never sent through the pipe, read from the environment, prompted for,
+or logged. The path above is fixed by the script and it accepts no CLI arguments,
+file input, or caller credential. The source-level Deno checks for this
+repository are:
+
+```sh
+deno check jsr/crypto/mod.ts jsr/age/mod.ts jsr/keepass/mod.ts jsr/x509/mod.ts
+deno test jsr/
+```
+
+The npm adapter exercises all six modern KDBX 4.1 cipher/KDF combinations:
+AES-CBC and ChaCha20, each with AES-KDF, Argon2d, and Argon2id. It also exercises
+legacy KDBX 3.1 AES-CBC/AES-KDF. Every case edits only the title, verifies
+remaining model data, and requires Rust to reopen the changed ciphertext.

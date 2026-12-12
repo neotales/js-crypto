@@ -1,0 +1,12 @@
+[package]
+name = "age-tagged-interop"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+base64 = "=0.23.0"
+hpke = { version = "=0.14.1", features = ["nistp"] }
+neotales-age = { git = "https://github.com/neotales/rs-age", rev = "29bc07a2fb634d34f526fb79acf723669234f268" }
+p256 = "=0.14.0"
+serde_json = "=1.0.157"

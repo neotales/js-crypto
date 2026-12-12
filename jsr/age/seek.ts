@@ -297,15 +297,17 @@ export async function openSeekableAgeInternal(
     throw new RangeError("invalid or oversized age file source");
   }
 
-  const chunks: Uint8Array[] = [];
-  let position = 0;
-  let markerProgress = 0;
-  let foundMacMarker = false;
-  let headerEnd = -1;
   const requestLimit = Math.min(
     resolved.maxReadBytes,
     HEADER_SCAN_REQUEST_SIZE,
   );
+  let ownedHeader = new Uint8Array(
+    Math.min(resolved.maxHeaderBytes, Math.max(1, requestLimit)),
+  );
+  let position = 0;
+  let markerProgress = 0;
+  let foundMacMarker = false;
+  let headerEnd = -1;
 
   while (position < resolved.maxHeaderBytes && position < sourceSize) {
     const count = Math.min(
@@ -314,11 +316,22 @@ export async function openSeekableAgeInternal(
       sourceSize - position,
     );
     if (count <= 0) break;
+    if (position + count > ownedHeader.length) {
+      const capacity = Math.min(
+        resolved.maxHeaderBytes,
+        Math.max(position + count, ownedHeader.length * 2),
+      );
+      const expanded = new Uint8Array(capacity);
+      expanded.set(ownedHeader.subarray(0, position));
+      ownedHeader.fill(0);
+      ownedHeader = expanded;
+    }
     const part = await source.readAt(position, count);
     if (!(part instanceof Uint8Array) || part.length !== count) {
+      ownedHeader.fill(0);
       throw new Error("age file source returned an incomplete header read");
     }
-    chunks.push(part);
+    ownedHeader.set(part, position);
     for (let index = 0; index < part.length; index++) {
       const byte = part[index];
       const absolutePosition = position + index;
@@ -340,27 +353,19 @@ export async function openSeekableAgeInternal(
     if (headerEnd >= 0) break;
   }
   if (headerEnd < 0) {
+    ownedHeader.fill(0);
     throw new RangeError("age header is truncated or exceeds maxHeaderBytes");
   }
 
-  const header = new Uint8Array(headerEnd);
-  let copied = 0;
-  for (const chunk of chunks) {
-    const count = Math.min(chunk.length, header.length - copied);
-    if (count <= 0) break;
-    header.set(chunk.subarray(0, count), copied);
-    copied += count;
-  }
-  if (copied !== header.length) {
-    header.fill(0);
-    throw new Error("age header discovery produced an incomplete header");
-  }
+  const header = ownedHeader.slice(0, headerEnd);
+  ownedHeader.fill(0);
 
   const payloadSize = sourceSize - header.length;
   if (payloadSize > resolved.maxCiphertextBytes) {
     header.fill(0);
     throw new RangeError("age payload exceeds maxCiphertextBytes");
   }
+  const payloadOffset = header.length;
   const payloadSource: AgePayloadSource = {
     size: payloadSize,
     readAt(offset, length, signal) {
@@ -371,11 +376,16 @@ export async function openSeekableAgeInternal(
       ) {
         return Promise.reject(new RangeError("age payload range is out of bounds"));
       }
-      return source.readAt(header.length + offset, length, signal);
+      return source.readAt(payloadOffset + offset, length, signal);
     },
   };
   try {
-    return await createAgeSeekReaderInternal(header, identity, payloadSource, limits);
+    return await createAgeSeekReaderInternal(
+      header,
+      identity,
+      payloadSource,
+      resolved,
+    );
   } finally {
     header.fill(0);
   }

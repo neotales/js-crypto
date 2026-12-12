@@ -300,3 +300,47 @@ Deno.test("seek: combined API bounds header discovery and maps absolute payload 
     throw new Error("header discovery read beyond its byte cap");
   }
 });
+
+Deno.test("seek: header discovery owns reused source buffers and snapshots limits", async () => {
+  const identity = await generateX25519Identity();
+  const recipient = await identityToRecipient(identity);
+  const plaintext = new Uint8Array([11, 22, 33, 44, 55]);
+  const { header, payload } = await upstreamFile(identity, recipient, plaintext);
+  const completeFile = new Uint8Array(header.length + payload.length);
+  completeFile.set(header);
+  completeFile.set(payload, header.length);
+
+  let startFirstRead!: () => void;
+  let releaseFirstRead!: () => void;
+  const firstReadStarted = new Promise<void>((resolve) => {
+    startFirstRead = resolve;
+  });
+  const firstReadGate = new Promise<void>((resolve) => {
+    releaseFirstRead = resolve;
+  });
+  const scratch = new Uint8Array(1);
+  let firstRead = true;
+  const source: AgePayloadSource = {
+    size: completeFile.length,
+    async readAt(offset, length) {
+      if (length !== 1) throw new Error("test source expected one-byte reads");
+      if (firstRead) {
+        firstRead = false;
+        startFirstRead();
+        await firstReadGate;
+      }
+      scratch[0] = completeFile[offset];
+      return scratch;
+    },
+  };
+  const limits = { maxReadBytes: 1, maxOutputBytes: 64 };
+  const pendingReader = openSeekableAge(source, identity, limits);
+  await firstReadStarted;
+  limits.maxReadBytes = 0;
+  limits.maxOutputBytes = 0;
+  releaseFirstRead();
+
+  const reader = await pendingReader;
+  equal(await reader.readAt(0, plaintext.length), plaintext);
+  reader.dispose();
+});

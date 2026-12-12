@@ -1,19 +1,26 @@
 # `@neotales/age`
 
-Binary age v1 file encryption and decryption for passphrases, native X25519
-identities, and SSH public recipients. The format implementation is delegated to
+Binary age v1 file encryption and decryption for passphrases, native X25519 and
+hybrid identities, SSH public recipients, and tagged-v2 public recipients. File
+framing and native recipient operations are delegated to
 [`age-encryption@0.3.1`](https://github.com/FiloSottile/typage), pinned in
 `deno.json`; the npm twin receives the same exact dependency pin during build.
-SSH recipient cryptography uses the exact pinned Noble packages declared in the
-manifests; age file framing is delegated to the pinned upstream library. This
-package has not received an independent audit.
+SSH and tagged-v2 recipient cryptography uses exact-pinned Noble and HPKE
+dependencies; this package has not received an independent audit.
 
 Inputs and outputs are `Uint8Array` binary data. The returned ciphertext is a
-standard age file and interoperates with the age CLI. SSH Ed25519 and RSA public
-recipient encryption is supported; SSH identity decryption, streaming, ASCII
-armor, and post-quantum recipients are not. SSH recipients cannot be combined
-with PQ/hybrid recipients through this API. Passphrase-based age encryption
-permits offline guessing; use a strong, unique passphrase.
+standard age file and interoperates with the age CLI. The wrapper supports
+bounded Web Streams, ASCII armor, and seekable random access. SSH Ed25519 and
+RSA recipients are encryption-only. Tagged `age1tag…` and `age1tagpq…`
+recipients write Rust-compatible v2 stanzas but do not support decryption.
+Native hybrid recipients use ML-KEM-768 + X25519. Recipient classes cannot be
+mixed; in particular SSH recipients are used through their dedicated API.
+Plaintext byte and stream operations are limited to 64 MiB, ciphertext to 64
+MiB + 32 KiB, headers to 1 MiB, lists to 64 identities/recipients, and scrypt
+logN to 10–20 (default 18). Seek readers use the separate limits documented in
+[SEEK.md](SEEK.md).
+Passphrase-based age encryption permits offline guessing; use a strong, unique
+passphrase.
 
 ## Deno
 
@@ -34,20 +41,6 @@ const ciphertext = await encryptWithPassphrase(
 const restored = await decryptWithPassphrase(
   ciphertext,
   "use a strong passphrase",
-);
-```
-
-SSH encryption accepts an unadorned OpenSSH public-key line (`ssh-ed25519` or
-`ssh-rsa`, base64 wire key, and optional comment). `authorized_keys` option
-prefixes (for example, `from=` or `command=`) are rejected, not interpreted. No
-private key is read:
-
-```ts
-import { encryptForSshRecipient } from "@neotales/age";
-
-const ciphertext = await encryptForSshRecipient(
-  new Uint8Array([0, 255]),
-  "ssh-ed25519 BASE64_PUBLIC_KEY comment",
 );
 ```
 
@@ -101,9 +94,25 @@ edit generated `npm/age` files by hand.
 - `encryptWithPassphrase(plaintext, passphrase)` and
   `decryptWithPassphrase(ciphertext, passphrase)` use age's scrypt passphrase
   stanza.
-- `encryptForSshRecipient(plaintext, publicKeyLine)` encrypts to bounded
-  `ssh-ed25519` or `ssh-rsa` public lines only. It does not parse private keys
-  and cannot be mixed with PQ/hybrid recipients.
 
 Errors from invalid inputs, wrong identities/passphrases, or corrupted files are
 propagated from the upstream implementation.
+
+Additional API:
+
+- `generateHybridKeyPair()` and `generateKeyPair()` generate native hybrid
+  identities; `generateX25519KeyPair()` remains available for classical
+  compatibility.
+- `encryptForHybridRecipient()` requires a native hybrid recipient and never
+  falls back to classical encryption.
+- `encryptForSshRecipient(plaintext, publicKeyLine)` accepts an unadorned
+  `ssh-ed25519` or `ssh-rsa` public-key line (not private keys or
+  `authorized_keys` option prefixes).
+- `createTaggedV2Recipient(recipient)` adapts a tagged-v2 public recipient for
+  upstream `Encrypter` use. `encryptForRecipient()` and `encryptForRecipients()`
+  also accept same-class tagged-v2 recipients.
+- `encryptStream()` / `decryptStream()` expose bounded Web Stream operations;
+  `encodeArmor()` / `decodeArmor()` handle age ASCII armor.
+- `createAgeSeekReader()` opens a detached header plus payload source;
+  `openSeekableAge()` discovers the header in a complete-file source. See
+  [SEEK.md](SEEK.md) for authentication and source contracts.

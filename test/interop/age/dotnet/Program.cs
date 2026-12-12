@@ -7,25 +7,30 @@ try
     using var document = JsonDocument.Parse(input);
     var root = document.RootElement;
     var operation = root.GetProperty("op").GetString();
+    if (operation == "test-control")
+    {
+        RunFailureControl(root.GetProperty("mode").GetString()!);
+        return;
+    }
     object result = operation switch
     {
-        "key" => CreateKey(root),
-        "probe-hybrid" => ProbeHybridSupport(),
-        "encrypt" => Encrypt(
+        "key" => Success(CreateKey(root)),
+        "probe-hybrid" => Success(ProbeHybridSupport()),
+        "encrypt" => Success(Encrypt(
             CreateRecipient(root),
-            Convert.FromBase64String(root.GetProperty("plaintext").GetString()!)),
+            Convert.FromBase64String(root.GetProperty("plaintext").GetString()!))),
         "decrypt" => Decrypt(
             CreateIdentity(root),
             Convert.FromBase64String(root.GetProperty("ciphertext").GetString()!)),
-        "pass-encrypt" => Encrypt(
+        "pass-encrypt" => Success(Encrypt(
             AgeRecipient.FromPassphrase(root.GetProperty("passphrase").GetString()!, workFactor: 10),
-            Convert.FromBase64String(root.GetProperty("plaintext").GetString()!)),
+            Convert.FromBase64String(root.GetProperty("plaintext").GetString()!))),
         "pass-decrypt" => Decrypt(
             AgeIdentity.FromPassphrase(root.GetProperty("passphrase").GetString()!),
             Convert.FromBase64String(root.GetProperty("ciphertext").GetString()!)),
         _ => throw new ArgumentException("Unsupported bridge operation."),
     };
-    Console.Out.Write(JsonSerializer.Serialize(result));
+    Console.Out.WriteLine(JsonSerializer.Serialize(result));
 }
 catch (PlatformNotSupportedException exception)
 {
@@ -49,6 +54,16 @@ static object CreateKey(JsonElement root)
 
     var key = AgeKey.Create();
     return new { identity = key.PrivateKey, recipient = key.PublicKey };
+}
+
+static object Success(object value)
+{
+    return new { ok = true, value };
+}
+
+static object Rejection(string kind)
+{
+    return new { ok = false, error = new { kind } };
 }
 
 static object ProbeHybridSupport()
@@ -96,7 +111,44 @@ static object Decrypt(AgeIdentity identity, byte[] ciphertext)
     using (var input = new MemoryStream(ciphertext))
     using (var output = new MemoryStream())
     {
-        AgeFile.Decrypt(input, output, [identity]);
-        return new { plaintext = Convert.ToBase64String(output.ToArray()) };
+        try
+        {
+            AgeFile.Decrypt(input, output, [identity]);
+            return Success(new { plaintext = Convert.ToBase64String(output.ToArray()) });
+        }
+        catch (AgeNoIdentityMatchException)
+        {
+            return Rejection("identity_mismatch");
+        }
+        catch (AgeException)
+        {
+            return Rejection("invalid_ciphertext");
+        }
+    }
+}
+
+static void RunFailureControl(string mode)
+{
+    switch (mode)
+    {
+        case "crash":
+            Environment.Exit(73);
+            return;
+        case "timeout":
+            Thread.Sleep(TimeSpan.FromSeconds(10));
+            Console.Out.WriteLine(JsonSerializer.Serialize(Success(new { control = true })));
+            return;
+        case "invalid-json":
+            Console.Out.WriteLine("not-json");
+            return;
+        case "missing-capability":
+            Console.Out.WriteLine(JsonSerializer.Serialize(Rejection("unsupported")));
+            return;
+        case "unexpected-error":
+            Console.Out.WriteLine(JsonSerializer.Serialize(Rejection("operation_failed")));
+            return;
+        default:
+            Environment.Exit(74);
+            return;
     }
 }

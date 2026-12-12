@@ -20,14 +20,22 @@ and ML-KEM-768+X25519 bidirectional file encryption at empty, short binary,
 chunk-boundary, and multi-chunk sizes; wrong-key, tampered, and truncated
 ciphertext rejection; and official age CLI v1.4.0 X25519 and ML-KEM hybrid
 interoperability in both directions. CLI identities are piped through stdin and
-are never written to disk.
-It also checks JS↔.NET and .NET↔Rust X25519 and hybrid age profiles on all
-fixture sizes, plus
-bidirectional scrypt compatibility across all three implementations. The
+are never written to disk. Native JS↔Rust and JS↔.NET profiles compare recovered
+plaintext in both directions for every fixture: empty, short binary, exactly
+65,536 bytes, and 65,537 bytes.
+It also checks .NET↔Rust X25519 and hybrid age profiles on all fixture sizes.
+For both X25519 and hybrid recipients, JS encrypts one 65,537-byte payload to
+independent synthetic Rust and .NET peers and each peer decrypts it. The
+official age CLI also encrypts to two same-class JS identities; JS decrypts the
+same ciphertext separately with each identity.
+Scrypt interoperability exercises all six directions (each implementation
+encrypting for and decrypting from each of the other two) for those same four
+payload sizes. The
 bridge uses only stdin/stdout pipes; identity strings and passphrases are
 transient process data, never written to files or included in diagnostics.
-Scrypt interoperability uses the valid minimum shared work factor (logN 10)
-to keep this compatibility lane bounded; it is not a work-factor strength test.
+Scrypt interoperability keeps the existing valid minimum shared work factor
+(logN 10) and synthetic passphrase, so this remains a compatibility lane rather
+than a work-factor strength test.
 CI generates the npm twin from the checked-out source with pinned VaelJS before
 running this suite. For an isolated source-tree comparison, set
 `NEOTALES_AGE_MODULE` to the built `npm/age/mod.js` file URL.

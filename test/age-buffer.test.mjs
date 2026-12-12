@@ -48,14 +48,9 @@ function bech32Polymod(values) {
   return checksum >>> 0;
 }
 
-function validSyntheticTaggedRecipient() {
+function ageRecipient(prefix, publicKey) {
   const alphabet = "qpzry9x8gf2tvdw0s3jn54khce6mua7l";
-  const hrp = "age1tag";
-  // Compressed secp256r1 generator public point; this is public test material.
-  const publicKey = Buffer.from(
-    "036b17d1f2e12c4247f8bce6e563a440f277037d812deb33a0f4a13945d898c296",
-    "hex",
-  );
+  const hrp = prefix;
   const data = [];
   let accumulator = 0;
   let bits = 0;
@@ -126,13 +121,26 @@ test("Node Buffer inputs are copied exactly across asynchronous age APIs", async
   assert.equal(inspected.authenticated, false);
 });
 
-test("tagged-classical recipients are explicitly unsupported, not a mixed security label", async () => {
+test("tagged v2 recipient emits a Rust-compatible classical stanza", async () => {
   const classical = await generateX25519KeyPair();
-  const tagged = validSyntheticTaggedRecipient();
+  const generated = await crypto.subtle.generateKey(
+    { name: "ECDH", namedCurve: "P-256" },
+    true,
+    ["deriveBits"],
+  );
+  const uncompressed = new Uint8Array(await crypto.subtle.exportKey("raw", generated.publicKey));
+  const compressed = Uint8Array.from([
+    uncompressed[64] & 1 ? 3 : 2,
+    ...uncompressed.subarray(1, 33),
+  ]);
+  const tagged = ageRecipient("age1tag", compressed);
   assert.match(tagged, /^age1tag1/);
+  const file = await encryptForRecipient(new Uint8Array([1]), tagged);
+  const stanza = new TextDecoder().decode(file).match(/^-> ([^ \n]+)/m)?.[1];
+  assert.equal(stanza, "p256tagv2");
   await assert.rejects(
     encryptForRecipients(new Uint8Array([1]), [classical.recipient, tagged]),
-    (error) => error instanceof AgeError && error.code === "AGE_UNSUPPORTED_CAPABILITY",
+    (error) => error instanceof AgeError && error.code === "AGE_INVALID_INPUT",
   );
 });
 
@@ -206,4 +214,41 @@ test("seek APIs open detached and combined files with bounded absolute reads", a
     openSeekableAge(invalidLimitSource, pair.identity, { maxReadBytes: 0 }),
   );
   assert.equal(invalidLimitSource.reads.length, 0);
+});
+
+test("seek header discovery snapshots reused source buffers and opening limits", async () => {
+  const pair = await generateX25519KeyPair();
+  const plaintext = new Uint8Array([7, 17, 27, 37, 47]);
+  const encrypter = new Encrypter();
+  encrypter.addRecipient(pair.recipient);
+  const ciphertext = await encrypter.encrypt(plaintext);
+  const scratch = new Uint8Array(1);
+  let firstRead = true;
+  let markStarted;
+  let releaseFirstRead;
+  const started = new Promise((resolve) => markStarted = resolve);
+  const gate = new Promise((resolve) => releaseFirstRead = resolve);
+  const source = {
+    size: ciphertext.length,
+    async readAt(offset, length) {
+      assert.equal(length, 1);
+      if (firstRead) {
+        firstRead = false;
+        markStarted();
+        await gate;
+      }
+      scratch[0] = ciphertext[offset];
+      return scratch;
+    },
+  };
+  const limits = { maxReadBytes: 1, maxOutputBytes: 64 };
+  const opening = openSeekableAge(source, pair.identity, limits);
+  await started;
+  limits.maxReadBytes = 0;
+  limits.maxOutputBytes = 0;
+  releaseFirstRead();
+
+  const reader = await opening;
+  assert.deepEqual(await reader.readAt(0, plaintext.length), plaintext);
+  reader.dispose();
 });

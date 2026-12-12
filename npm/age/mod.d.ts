@@ -1,8 +1,17 @@
+import { Stanza } from "age-encryption";
 /** Stable capability and input errors surfaced by this wrapper. */
 export declare class AgeError extends Error {
     readonly code: "AGE_INVALID_INPUT" | "AGE_UNSUPPORTED_CAPABILITY" | "AGE_ABORTED";
     constructor(code: AgeError["code"], message: string, cause?: unknown);
 }
+/**
+ * Create the pinned upstream recipient callback for a tagged-v2 public key.
+ * Accepts `age1tag…` P-256 or `age1tagpq…` ML-KEM-768/P-256 public recipients;
+ * no tagged private identity or decryptor is exposed.
+ */
+export declare function createTaggedV2Recipient(recipient: string): {
+    wrapFileKey(fileKey: Uint8Array): Promise<Stanza[]>;
+};
 /** Offset-based view of bytes following a detached header or age file start. */
 export interface AgePayloadSource {
     /** Fixed source length in bytes; it must remain stable while the reader is open. */
@@ -97,15 +106,16 @@ export declare function encryptForHybridRecipient(plaintext: Uint8Array, recipie
     signal?: AbortSignal;
 }): Promise<Uint8Array>;
 /**
+ * Encrypt for an unadorned OpenSSH Ed25519 or RSA public key line. Plaintext is
+ * checked against the 64 MiB cap and snapshotted before asynchronous parsing.
+ * SSH identities are not accepted; SSH recipients cannot be mixed with tagged,
+ * native hybrid, or X25519 recipients through this API.
+ */
+export declare function encryptForSshRecipient(plaintext: Uint8Array, publicKeyLine: string): Promise<Uint8Array>;
+/**
  * Decrypt an age file using a native age identity.
  * Copies ciphertext before awaiting; output above `maxBytes` is rejected.
  */
-/**
- * Encrypt for an unadorned OpenSSH ssh-ed25519 or ssh-rsa public key line.
- * Copies plaintext before asynchronous work, rejects inputs over 64 MiB, and
- * supports classical age v1 recipients only.
- */
-export declare function encryptForSshRecipient(plaintext: Uint8Array, publicKeyLine: string): Promise<Uint8Array>;
 export declare function decryptWithIdentity(ciphertext: Uint8Array, identity: string, options?: {
     maxBytes?: number;
 }): Promise<Uint8Array>;

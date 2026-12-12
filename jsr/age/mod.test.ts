@@ -2,7 +2,6 @@ import {
   decryptWithIdentity,
   decryptWithPassphrase,
   encryptForRecipient,
-  encryptForSshRecipient,
   encryptWithPassphrase,
   generateX25519KeyPair,
   generateHybridKeyPair,
@@ -16,8 +15,20 @@ import {
   encryptStream,
   decryptStream,
   encryptForHybridRecipient,
+  encryptForSshRecipient,
   inspectAgeHeader,
 } from "./mod.ts";
+import { bech32, base64nopad } from "@scure/base";
+import { p256 } from "@noble/curves/nist.js";
+import {
+  AEAD_ChaCha20Poly1305,
+  KDF_HKDF_SHA256,
+  KEM_DHKEM_P256_HKDF_SHA256,
+  KEM_MLKEM768_P256,
+} from "@panva/hpke-noble";
+import { CipherSuite } from "hpke";
+import { extract } from "@noble/hashes/hkdf.js";
+import { sha256 } from "@noble/hashes/sha2.js";
 
 function assertBytesEqual(actual: Uint8Array, expected: Uint8Array): void {
   if (
@@ -27,6 +38,131 @@ function assertBytesEqual(actual: Uint8Array, expected: Uint8Array): void {
     throw new Error("byte arrays differ");
   }
 }
+
+Deno.test("tagged v2 public recipients emit Rust-compatible stanza fields and TagV2", async () => {
+  for (const [kem, hybrid, prefix, label, stanzaType] of [
+    [KEM_DHKEM_P256_HKDF_SHA256, false, "age1tag", "age-encryption.org/p256tagv2", "p256tagv2"],
+    [KEM_MLKEM768_P256, true, "age1tagpq", "age-encryption.org/mlkem768p256tagv2", "mlkem768p256tagv2"],
+  ] as const) {
+    const suite = new CipherSuite(kem, KDF_HKDF_SHA256, AEAD_ChaCha20Poly1305);
+    const pair = await suite.GenerateKeyPair(true);
+    const encoded = await suite.SerializePublicKey(pair.publicKey);
+    const key = hybrid ? encoded : p256.Point.fromBytes(encoded).toBytes(true);
+    const recipient = bech32.encode(prefix, bech32.toWords(key), false);
+    const info = new TextEncoder().encode(label);
+    const verifyFile = async (file: Uint8Array) => {
+      const lines = new TextDecoder().decode(file).split("\n");
+      const stanzaIndex = lines.findIndex((line) => line.startsWith("-> "));
+      const args = lines[stanzaIndex].split(" ");
+      if (args[1] !== stanzaType) throw new Error("wrong tagged v2 stanza type");
+      const tag = base64nopad.decode(args[2]);
+      const enc = base64nopad.decode(args[3]);
+      const tagInput = new Uint8Array(enc.length + 32);
+      tagInput.set(enc);
+      tagInput.set(sha256(key), enc.length);
+      assertBytesEqual(tag, extract(sha256, tagInput, info).subarray(0, 4));
+      const body = base64nopad.decode(lines[stanzaIndex + 1]);
+      if (body.length !== 32 || enc.length !== (hybrid ? 1153 : 65)) {
+        throw new Error("wrong Rust HPKE encapsulation or ciphertext length");
+      }
+      const restoredKey = await suite.Open(pair.privateKey, enc, body, { info });
+      if (restoredKey.length !== 16) {
+        throw new Error("HPKE did not open the tagged stanza");
+      }
+    };
+    await verifyFile(await encryptForRecipient(new Uint8Array([4, 5]), recipient));
+    const streamed = await encryptStream(
+      new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(new Uint8Array([1, 2, 3]));
+          controller.close();
+        },
+      }),
+      recipient,
+    );
+    const reader = streamed.getReader();
+    const chunks: Uint8Array[] = [];
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      chunks.push(value);
+    }
+    const fileLength = chunks.reduce((length, chunk) => length + chunk.length, 0);
+    const file = new Uint8Array(fileLength);
+    let offset = 0;
+    for (const chunk of chunks) {
+      file.set(chunk, offset);
+      offset += chunk.length;
+    }
+    await verifyFile(file);
+  }
+});
+
+Deno.test("SSH Ed25519 recipient encrypts a public synthetic RFC 8032 key", async () => {
+  const key = Uint8Array.from(
+    "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a".match(
+      /../g,
+    )!,
+    (byte) => Number.parseInt(byte, 16),
+  );
+  const kind = new TextEncoder().encode("ssh-ed25519");
+  const wire = new Uint8Array(4 + kind.length + 4 + key.length);
+  const view = new DataView(wire.buffer);
+  view.setUint32(0, kind.length);
+  wire.set(kind, 4);
+  view.setUint32(4 + kind.length, key.length);
+  wire.set(key, 8 + kind.length);
+  const line = `ssh-ed25519 ${btoa(String.fromCharCode(...wire))} public-test-key`;
+  const ciphertext = await encryptForSshRecipient(
+    new Uint8Array([4, 0, 255]),
+    line,
+  );
+  if (!new TextDecoder().decode(ciphertext).includes("-> ssh-ed25519 bbXpuA ")) {
+    throw new Error("age SSH Ed25519 stanza was not emitted");
+  }
+});
+
+Deno.test("SSH RSA recipient imports and encrypts to a public synthetic Rust fixture key", async () => {
+  const line =
+    "ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABAQC4zv3zpuRJx48i975a6JCS25CtCNny66hqentE2MPaAqxfh1jkuDh04XZkgvyIaICIy/zYMyjCGECq0OgeVJU9iCxdLJu/qvR2l4p8d+gSalftTtBHJDIPKUvzhN4u9pYixsul3bnRKQG5XJGVNRXCZ3hVaAmpjwGuXAytXUj8tCRbbcB4umvnA4EFr6vv7YrZJwvW2EzDopSOBgioMn/M0+lvDBvegDswa0LXFEV2wwGNoZf1u2XqO4TaI+GKtqxsqgPQBYkLfKaFdG85PNn9fK/OyB9Cy5+rwvdvDb8QxtC2TLmil+NH5ixhzOr0xx//JmlAXYi1rKpclcSQxvq/ public-test-key";
+  const ciphertext = await encryptForSshRecipient(
+    new Uint8Array([0, 7, 255]),
+    line,
+  );
+  if (!new TextDecoder().decode(ciphertext).includes("-> ssh-rsa ")) {
+    throw new Error("age SSH RSA stanza was not emitted");
+  }
+});
+
+Deno.test("SSH recipient rejects unsupported and malformed public lines", async () => {
+  await assertRejects(
+    () => encryptForSshRecipient(new Uint8Array([1]), "ssh-rsa not-base64"),
+    "invalid SSH public line unexpectedly accepted",
+  );
+  await assertRejects(
+    () => encryptForSshRecipient(new Uint8Array([1]), "ssh-ed448 AAAA"),
+    "unsupported SSH algorithm unexpectedly accepted",
+  );
+  await assertRejects(
+    () =>
+      encryptForSshRecipient(
+        new Uint8Array([1]),
+        'from="127.0.0.1" ssh-ed25519 AAAA comment',
+      ),
+    "authorized_keys option prefix unexpectedly accepted",
+  );
+});
+
+Deno.test("SSH encryption validates the plaintext size before recipient parsing", async () => {
+  await assertRejects(
+    () =>
+      encryptForSshRecipient(
+        new Uint8Array(64 * 1024 * 1024 + 1),
+        "not a public key",
+      ),
+    "oversized SSH plaintext was not rejected before parsing",
+  );
+});
 
 async function assertRejects(
   operation: () => Promise<unknown>,
@@ -59,80 +195,6 @@ Deno.test("age X25519 encryption round-trips arbitrary binary data", async () =>
   const ciphertext = await encryptForRecipient(plaintext, recipient);
 
   assertBytesEqual(await decryptWithIdentity(ciphertext, identity), plaintext);
-});
-
-Deno.test("SSH Ed25519 recipient encrypts a public synthetic RFC 8032 key", async () => {
-  const key = Uint8Array.from(
-    "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a".match(
-      /../g,
-    )!,
-    (byte) => Number.parseInt(byte, 16),
-  );
-  const kind = new TextEncoder().encode("ssh-ed25519");
-  const wire = new Uint8Array(4 + kind.length + 4 + key.length);
-  const view = new DataView(wire.buffer);
-  view.setUint32(0, kind.length);
-  wire.set(kind, 4);
-  view.setUint32(4 + kind.length, key.length);
-  wire.set(key, 8 + kind.length);
-  let binary = "";
-  for (const byte of wire) binary += String.fromCharCode(byte);
-  const line = `ssh-ed25519 ${btoa(binary)} public-test-key`;
-  const ciphertext = await encryptForSshRecipient(
-    new Uint8Array([4, 0, 255]),
-    line,
-  );
-  const header = new TextDecoder().decode(ciphertext);
-  // Fingerprint is SHA-256(SSH wire blob)[0..4], base64url/raw age stanza
-  // argument encoding as produced by the Rust age implementation.
-  if (!header.includes("-> ssh-ed25519 bbXpuA ")) {
-    throw new Error("age SSH Ed25519 stanza was not emitted");
-  }
-});
-
-Deno.test("SSH RSA recipient imports and encrypts to a public synthetic Rust fixture key", async () => {
-  const line =
-    "ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABAQC4zv3zpuRJx48i975a6JCS25CtCNny66hqentE2MPaAqxfh1jkuDh04XZkgvyIaICIy/zYMyjCGECq0OgeVJU9iCxdLJu/qvR2l4p8d+gSalftTtBHJDIPKUvzhN4u9pYixsul3bnRKQG5XJGVNRXCZ3hVaAmpjwGuXAytXUj8tCRbbcB4umvnA4EFr6vv7YrZJwvW2EzDopSOBgioMn/M0+lvDBvegDswa0LXFEV2wwGNoZf1u2XqO4TaI+GKtqxsqgPQBYkLfKaFdG85PNn9fK/OyB9Cy5+rwvdvDb8QxtC2TLmil+NH5ixhzOr0xx//JmlAXYi1rKpclcSQxvq/ public-test-key";
-  const ciphertext = await encryptForSshRecipient(
-    new Uint8Array([0, 7, 255]),
-    line,
-  );
-  const header = new TextDecoder().decode(ciphertext);
-  if (!header.includes("-> ssh-rsa ")) {
-    throw new Error("age SSH RSA stanza was not emitted");
-  }
-});
-
-Deno.test("SSH recipient rejects unsupported and malformed public lines", async () => {
-  await assertRejects(
-    () => encryptForSshRecipient(new Uint8Array([1]), "ssh-rsa not-base64"),
-    "invalid SSH public line unexpectedly accepted",
-  );
-  await assertRejects(
-    () => encryptForSshRecipient(new Uint8Array([1]), "ssh-ed448 AAAA"),
-    "unsupported SSH algorithm unexpectedly accepted",
-  );
-  await assertRejects(
-    () =>
-      encryptForSshRecipient(
-        new Uint8Array([1]),
-        'from="127.0.0.1" ssh-ed25519 AAAA comment',
-      ),
-    "authorized_keys option prefix unexpectedly accepted",
-  );
-});
-
-Deno.test("SSH encryption checks the 64 MiB limit before parsing the recipient", async () => {
-  try {
-    await encryptForSshRecipient(
-      new Uint8Array(64 * 1024 * 1024 + 1),
-      "not a public key",
-    );
-  } catch (error) {
-    if (error instanceof RangeError) return;
-    throw error;
-  }
-  throw new Error("oversized SSH plaintext was not rejected");
 });
 
 Deno.test("age decryption rejects wrong credentials and invalid ciphertext", async () => {
@@ -326,6 +388,32 @@ Deno.test("detached header authentication is bounded and never exposes the file 
   await assertRejects(
     () => authenticateDetachedHeader(new Uint8Array(1024 * 1024 + 1), pair.identity),
     "oversized detached header was accepted",
+  );
+});
+
+Deno.test("detached header authentication requires the matching identity and intact MAC", async () => {
+  const pair = await generateX25519KeyPair();
+  const wrongPair = await generateX25519KeyPair();
+  const file = await encryptForRecipient(new Uint8Array([6, 7]), pair.recipient);
+  const marker = file.findIndex((byte, index) =>
+    byte === 10 && file[index + 1] === 45 && file[index + 2] === 45 &&
+    file[index + 3] === 45 && file[index + 4] === 32
+  );
+  const macEnd = file.indexOf(10, marker + 1);
+  const header = file.slice(0, macEnd + 1);
+  const result = await authenticateDetachedHeader(header, pair.identity);
+  if (result.authenticated !== true || "fileKey" in result) {
+    throw new Error("matching identity did not authenticate to a status-only result");
+  }
+  await assertRejects(
+    () => authenticateDetachedHeader(header, wrongPair.identity),
+    "detached header authenticated with a different identity",
+  );
+  const tampered = header.slice();
+  tampered[tampered.length - 2] ^= 1;
+  await assertRejects(
+    () => authenticateDetachedHeader(tampered, pair.identity),
+    "tampered detached header MAC was accepted",
   );
 });
 

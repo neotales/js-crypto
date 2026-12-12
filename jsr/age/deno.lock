@@ -4,9 +4,15 @@
     "npm:@noble/ciphers@2.5.0": "2.5.0",
     "npm:@noble/curves@2.5.0": "2.5.0",
     "npm:@noble/hashes@2.5.0": "2.5.0",
-    "npm:age-encryption@0.3.1": "0.3.1"
+    "npm:@panva/hpke-noble@1.1.9": "1.1.9_hpke@1.1.10",
+    "npm:@scure/base@2.5.1": "2.5.1",
+    "npm:age-encryption@0.3.1": "0.3.1",
+    "npm:hpke@1.1.10": "1.1.10"
   },
   "npm": {
+    "@noble/ciphers@2.4.0": {
+      "integrity": "sha512-AnjFn0Jv92laAkvMrghlFZq4qQCIN/4DxFV/eooqtC2YTjB7kBeLMS2T9KJX4Dn+ZVXLOwK0lSgqDtx9gvxtiw=="
+    },
     "@noble/ciphers@2.5.0": {
       "integrity": "sha512-8GB6VZwFrAex77/Mu3UBHhoTKxod8lc0yXxoGyhhyp9uXDLBVE4LoIQCJyOcQInmU7s7GcT0jqa3Vm7aTu7Xww=="
     },
@@ -14,6 +20,12 @@
       "integrity": "sha512-vs1Az2OOTBiP4q0pwjW5aF0xp9n4MxVrmkFBxc6EKZc6ddYx5gaZiAsZoq0uRRXWbi3AT/sBqn05eRPtn1JCPw==",
       "dependencies": [
         "@noble/hashes@2.0.1"
+      ]
+    },
+    "@noble/curves@2.4.0": {
+      "integrity": "sha512-P4/62zrgfH33CneE3Dn4WhJVA22YUU0eR51wKIan4NVRvwsA0YnPTwWGpNbpuacSujmSFLvyzpyuR30+fbq2Ew==",
+      "dependencies": [
+        "@noble/hashes@2.4.0"
       ]
     },
     "@noble/curves@2.5.0": {
@@ -25,6 +37,9 @@
     "@noble/hashes@2.0.1": {
       "integrity": "sha512-XlOlEbQcE9fmuXxrVTXCTlG2nlRXa9Rj3rr5Ue/+tX+nmkgbX720YHh0VR3hBF9xDvwnb8D2shVGOwNx+ulArw=="
     },
+    "@noble/hashes@2.4.0": {
+      "integrity": "sha512-X5XaVWZIBCT7HHZGm5I7ZQXDwLG+bGXuSrMQAW+7Zvl87h1kmc1ZB1VSRJcpUfoUrGQp4Fkoxm5kZ+Ms+aW+eA=="
+    },
     "@noble/hashes@2.5.0": {
       "integrity": "sha512-SJV8dKyHXdSX3YveupF9LGoP5fzCZVsB0uC9m30zc0b3/K6yElQq4VKAaCnw06yr2/sznoE7FrBBFRVtiUi7nA=="
     },
@@ -35,18 +50,39 @@
         "@noble/hashes@2.0.1"
       ]
     },
+    "@noble/post-quantum@0.7.1": {
+      "integrity": "sha512-+P9981IiAnVh+rmcubozzVwrEy3XsN/tMhTnvsjV9VDaYpOnNCqWqKo2FLWxbu92YHfjGIlE5XnW175UK+ln+Q==",
+      "dependencies": [
+        "@noble/ciphers@2.4.0",
+        "@noble/curves@2.4.0",
+        "@noble/hashes@2.4.0"
+      ]
+    },
+    "@panva/hpke-noble@1.1.9_hpke@1.1.10": {
+      "integrity": "sha512-vTMUasUY5oN6UAtkbfEYH8FTBrPsmkYNrpyFpuaqA/SQmFQPc8+uDFNQJzNKDw9nTdbAIHrIEiKmde7j6BlBQA==",
+      "dependencies": [
+        "@noble/ciphers@2.5.0",
+        "@noble/curves@2.5.0",
+        "@noble/hashes@2.5.0",
+        "@noble/post-quantum@0.7.1",
+        "hpke"
+      ]
+    },
     "@scure/base@2.5.1": {
       "integrity": "sha512-pi38Cjk4fPUzffos11L3gf7w5WQMcY1PUG96T7FNb7OOdUxpvJaKg/SCSU/O8xaDqoJdcfDj1w3bz75wYW6fqQ=="
     },
     "age-encryption@0.3.1": {
       "integrity": "sha512-bYgd7lxM7tEANmb9bXf7xTFB3Qpq+JGKinVSdFh5MV+t2fJJZSTdKhWkvXTFJQGysZd+K9Dt3F+n+4DKazXlnQ==",
       "dependencies": [
-        "@noble/ciphers",
+        "@noble/ciphers@2.5.0",
         "@noble/curves@2.5.0",
         "@noble/hashes@2.5.0",
-        "@noble/post-quantum",
+        "@noble/post-quantum@0.5.4",
         "@scure/base"
       ]
+    },
+    "hpke@1.1.10": {
+      "integrity": "sha512-7jncBw+ZrgPtUt9CTe70sghBMggZQ1EwcIY32pwBuvRG7FMmBwmFzRUEfDEAOHnCVMafLKnW0D383USoTo5ukA=="
     }
   },
   "workspace": {
@@ -54,7 +90,10 @@
       "npm:@noble/ciphers@2.5.0",
       "npm:@noble/curves@2.5.0",
       "npm:@noble/hashes@2.5.0",
-      "npm:age-encryption@0.3.1"
+      "npm:@panva/hpke-noble@1.1.9",
+      "npm:@scure/base@2.5.1",
+      "npm:age-encryption@0.3.1",
+      "npm:hpke@1.1.10"
     ]
   }
 }
