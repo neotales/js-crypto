@@ -21,7 +21,15 @@ returned as nonextractable keypairs; alternatively, callers may supply a
 public key. CSR issuance verifies proof of possession but takes the subject and
 all extensions from the caller's explicit issuance options; it never copies
 CSR-requested extensions as authorization. Issuance supports intermediate CA
-path length, DNS/IP SAN, key usage and EKU. It is not a general PKIX path
+path length, DNS/IP SAN, key usage, EKU, Authority Information Access OCSP and
+CA Issuers URI locations, certificate policy OIDs, and custom DER extensions.
+AIA locations are encoded only; they are never fetched. Policy qualifiers are
+not supported. Custom extensions cannot replace builder-managed extension OIDs,
+must have unique OIDs and exactly one complete DER value, and are limited to
+100 values of at most 1 MiB each. URI values must be non-empty ASCII; OIDs are
+dotted-decimal and limited to 128 characters. These extensions are carried into
+both generated certificates and CSRs, and CSR extensions remain untrusted
+requests rather than issuance authorization. It is not a general PKIX path
 validator or a production CA: callers must protect their issuer signing key
 and make their own authorization and trust decisions. Supported key
 algorithms depend on the active Web Crypto provider; ECDSA P-384/P-521 and
@@ -89,7 +97,9 @@ Tests use inline, synthetic public certificate data and need no filesystem
 permission or private key. They cover metadata reads, PEM/DER conversion,
 subarray handling, hashing, malformed inputs, synthetic certificate/CSR
 generation, intermediate issuance, extension inspection and signature
-verification. They do not validate certificate trust.
+verification. They do not validate certificate trust. A synthetic certificate
+and CSR carrying AIA, policy, and custom extensions were also inspected
+independently with OpenSSL's `x509 -text` and `req -text` commands.
 
 ## OpenSSH certificates
 

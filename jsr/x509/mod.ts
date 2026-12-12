@@ -2,6 +2,7 @@ import "reflect-metadata";
 import {
   BasicConstraintsExtension,
   ExtendedKeyUsageExtension,
+  Extension,
   KeyUsageFlags,
   KeyUsagesExtension,
   Pkcs10CertificateRequest,
@@ -9,7 +10,6 @@ import {
   SubjectAlternativeNameExtension,
   X509Certificate,
   X509CertificateGenerator,
-  type Extension,
   type JsonGeneralNames,
 } from "@peculiar/x509";
 
@@ -67,12 +67,171 @@ export interface CertificateRequestOptions extends SyntheticKeyOptions {
   keyUsages?: number;
   /** Extended key usage OIDs. */
   extendedKeyUsages?: readonly string[];
+  /** OCSP responder URI access locations for the Authority Information Access extension. */
+  ocspUrls?: readonly string[];
+  /** CA issuer certificate URI access locations for Authority Information Access. */
+  caIssuerUrls?: readonly string[];
+  /** Certificate policy OIDs. Policy qualifiers are not supported. */
+  certificatePolicies?: readonly string[];
+  /** At most 100 custom extensions, each with a unique non-reserved OID and one DER value <= 1 MiB. */
+  extraExtensions?: readonly DerExtensionInput[];
+}
+
+/** One custom X.509 extension; `value` is copied and encoded unchanged inside extnValue. */
+export interface DerExtensionInput {
+  oid: string;
+  critical?: boolean;
+  value: Uint8Array;
 }
 
 const MAX_SUBJECT_LENGTH = 4096;
 const MAX_SAN_COUNT = 100;
 const MAX_EKU_COUNT = 100;
 const MAX_OID_LENGTH = 128;
+const MAX_EXTENSION_ITEMS = 100;
+const MAX_CUSTOM_EXTENSION_BYTES = 1024 * 1024;
+const RESERVED_EXTENSION_OIDS = new Set([
+  "2.5.29.19",
+  "2.5.29.15",
+  "2.5.29.37",
+  "2.5.29.17",
+  "1.3.6.1.5.5.7.1.1",
+  "2.5.29.32",
+  "2.5.29.14",
+  "2.5.29.35",
+]);
+
+function derLength(length: number): Uint8Array {
+  if (length < 128) return Uint8Array.of(length);
+  const bytes: number[] = [];
+  for (let rest = length; rest > 0; rest = Math.floor(rest / 256)) bytes.unshift(rest & 0xff);
+  return Uint8Array.of(0x80 | bytes.length, ...bytes);
+}
+
+function derTlv(tag: number, content: Uint8Array): Uint8Array {
+  const length = derLength(content.length);
+  const output = new Uint8Array(1 + length.length + content.length);
+  output[0] = tag;
+  output.set(length, 1);
+  output.set(content, 1 + length.length);
+  return output;
+}
+
+function derSequence(items: readonly Uint8Array[]): Uint8Array {
+  return derTlv(0x30, concat(items));
+}
+
+function ownedArrayBuffer(bytes: Uint8Array): ArrayBuffer {
+  return Uint8Array.from(bytes).buffer as ArrayBuffer;
+}
+
+function concat(items: readonly Uint8Array[]): Uint8Array {
+  const output = new Uint8Array(items.reduce((length, item) => length + item.length, 0));
+  let offset = 0;
+  for (const item of items) {
+    output.set(item, offset);
+    offset += item.length;
+  }
+  return output;
+}
+
+function oidDer(oid: string): Uint8Array {
+  if (oid.length > MAX_OID_LENGTH) throw new RangeError("Extension OID is too long");
+  const parts = oid.split(".");
+  if (parts.length < 2 || parts.some((part) =>
+    !/^(?:0|[1-9]\d*)$/u.test(part) || !Number.isSafeInteger(Number(part))
+  )) throw new TypeError("Extension OID must be a dotted-decimal object identifier");
+  const arcs = parts.map(Number);
+  if (arcs[0] > 2 || (arcs[0] < 2 && arcs[1] >= 40)) {
+    throw new TypeError("Extension OID has invalid leading arcs");
+  }
+  const bytes: number[] = [];
+  const encodeArc = (value: number) => {
+    const arc: number[] = [value & 0x7f];
+    for (value = Math.floor(value / 128); value > 0; value = Math.floor(value / 128)) {
+      arc.unshift((value & 0x7f) | 0x80);
+    }
+    bytes.push(...arc);
+  };
+  encodeArc(arcs[0] * 40 + arcs[1]);
+  for (const arc of arcs.slice(2)) encodeArc(arc);
+  return derTlv(0x06, Uint8Array.from(bytes));
+}
+
+function extensionValue(options: CertificateRequestOptions): Extension[] {
+  const result: Extension[] = [];
+  const ocsp = options.ocspUrls ?? [];
+  const issuers = options.caIssuerUrls ?? [];
+  const policies = options.certificatePolicies ?? [];
+  const custom = options.extraExtensions ?? [];
+  if (ocsp.length + issuers.length > MAX_EXTENSION_ITEMS || policies.length > MAX_EXTENSION_ITEMS ||
+    custom.length > MAX_EXTENSION_ITEMS) {
+    throw new RangeError(`An extension collection may contain at most ${MAX_EXTENSION_ITEMS} entries`);
+  }
+  if ([...ocsp, ...issuers].some((url) => !url || !/^[\x00-\x7f]+$/u.test(url))) {
+    throw new TypeError("AIA URI values must be non-empty ASCII strings");
+  }
+  if (ocsp.length || issuers.length) {
+    const descriptions = [
+      ...ocsp.map((url) => ["1.3.6.1.5.5.7.48.1", url] as const),
+      ...issuers.map((url) => ["1.3.6.1.5.5.7.48.2", url] as const),
+    ].map(([method, url]) => derSequence([oidDer(method), derTlv(0x86, new TextEncoder().encode(url))]));
+    result.push(new Extension("1.3.6.1.5.5.7.1.1", false, ownedArrayBuffer(derSequence(descriptions))));
+  }
+  if (policies.length) {
+    if (policies.some((oid) => !isValidOid(oid))) {
+      throw new TypeError("Each certificate policy must be a dotted-decimal object identifier of at most 128 characters");
+    }
+    result.push(new Extension("2.5.29.32", false, ownedArrayBuffer(derSequence(policies.map((oid) => derSequence([oidDer(oid)]))))));
+  }
+  const customOids = new Set<string>();
+  for (const item of custom) {
+    oidDer(item.oid);
+    if (RESERVED_EXTENSION_OIDS.has(item.oid)) throw new TypeError("Custom extension OID is reserved by the certificate builder");
+    if (customOids.has(item.oid)) throw new TypeError("Custom extension OIDs must be unique");
+    customOids.add(item.oid);
+    if (item.value.length === 0 || item.value.length > MAX_CUSTOM_EXTENSION_BYTES) {
+      throw new RangeError(`Custom extension DER values must contain 1 to ${MAX_CUSTOM_EXTENSION_BYTES} bytes`);
+    }
+    validateSingleDerValue(item.value);
+    result.push(new Extension(item.oid, item.critical ?? false, ownedArrayBuffer(item.value)));
+  }
+  const known = new Set<string>();
+  for (const extension of result) {
+    if (known.has(extension.type)) throw new TypeError("Duplicate extension OID");
+    known.add(extension.type);
+  }
+  return result;
+}
+
+function isValidOid(oid: string): boolean {
+  try {
+    oidDer(oid);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function validateSingleDerValue(value: Uint8Array): void {
+  if (value.length < 2) throw new TypeError("Custom extension value must contain one complete DER value");
+  const firstLength = value[1];
+  let headerLength = 2;
+  let contentLength = firstLength;
+  if (firstLength & 0x80) {
+    const lengthBytes = firstLength & 0x7f;
+    if (!lengthBytes || lengthBytes > 4 || value.length < 2 + lengthBytes || value[2] === 0) {
+      throw new TypeError("Custom extension value must contain one complete DER value");
+    }
+    headerLength += lengthBytes;
+    contentLength = 0;
+    for (let index = 2; index < headerLength; index++) contentLength = contentLength * 256 + value[index];
+    if (contentLength < 128) throw new TypeError("Custom extension value is not canonical DER");
+  }
+  if (headerLength + contentLength !== value.length) {
+    throw new TypeError("Custom extension value must contain exactly one complete DER value");
+  }
+}
 
 /** Certificate lifetime and identity options. */
 export interface CertificateOptions extends CertificateRequestOptions {
@@ -144,6 +303,7 @@ function validateRequestExtensions(options: CertificateRequestOptions): void {
   )) {
     throw new TypeError("Each EKU must be a dotted-decimal object identifier of at most 128 characters");
   }
+  extensionValue(options);
 }
 
 function algorithmParams(algorithm: CertificateAlgorithm): EcKeyGenParams | RsaHashedKeyGenParams | Algorithm {
@@ -198,7 +358,7 @@ async function createKeyPair(algorithm: CertificateAlgorithm): Promise<CryptoKey
 }
 
 function requestExtensions(options: CertificateRequestOptions): Extension[] {
-  const extensions: Extension[] = [];
+  const extensions: Extension[] = extensionValue(options);
   if (options.dnsNames?.length || options.ipAddresses?.length) {
     const names: JsonGeneralNames = [
       ...(options.dnsNames ?? []).map((value) => ({ type: "dns" as const, value })),
@@ -214,7 +374,7 @@ function requestExtensions(options: CertificateRequestOptions): Extension[] {
 }
 
 function subjectIdentityExtensions(options: CertificateRequestOptions): Extension[] {
-  const extensions: Extension[] = [];
+  const extensions: Extension[] = extensionValue(options);
   if (options.dnsNames?.length || options.ipAddresses?.length) {
     const names: JsonGeneralNames = [
       ...(options.dnsNames ?? []).map((value) => ({ type: "dns" as const, value })),

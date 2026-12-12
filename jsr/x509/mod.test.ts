@@ -203,6 +203,55 @@ Deno.test("preserves requested extensions on intermediate certificates and forbi
   assert(keyCertSignRejected, "A leaf certificate accepted keyCertSign usage");
 });
 
+Deno.test("encodes AIA, policy OIDs, and custom DER extensions in certificate and CSR", async () => {
+  const options = {
+    subject: "CN=extensions.synthetic.test",
+    ocspUrls: ["http://ocsp.synthetic.test/status"],
+    caIssuerUrls: ["http://ca.synthetic.test/issuer.der"],
+    certificatePolicies: ["1.3.6.1.4.1.55555.1"],
+    extraExtensions: [{
+      oid: "1.3.6.1.4.1.55555.2",
+      critical: true,
+      value: Uint8Array.of(0x04, 0x03, 0x61, 0x62, 0x63),
+    }],
+  };
+  const authority = await createCertificateAuthority({ ...options, validityMs: 60 * 60 * 1000 });
+  const certificateExtensions = inspectCertificateExtensions(authority.certificate);
+  assert(certificateExtensions.some(({ oid }) => oid === "1.3.6.1.5.5.7.1.1"), "AIA extension missing");
+  assert(certificateExtensions.some(({ oid }) => oid === "2.5.29.32"), "Certificate policies extension missing");
+  assert(certificateExtensions.some(({ oid, critical }) => oid === "1.3.6.1.4.1.55555.2" && critical), "Custom critical extension missing");
+  const { request } = await createCertificateRequest(options);
+  assert(await verifyCertificateRequest(request), "CSR signature failed");
+  assert(request.toString("pem").includes("CERTIFICATE REQUEST"), "CSR PEM could not be exported");
+});
+
+Deno.test("rejects reserved, duplicate, malformed, and oversized extension inputs", async () => {
+  const base = { subject: "CN=invalid.extensions.synthetic.test" };
+  const attempts: Array<() => Promise<unknown>> = [
+    () => createCertificateAuthority({ ...base, extraExtensions: [{ oid: "2.5.29.17", value: Uint8Array.of(0x05, 0x00) }] }),
+    () => createCertificateAuthority({ ...base, extraExtensions: [
+      { oid: "1.3.6.1.4.1.55555.4", value: Uint8Array.of(0x05, 0x00) },
+      { oid: "1.3.6.1.4.1.55555.4", value: Uint8Array.of(0x05, 0x00) },
+    ] }),
+    () => createCertificateAuthority({ ...base, certificatePolicies: ["1.40.1"] }),
+    () => createCertificateAuthority({ ...base, ocspUrls: [""] }),
+    () => createCertificateAuthority({ ...base, extraExtensions: [{ oid: "1.3.6.1.4.1.55555.5", value: Uint8Array.of(0x04, 0x01, 0x61, 0x00) }] }),
+    () => createCertificateAuthority({ ...base, extraExtensions: [{
+      oid: "1.3.6.1.4.1.55555.6",
+      value: new Uint8Array(1024 * 1024 + 1),
+    }] }),
+  ];
+  for (const attempt of attempts) {
+    let rejected = false;
+    try {
+      await attempt();
+    } catch {
+      rejected = true;
+    }
+    assert(rejected, "Invalid extension input was accepted");
+  }
+});
+
 Deno.test("defaults an RSA issuer to an RSA leaf key and preserves the returned keypair contract", async () => {
   const authority = await createCertificateAuthority({
     subject: "CN=RSA synthetic CA",
