@@ -66,6 +66,7 @@ by runtimes and callers.
 | KeePassXC | KeePassXC CLI 2.8.0 and generated public JS npm artifact | JS-created KDBX 4.1 AES-CBC/GZip/AES-KDF opened by KeePassXC; KeePassXC-created KDBX 3.1 AES-KDF database edited through the explicit legacy JS API and reopened by KeePassXC | Other KeePassXC versions/profiles; arbitrary databases or credentials |
 | OTP | JS, pinned Rust `rs-keepass`, and pinned .NET | RFC 4226 HOTP and RFC 6238 TOTP profiles across all six writer-reader directions (12 checks); canonical URI and code agreement | Fields outside the shared profile, broader URI equivalence, real account secrets |
 | X.509 | JS, pinned Rust `rs-x509`, OpenSSL, and .NET | Synthetic certificates/CSRs, signatures, selected extensions, explicitly rooted chain checks, and negative controls | Broad PKIX policy, system trust, revocation, or production certificate compatibility |
+| PQ certificate encoding/signatures | Generated public JS npm x509 API and RustCrypto `ml-dsa` | RustCrypto ML-DSA-44 signs/verifies synthetic certificates; JS parses/verifies Rust output and issues an ML-DSA-signed ML-KEM-768 leaf; Rust checks parameter-absent OIDs and key length | Certificate-chain validation, trust, general certificate parsing, or broad PQ interoperability |
 | SSH certificates | JS and pinned Rust verifier | Listed Ed25519, RSA/SHA-2, ECDSA, ML-DSA, and two hybrid profiles; signature and policy negatives | DSA, security-key certificates, unlisted composites, SSH authentication |
 | SSH certificate wire | JS and pinned Rust codec | Exact bytes for the legacy two-field certificate representation | RFC 6187 interoperability or chain/OCSP validation |
 
@@ -200,6 +201,22 @@ npm ci
 npm run build
 vjs --no-allow-remote --no-npm test/interop/x509/run.vts
 ```
+
+The separate PQ certificate peer uses the generated public `npm/x509/mod.js`
+API for JS certificate operations and independent RustCrypto `ml-dsa` signing
+and verification. The pinned `rs-x509` dependency supplies canonical OID and
+AlgorithmIdentifier constants; the narrow Rust harness performs the DER field
+extraction needed for this fixed profile, not general certificate parsing.
+From the repository root, after building the npm twin:
+
+```sh
+npm ci
+npm run build
+node --test test/interop/pq/interop.test.mjs
+```
+
+See [`test/interop/pq/README.md`](../test/interop/pq/README.md) for the exact
+scope, pins, and cleanup behavior.
 
 The SSH certificate verifier comparison is:
 
