@@ -1,7 +1,7 @@
 {
   "name": "@neotales/keepass",
   "version": "0.0.0-alpha.0",
-  "description": "Bounded KDBX4 header inspection and standalone HOTP/TOTP helpers",
+  "description": "KDBX inspection, editing, and standalone HOTP/TOTP helpers",
   "type": "module",
   "module": "./mod.js",
   "types": "./mod.d.ts",
@@ -10,6 +10,9 @@
       "types": "./mod.d.ts",
       "import": "./mod.js"
     }
+  },
+  "dependencies": {
+    "@neotales/crypto": "0.0.0-alpha.0"
   },
   "files": [
     "**/*.js",

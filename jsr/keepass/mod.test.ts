@@ -1,15 +1,23 @@
 import { KdbxHeaderError, readKdbx4Header } from "./mod.ts";
 
 function assertEquals(actual: unknown, expected: unknown): void {
-  if (actual !== expected) throw new Error(`Expected ${String(expected)}, got ${String(actual)}`);
+  if (actual !== expected) {
+    throw new Error(`Expected ${String(expected)}, got ${String(actual)}`);
+  }
 }
 
-function assertThrows(action: () => unknown, code: KdbxHeaderError["code"], message: string): void {
+function assertThrows(
+  action: () => unknown,
+  code: KdbxHeaderError["code"],
+  message: string,
+): void {
   try {
     action();
   } catch (error) {
-    if (error instanceof KdbxHeaderError && error.code === code &&
-      error.message.toLowerCase().includes(message)) return;
+    if (
+      error instanceof KdbxHeaderError && error.code === code &&
+      error.message.toLowerCase().includes(message)
+    ) return;
     throw new Error("Unexpected error from malformed KDBX header");
   }
   throw new Error("Expected malformed KDBX header to be rejected");

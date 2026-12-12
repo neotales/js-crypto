@@ -45,7 +45,11 @@ for (const area of areas) {
   if (readTextFileSync(`npm/${area}/LICENSE.md`) !== readTextFileSync(`jsr/${area}/LICENSE.md`)) {
     throw new Error(`${area}: npm license notice does not mirror the applicable source license`);
   }
-  const expectedDependencies = packageDependencies(source.imports, localSiblings);
+  const expectedDependencies = packageDependencies(
+    source.imports,
+    localSiblings,
+    area === "keepass" ? ["@neotales/crypto"] : [],
+  );
   if (JSON.stringify(twin.dependencies ?? {}) !== JSON.stringify(expectedDependencies)) {
     throw new Error(`${area}: npm dependencies do not match the pinned Deno imports`);
   }

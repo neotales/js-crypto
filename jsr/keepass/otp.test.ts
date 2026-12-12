@@ -6,7 +6,7 @@ import {
   OtpError,
   parseOtpUri,
   totp,
-} from "./mod.ts";
+} from "./otp.ts";
 
 Deno.test("HOTP matches RFC 4226 Appendix D vectors", async () => {
   const secret = new TextEncoder().encode("12345678901234567890");
@@ -83,7 +83,7 @@ Deno.test("TOTP matches RFC 6238 Appendix B SHA-1, SHA-256, and SHA-512 vectors"
 Deno.test("Base32 encoding and otpauth URI round-trip validated fields", () => {
   const secret = new TextEncoder().encode("1234567890");
   assertEquals(encodeOtpSecret(secret), "GEZDGNBVGY3TQOJQ");
-  assertBytes(decodeOtpSecret("gezdgnbvgy3tqojq===="), secret);
+  assertBytes(decodeOtpSecret("gezdgnbvgy3tqojq"), secret);
   const uri = formatOtpUri({
     type: "totp",
     secret: "GEZDGNBVGY3TQOJQ",
@@ -92,6 +92,7 @@ Deno.test("Base32 encoding and otpauth URI round-trip validated fields", () => {
     algorithm: "SHA256",
     digits: 8,
     period: 45,
+    image: "https://example.test/icon.png",
   });
   const parsed = parseOtpUri(uri);
   assertEquals(parsed.type, "totp");
@@ -101,6 +102,118 @@ Deno.test("Base32 encoding and otpauth URI round-trip validated fields", () => {
   assertEquals(parsed.algorithm, "SHA256");
   assertEquals(parsed.digits, 8);
   assertEquals(parsed.period, 45);
+  assertEquals(parsed.image, "https://example.test/icon.png");
+});
+
+Deno.test("otpauth labels preserve colons in issuer and account asymmetrically", () => {
+  for (
+    const otp of [
+      {
+        type: "totp" as const,
+        secret: "GEZDGNBVGY3TQOJQ",
+        label: "team:alice",
+      },
+      {
+        type: "totp" as const,
+        secret: "GEZDGNBVGY3TQOJQ",
+        label: "team:alice",
+        issuer: "Issuer:Division",
+      },
+    ]
+  ) {
+    const uri = formatOtpUri(otp);
+    const parsed = parseOtpUri(uri);
+    assertEquals(parsed.label, otp.label);
+    assertEquals(parsed.issuer, otp.issuer);
+  }
+});
+
+Deno.test("otpauth enforces type-specific fields and exact Base32 padding", () => {
+  const secret = "GEZDGNBVGY3TQOJQ";
+  assertThrows(
+    () =>
+      formatOtpUri({
+        type: "hotp",
+        secret,
+        label: "account",
+        counter: 1n,
+        period: 30,
+      }),
+    "INVALID_INPUT",
+  );
+  assertThrows(
+    () =>
+      parseOtpUri(
+        `otpauth://hotp/account?secret=${secret}&counter=1&period=30`,
+      ),
+    "INVALID_URI",
+  );
+  assertThrows(
+    () =>
+      formatOtpUri({
+        type: "totp",
+        secret,
+        label: "account",
+        counter: 1n,
+      }),
+    "INVALID_INPUT",
+  );
+  assertThrows(
+    () => parseOtpUri(`otpauth://totp/account?secret=${secret}&counter=1`),
+    "INVALID_URI",
+  );
+  assertThrows(
+    () => parseOtpUri(`otpauth://totp/Issuer:account:part?secret=${secret}`),
+    "INVALID_URI",
+  );
+  assertThrows(() => decodeOtpSecret("MY="), "INVALID_INPUT");
+  assertThrows(() => decodeOtpSecret("MY====="), "INVALID_INPUT");
+  assertBytes(decodeOtpSecret("MY======"), Uint8Array.of(102));
+  assertThrows(() => decodeOtpSecret("MFRGGZDFMZTWQ=="), "INVALID_INPUT");
+  assertBytes(
+    decodeOtpSecret("MFRG GZDF MZTW Q==="),
+    new TextEncoder().encode("abcdefgh"),
+  );
+});
+
+Deno.test("Steam URI profile remains portable TOTP metadata and encoding", async () => {
+  const uri = formatOtpUri({
+    type: "totp",
+    secret: "GEZDGNBVGY3TQOJQ",
+    label: "account",
+    issuer: "Steam",
+    encoder: "steam",
+  });
+  const parsed = parseOtpUri(uri);
+  assertEquals(parsed.encoder, "steam");
+  const code = await totp(decodeOtpSecret(parsed.secret), 59_000, {
+    encoder: "steam",
+  });
+  assertEquals(code.length, 5);
+  assertEquals(
+    [...code].every((character) =>
+      "23456789BCDFGHJKMNPQRTVWXY".includes(character)
+    ),
+    true,
+  );
+  assertThrows(
+    () =>
+      parseOtpUri(
+        `otpauth://hotp/Steam:account?secret=${parsed.secret}&counter=1&encoder=steam`,
+      ),
+    "INVALID_URI",
+  );
+  assertEquals(
+    await totp(decodeOtpSecret(parsed.secret), 59_000, {
+      encoder: "steam",
+      digits: 5,
+    }).then((value) => value.length),
+    5,
+  );
+  await assertRejects(
+    hotp(decodeOtpSecret(parsed.secret), 1n, { digits: 5 }),
+    "INVALID_INPUT",
+  );
 });
 
 Deno.test("HOTP URI requires a bounded counter; malformed values never echo input", () => {
@@ -138,6 +251,18 @@ function assertBytes(actual: Uint8Array, expected: Uint8Array): void {
 function assertThrows(action: () => unknown, code: OtpError["code"]): void {
   try {
     action();
+  } catch (error) {
+    if (error instanceof OtpError && error.code === code) return;
+    throw new Error("Unexpected error type.");
+  }
+  throw new Error("Expected invalid input to be rejected.");
+}
+async function assertRejects(
+  operation: Promise<unknown>,
+  code: OtpError["code"],
+): Promise<void> {
+  try {
+    await operation;
   } catch (error) {
     if (error instanceof OtpError && error.code === code) return;
     throw new Error("Unexpected error type.");

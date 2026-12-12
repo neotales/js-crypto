@@ -1,0 +1,10 @@
+[package]
+name = "x509-interop-rust"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+neotales-x509 = { git = "https://github.com/neotales/rs-x509", rev = "8ddc9b082da22f0bcc15a838741e141a5ee94fc5" }
+x509-parser = { version = "=0.18.1", features = ["verify"] }
+time = "0.3"

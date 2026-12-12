@@ -2,7 +2,6 @@
 export type OuterCipher = "aes-256-cbc" | "chacha20";
 /** Supported KDBX4 key derivation function identifiers. */
 export type KdfKind = "aes-kdf" | "argon2d" | "argon2id";
-export * from "./otp.ts";
 /** Parsed public KDBX4 file header metadata; contains no decrypted database data. */
 export interface Kdbx4Header {
     readonly version: "4.0" | "4.1";
@@ -24,10 +23,26 @@ export declare class KdbxHeaderError extends Error {
  *
  * This does not authenticate, decrypt, or validate the encrypted payload and
  * must not be used as evidence that a file is safe or that a password is valid.
- * At most 1 MiB of header bytes (including the signature and version) and 64
- * fields are parsed. This is not a limit on the total input/file size; bytes
- * after the header are not inspected or copied. Malformed/unsupported headers
- * fail with
+ * The header is limited to 1 MiB and 64 fields; the rest of a larger file is
+ * not read or copied. Malformed/unsupported headers fail with
  * {@link KdbxHeaderError}.
  */
 export declare function readKdbx4Header(input: Uint8Array): Kdbx4Header;
+export { Database, MergeStrategy } from "./database.ts";
+export { BinaryPool, CustomData, CustomIcon, DeletedObject, Entry, Field, Group, Metadata, } from "./metadata.ts";
+export type { Attachment, AutoType, AutoTypeAssociation, KeePassTimes, } from "./metadata.ts";
+export { PathComparison, PathError, PathOptions } from "./path.ts";
+export { entriesByPath, findEntryByPath, findGroupByPath } from "./path.ts";
+export { KeePassColor, KeePassTimestamp, KeePassUuid } from "./primitives.ts";
+export { VariantDictionary } from "./variant_dictionary.ts";
+export { KeePassError } from "./errors.ts";
+export { DEFAULT_LIMITS, resolveLimits } from "./limits.ts";
+export type { KeePassLimits } from "./limits.ts";
+export { ProtectedValue } from "./secrets.ts";
+export { createInnerStream, InnerRandomStream } from "./inner_stream.ts";
+export type { InnerStreamId } from "./inner_stream.ts";
+export { decodeOtpSecret, encodeOtpSecret, formatOtpUri, hotp, OtpError, parseOtpUri, totp, } from "./otp.ts";
+export type { OtpAlgorithm, OtpOptions, OtpUri, TotpOptions } from "./otp.ts";
+export { exportSemanticXml, exportXml, importXml, parseSemanticDocument, parseSemanticXml, } from "./xml.ts";
+export type { SemanticDatabase, SemanticEntry, SemanticGroup, SemanticMeta, SemanticXmlOptions, } from "./xml.ts";
+export { databaseToSemantic, semanticToDatabase } from "./xml/model_codec.ts";

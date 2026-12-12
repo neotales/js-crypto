@@ -1,0 +1,26 @@
+{
+  "compilerOptions": {
+    "baseUrl": ".",
+    "declaration": true,
+    "ignoreDeprecations": "6.0",
+    "module": "ES2022",
+    "moduleResolution": "bundler",
+    "outDir": "npm",
+    "paths": {
+      "@neotales/crypto": [
+        "jsr/crypto/mod.ts"
+      ]
+    },
+    "rewriteRelativeImportExtensions": true,
+    "rootDir": "jsr",
+    "skipLibCheck": true,
+    "strict": true,
+    "target": "ES2022"
+  },
+  "files": [
+    "jsr/crypto/mod.ts",
+    "jsr/age/mod.ts",
+    "jsr/keepass/mod.ts",
+    "jsr/x509/mod.ts"
+  ]
+}

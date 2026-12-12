@@ -6,10 +6,12 @@ build output and package metadata. Each area has the same path under both roots.
 Keep all eight package versions at `0.0.0-alpha.0` until a separately authorized
 release plan.
 
-`keepass` is bounded public KDBX4 header metadata inspection only; it does not
-decrypt or authenticate databases. `x509` reads public certificate metadata and
-converts/hashes encodings; it does not establish certificate trust. Neither
-package includes credential sources or system integrations.
+`keepass` exposes bounded KDBX inspection, in-memory XML document modeling, and
+format-scoped framing helpers; it does not perform password authentication,
+decrypt encrypted database payloads, or save encrypted KDBX files. `x509` reads
+public certificate metadata and converts/hashes encodings; it does not establish
+certificate trust. Neither package includes credential sources or system
+integrations.
 
 Use VaelJS (`vjs`) for new repo scripts and validation. Run
 `vjs eng/check-packages.vts`,

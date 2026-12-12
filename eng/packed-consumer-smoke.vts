@@ -1,0 +1,139 @@
+import { cmd } from "vael:exec";
+import {
+  cwd,
+  ensureDirSync,
+  isfileSync,
+  mkdtempSync,
+  rmSync,
+  writeTextFileSync,
+} from "vael:fs";
+import { join } from "vael:path";
+
+const root = cwd();
+const buildDirectory = join(root, ".build");
+ensureDirSync(buildDirectory);
+const consumer = mkdtempSync({
+  dir: buildDirectory,
+  prefix: "packed-consumer-",
+});
+const packDirectory = join(consumer, "packs");
+ensureDirSync(packDirectory);
+
+function run(args: string[], directory: string) {
+  return cmd(args[0]).args(args.slice(1)).cwd(directory).timeout(120_000)
+    .execSync().validate();
+}
+
+try {
+  const packages = ["crypto", "keepass"] as const;
+  for (const name of packages) {
+    const result = run([
+      "npm",
+      "pack",
+      "--json",
+      "--pack-destination",
+      packDirectory,
+      join(root, "npm", name),
+    ], root);
+    const details = JSON.parse(result.text()) as Array<{
+      files: Array<{ path: string }>;
+    }>;
+    const files = details[0]?.files.map(({ path }) => path) ?? [];
+    if (files.length === 0) throw new Error(`${name}: npm pack produced no files`);
+    if (files.some((path) => /\.(?:test|spec)\.[cm]?js$|_test\.[cm]?js$/i.test(path))) {
+      throw new Error(`${name}: test files leaked into the packed package`);
+    }
+    if (files.some((path) => /(^|\/)(legacy|framing)(\/|$)/i.test(path))) {
+      throw new Error(`${name}: internal KDBX implementation leaked into npm pack`);
+    }
+    if (files.some((path) => /\.ts$/i.test(path) && !/\.d\.ts$/i.test(path))) {
+      throw new Error(`${name}: TypeScript source leaked into npm pack`);
+    }
+  }
+
+  const cryptoTarball = join(packDirectory, "neotales-crypto-0.0.0-alpha.0.tgz");
+  const keepassTarball = join(packDirectory, "neotales-keepass-0.0.0-alpha.0.tgz");
+  if (!isfileSync(cryptoTarball) || !isfileSync(keepassTarball)) {
+    throw new Error("npm pack did not create both expected tarballs");
+  }
+
+  writeTextFileSync(
+    join(consumer, "consumer.mjs"),
+    `import assert from "node:assert/strict";
+import { aesKdf } from "@neotales/crypto";
+import { hotp, importXml, readKdbx4Header } from "@neotales/keepass";
+
+assert.equal(await hotp(new TextEncoder().encode("12345678901234567890"), 0n), "755224");
+assert.equal((await aesKdf(new Uint8Array(32), new Uint8Array(32), 1)).length, 32);
+assert.equal(typeof importXml, "function");
+assert.throws(() => readKdbx4Header(new Uint8Array()), { code: "TRUNCATED_HEADER" });
+`,
+  );
+  writeTextFileSync(
+    join(consumer, "consumer.ts"),
+    `import { aesKdf, type Bytes } from "@neotales/crypto";
+import {
+  hotp,
+  importXml,
+  readKdbx4Header,
+  type Kdbx4Header,
+  type SemanticDatabase,
+} from "@neotales/keepass";
+
+const bytes: Bytes = new Uint8Array(32);
+const transformed: Promise<Uint8Array> = aesKdf(bytes, bytes, 1);
+const code: Promise<string> = hotp(bytes, 0n);
+const document: Promise<SemanticDatabase> = importXml("<KeePassFile/>");
+declare const input: Uint8Array;
+let header: Kdbx4Header;
+try {
+  header = readKdbx4Header(input);
+  void header;
+} catch {
+  // The empty declarations exercise the actual public named type and function.
+}
+void transformed;
+void code;
+void document;
+`,
+  );
+  writeTextFileSync(
+    join(consumer, "package.json"),
+    JSON.stringify({ private: true, type: "module" }) + "\n",
+  );
+  writeTextFileSync(
+    join(consumer, "tsconfig.json"),
+    JSON.stringify({
+      compilerOptions: {
+        strict: true,
+        noEmit: true,
+        target: "ES2022",
+        module: "NodeNext",
+        moduleResolution: "NodeNext",
+        skipLibCheck: false,
+      },
+      files: ["consumer.ts"],
+    }) + "\n",
+  );
+
+  run([
+    "npm",
+    "install",
+    "--offline",
+    "--ignore-scripts",
+    "--no-save",
+    "--package-lock=false",
+    cryptoTarball,
+    keepassTarball,
+  ], consumer);
+  run(["node", join(consumer, "consumer.mjs")], consumer);
+  run([
+    "node",
+    join(root, "node_modules/typescript/bin/tsc"),
+    "--project",
+    join(consumer, "tsconfig.json"),
+  ], consumer);
+  console.log("Offline packed consumers passed Node runtime and strict declaration checks.");
+} finally {
+  rmSync(consumer, { recursive: true });
+}

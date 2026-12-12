@@ -1,10 +1,13 @@
 /** HMAC digest supported by HOTP and TOTP. */
 export type OtpAlgorithm = "SHA1" | "SHA256" | "SHA512";
+/** Output alphabet. Steam's five-character encoding is TOTP-only. */
+export type OtpEncoder = "standard" | "steam";
 
 /** Common HOTP/TOTP parameters. */
 export interface OtpOptions {
   readonly algorithm?: OtpAlgorithm;
   readonly digits?: number;
+  readonly encoder?: OtpEncoder;
 }
 
 /** TOTP parameters; time is always supplied explicitly in Unix milliseconds. */
@@ -22,6 +25,8 @@ export interface OtpUri {
   readonly digits?: number;
   readonly counter?: bigint;
   readonly period?: number;
+  readonly image?: string;
+  readonly encoder?: OtpEncoder;
 }
 
 /** Validation failure with a stable code and value-free message. */
@@ -47,12 +52,29 @@ export async function hotp(
   counter: bigint,
   options: OtpOptions = {},
 ): Promise<string> {
+  return await generateHotp(secret, counter, options, false);
+}
+
+async function generateHotp(
+  secret: Uint8Array,
+  counter: bigint,
+  options: OtpOptions,
+  allowSteam: boolean,
+): Promise<string> {
   validateSecret(secret);
   if (typeof counter !== "bigint" || counter < 0n || counter > MAX_COUNTER) {
     invalid("Counter must be an unsigned 64-bit integer.");
   }
   const algorithm = checkAlgorithm(options.algorithm);
-  const digits = checkDigits(options.digits);
+  const encoder = checkEncoder(options.encoder);
+  if (!allowSteam && encoder !== "standard") {
+    invalid("HOTP supports only standard numeric codes.");
+  }
+  const digits = options.digits ?? (encoder === "steam" ? 5 : 6);
+  if (encoder === "steam" && digits !== 5) {
+    invalid("Steam codes require exactly five characters.");
+  }
+  if (encoder === "standard") checkDigits(digits);
   const cryptoApi = globalThis.crypto;
   if (!cryptoApi?.subtle) {
     throw new OtpError("CRYPTO_UNAVAILABLE", "WebCrypto is unavailable.");
@@ -75,7 +97,7 @@ export async function hotp(
       ((mac[offset + 1] & 0xff) << 16) |
       ((mac[offset + 2] & 0xff) << 8) |
       (mac[offset + 3] & 0xff);
-    return String(binary % (10 ** digits)).padStart(digits, "0");
+    return formatCode(binary, digits, encoder);
   } catch {
     throw new OtpError(
       "CRYPTO_UNAVAILABLE",
@@ -95,13 +117,20 @@ export async function totp(
   options: TotpOptions = {},
 ): Promise<string> {
   const period = checkPeriod(options.period);
+  const encoder = checkEncoder(options.encoder);
+  const digits = options.digits ?? (encoder === "steam" ? 5 : 6);
+  if (encoder === "steam" && digits !== 5) {
+    invalid("Steam codes require exactly five characters.");
+  }
+  if (encoder === "standard") checkDigits(digits);
   if (!Number.isSafeInteger(timeMs) || timeMs < 0) {
     invalid("Time must be a non-negative safe integer in Unix milliseconds.");
   }
-  return await hotp(
+  return await generateHotp(
     secret,
     BigInt(Math.floor(timeMs / (period * 1000))),
-    options,
+    { ...options, digits, encoder },
+    true,
   );
 }
 
@@ -124,12 +153,24 @@ export function encodeOtpSecret(secret: Uint8Array): string {
 
 /** Decodes strict, case-insensitive RFC 4648 Base32; padding is optional. */
 export function decodeOtpSecret(encoded: string): Uint8Array {
-  if (typeof encoded !== "string" || !/^[A-Za-z2-7]+={0,6}$/.test(encoded)) {
+  if (typeof encoded !== "string") {
     throw new OtpError("INVALID_INPUT", "Secret is not valid Base32.");
   }
-  const unpadded = encoded.replace(/=+$/, "").toUpperCase();
+  const compact = encoded.replace(/[ \t\r\n\f\v]/g, "");
+  if (!/^[A-Za-z2-7]+={0,6}$/.test(compact)) {
+    throw new OtpError("INVALID_INPUT", "Secret is not valid Base32.");
+  }
+  const unpadded = compact.replace(/=+$/, "").toUpperCase();
   if (![0, 2, 4, 5, 7].includes(unpadded.length % 8)) {
     throw new OtpError("INVALID_INPUT", "Secret is not valid Base32.");
+  }
+  const suppliedPadding = compact.length - compact.replace(/=+$/, "").length;
+  const requiredPadding = (8 - (unpadded.length % 8)) % 8;
+  if (
+    suppliedPadding !== 0 &&
+    (compact.length % 8 !== 0 || suppliedPadding !== requiredPadding)
+  ) {
+    throw new OtpError("INVALID_INPUT", "Secret has invalid Base32 padding.");
   }
   let bits = 0;
   let value = 0;
@@ -163,7 +204,13 @@ export function parseOtpUri(input: string): OtpUri {
       params.set(key, value);
     }
     const secretText = params.get("secret");
-    const label = decodeURIComponent(url.pathname.slice(1));
+    const rawLabel = url.pathname.slice(1);
+    const labelParts = rawLabel.split(":");
+    if (labelParts.length > 2) throw new Error();
+    const labelIssuer = labelParts.length === 2
+      ? decodeURIComponent(labelParts[0])
+      : undefined;
+    const label = decodeURIComponent(labelParts.at(-1)!);
     if (
       !secretText || !label || label.includes("/") ||
       !/^[\x20-\x7e]+$/.test(label)
@@ -171,40 +218,69 @@ export function parseOtpUri(input: string): OtpUri {
       throw new Error();
     }
     const issuer = params.get("issuer");
-    const labelIssuer = label.includes(":")
-      ? label.slice(0, label.indexOf(":"))
-      : undefined;
-    const account = labelIssuer
-      ? label.slice(label.indexOf(":") + 1).trimStart()
-      : label;
-    if (!account || (issuer && labelIssuer && issuer !== labelIssuer)) {
+    const account = label;
+    if (
+      !account ||
+      (labelIssuer !== undefined && !labelIssuer) ||
+      (issuer !== undefined &&
+        (!issuer || (labelIssuer !== undefined && issuer !== labelIssuer)))
+    ) {
       throw new Error();
     }
     const algorithm = params.has("algorithm")
       ? checkAlgorithm(params.get("algorithm") as OtpAlgorithm)
       : undefined;
-    const digits = params.has("digits")
-      ? parseInteger(params.get("digits") ?? null, 6, 8)
-      : undefined;
     const type = url.hostname as OtpUri["type"];
+    const encoder = params.has("encoder")
+      ? parseEncoder(params.get("encoder")!)
+      : undefined;
+    const digits = params.has("digits")
+      ? parseInteger(
+        params.get("digits") ?? null,
+        6,
+        8,
+        encoder === "steam" ? 5 : 6,
+      )
+      : undefined;
     const counter = type === "hotp"
       ? parseBigInt(params.get("counter") ?? null)
       : undefined;
     const period = type === "totp"
       ? parseInteger(params.get("period") ?? null, 30, 1_000_000)
       : undefined;
+    const image = params.get("image");
     for (const key of params.keys()) {
       if (
-        !["secret", "issuer", "algorithm", "digits", "counter", "period"]
+        ![
+          "secret",
+          "issuer",
+          "algorithm",
+          "digits",
+          "counter",
+          "period",
+          "image",
+          "encoder",
+        ]
           .includes(key)
       ) {
         throw new Error();
       }
     }
     if (
-      !secretText || (type === "hotp" && counter === undefined) ||
+      !secretText ||
+      (type === "hotp" &&
+        (counter === undefined || params.has("period") ||
+          encoder === "steam")) ||
       (type === "totp" && params.has("counter"))
     ) throw new Error();
+    if (image !== undefined && (!image || !/^[\x21-\x7e]+$/.test(image))) {
+      throw new Error();
+    }
+    if (
+      encoder === "steam" &&
+      (type !== "totp" || (digits !== undefined && digits !== 5))
+    ) throw new Error();
+    if (encoder !== "steam" && digits === 5) throw new Error();
     decodeOtpSecret(secretText);
     return {
       type,
@@ -215,6 +291,8 @@ export function parseOtpUri(input: string): OtpUri {
       ...(digits !== undefined ? { digits } : {}),
       ...(counter !== undefined ? { counter } : {}),
       ...(period !== undefined ? { period } : {}),
+      ...(image !== undefined ? { image } : {}),
+      ...(encoder !== undefined ? { encoder } : {}),
     };
   } catch {
     throw new OtpError("INVALID_URI", "Invalid otpauth URI.");
@@ -231,36 +309,57 @@ export function formatOtpUri(otp: OtpUri): string {
       (otp.issuer !== undefined &&
         (!otp.issuer || !/^[\x20-\x7e]+$/.test(otp.issuer))) ||
       (otp.type === "hotp"
-        ? otp.counter === undefined
+        ? otp.counter === undefined || otp.period !== undefined ||
+          otp.encoder === "steam"
         : otp.counter !== undefined)
     ) {
       throw new Error();
     }
-    const secret = typeof otp.secret === "string"
-      ? encodeOtpSecret(decodeOtpSecret(otp.secret))
-      : encodeOtpSecret(otp.secret as unknown as Uint8Array);
+    if (typeof otp.secret !== "string") throw new Error();
+    const secret = encodeOtpSecret(decodeOtpSecret(otp.secret));
     const algorithm = otp.algorithm === undefined
       ? undefined
       : checkAlgorithm(otp.algorithm);
+    const encoder = otp.encoder === undefined
+      ? undefined
+      : checkEncoder(otp.encoder);
     const digits = otp.digits === undefined
       ? undefined
-      : checkDigits(otp.digits);
+      : checkDigits(otp.digits, encoder === "steam");
     const period = otp.period === undefined
       ? undefined
       : checkPeriod(otp.period);
+    if (otp.type === "totp" && encoder === "steam" && (digits ?? 5) !== 5) {
+      throw new Error();
+    }
+    if (otp.type === "totp" && encoder !== "steam" && digits === 5) {
+      throw new Error();
+    }
     if (
-      otp.type === "hotp" && (otp.counter! < 0n || otp.counter! > MAX_COUNTER)
+      otp.image !== undefined &&
+      (!otp.image || !/^[\x21-\x7e]+$/.test(otp.image))
+    ) throw new Error();
+    if (
+      otp.type === "hotp" &&
+      (typeof otp.counter !== "bigint" || otp.counter < 0n ||
+        otp.counter > MAX_COUNTER)
     ) {
       throw new Error();
     }
-    const label = otp.issuer ? `${otp.issuer}:${otp.label}` : otp.label;
+    const encodeLabelPart = (value: string) =>
+      encodeURIComponent(value).replaceAll(":", "%3A");
+    const label = otp.issuer
+      ? `${encodeLabelPart(otp.issuer)}:${encodeLabelPart(otp.label)}`
+      : encodeLabelPart(otp.label);
     const params = new URLSearchParams({ secret });
     if (otp.issuer) params.set("issuer", otp.issuer);
     if (algorithm) params.set("algorithm", algorithm);
     if (digits !== undefined) params.set("digits", String(digits));
     if (otp.type === "hotp") params.set("counter", String(otp.counter));
     if (period !== undefined) params.set("period", String(period));
-    return `otpauth://${otp.type}/${encodeURIComponent(label)}?${params}`;
+    if (otp.image !== undefined) params.set("image", otp.image);
+    if (encoder !== undefined) params.set("encoder", encoder);
+    return `otpauth://${otp.type}/${label}?${params}`;
   } catch {
     throw new OtpError("INVALID_INPUT", "OTP URI fields are invalid.");
   }
@@ -278,12 +377,42 @@ function checkAlgorithm(value: OtpAlgorithm | undefined): OtpAlgorithm {
   }
   return algorithm;
 }
-function checkDigits(value: number | undefined): number {
+function checkDigits(value: number | undefined, allowSteam = false): number {
   const digits = value ?? 6;
-  if (!Number.isInteger(digits) || digits < 6 || digits > 8) {
+  if (
+    !Number.isInteger(digits) || digits < (allowSteam ? 5 : 6) || digits > 8
+  ) {
     invalid("Digits must be an integer from 6 through 8.");
   }
   return digits;
+}
+function checkEncoder(value: OtpEncoder | undefined): OtpEncoder {
+  const encoder = value ?? "standard";
+  if (encoder !== "standard" && encoder !== "steam") {
+    invalid("Unsupported OTP encoder.");
+  }
+  return encoder;
+}
+function parseEncoder(value: string): OtpEncoder {
+  if (value !== "standard" && value !== "steam") throw new Error();
+  return value;
+}
+function formatCode(
+  binary: number,
+  digits: number,
+  encoder: OtpEncoder,
+): string {
+  if (encoder === "steam") {
+    const alphabet = "23456789BCDFGHJKMNPQRTVWXY";
+    let remaining = binary;
+    let output = "";
+    for (let index = 0; index < 5; index++) {
+      output += alphabet[remaining % alphabet.length];
+      remaining = Math.floor(remaining / alphabet.length);
+    }
+    return output;
+  }
+  return String(binary % (10 ** digits)).padStart(digits, "0");
 }
 function checkPeriod(value: number | undefined): number {
   const period = value ?? 30;
@@ -305,13 +434,13 @@ function parseInteger(
   value: string | null,
   fallback: number,
   max: number,
+  min = 1,
 ): number {
   if (value === null) return fallback;
   if (!/^\d+$/.test(value)) throw new Error();
   const number = Number(value);
   if (
-    !Number.isSafeInteger(number) || number < (max === 8 ? 6 : 1) ||
-    number > max
+    !Number.isSafeInteger(number) || number < min || number > max
   ) {
     throw new Error();
   }

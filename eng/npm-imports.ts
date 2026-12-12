@@ -41,6 +41,7 @@ export function parseNpmImport(importName: string, specifier: string): NpmImport
 export function packageDependencies(
   imports: Record<string, string> = {},
   localSiblings: Record<string, string> = {},
+  workspaceDependencies: readonly string[] = [],
 ): Record<string, string> {
   const dependencies: Record<string, string> = {};
   for (const [importName, specifier] of Object.entries(imports)) {
@@ -57,6 +58,17 @@ export function packageDependencies(
       throw new Error(`Conflicting pinned versions for ${parsed.packageName}`);
     }
     dependencies[parsed.packageName] = parsed.version;
+  }
+  for (const packageName of workspaceDependencies) {
+    const version = localSiblings[packageName];
+    if (version === undefined) {
+      throw new Error(`Workspace dependency is not a local sibling: ${packageName}`);
+    }
+    const previous = dependencies[packageName];
+    if (previous !== undefined && previous !== version) {
+      throw new Error(`Local sibling ${packageName} must use workspace version ${version}`);
+    }
+    dependencies[packageName] = version;
   }
   return dependencies;
 }

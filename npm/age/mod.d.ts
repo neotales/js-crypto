@@ -3,6 +3,71 @@ export declare class AgeError extends Error {
     readonly code: "AGE_INVALID_INPUT" | "AGE_UNSUPPORTED_CAPABILITY" | "AGE_ABORTED";
     constructor(code: AgeError["code"], message: string, cause?: unknown);
 }
+/** Offset-based view of bytes following a detached header or age file start. */
+export interface AgePayloadSource {
+    /** Fixed source length in bytes; it must remain stable while the reader is open. */
+    size: number;
+    /** Return exactly `length` bytes from the zero-based offset or reject. */
+    readAt(offset: number, length: number, signal?: AbortSignal): Promise<Uint8Array>;
+}
+/** Limits for opening and reading seekable age v1 data. */
+export interface AgeSeekLimits {
+    /** Maximum detached header length; defaults to 1 MiB. */
+    maxHeaderBytes?: number;
+    /** Maximum payload length, including the STREAM nonce; defaults to 1 GiB. */
+    maxCiphertextBytes?: number;
+    /** Maximum bytes requested from the source per operation; defaults to one STREAM chunk. */
+    maxReadBytes?: number;
+    /** Maximum plaintext bytes returned by one readAt; defaults to 1 MiB. */
+    maxOutputBytes?: number;
+}
+/** Authenticated random-access reader for a detached age STREAM payload. */
+export interface AgeSeekReader {
+    /** Plaintext length inferred from the source and authenticated final chunk. */
+    readonly plaintextSize: number;
+    /**
+     * Read plaintext bytes intersecting the requested range, clamped at EOF.
+     * Each intersecting chunk and the final chunk are authenticated; unrelated
+     * chunks require `verifyEntireFile()` for whole-file integrity. Zero length
+     * and offset-at-EOF return empty; offset-past-EOF rejects. Returned bytes are
+     * bounded by the reader's `maxOutputBytes`.
+     */
+    readAt(offset: number, length: number): Promise<Uint8Array>;
+    /**
+     * Authenticate every STREAM chunk. This scans the complete encrypted payload
+     * and rejects if any chunk is invalid; it does not establish file provenance.
+     */
+    verifyEntireFile(): Promise<void>;
+    /**
+     * Abort source reads where supported, wipe retained key/cache material, and
+     * dispose. Pending operations reject and discard partial plaintext; already
+     * returned buffers remain caller-owned.
+     */
+    dispose(): void;
+}
+/**
+ * Open a detached age header and its separate STREAM payload for random access.
+ * `header` is copied before async authentication. Header authentication uses
+ * pinned upstream `age-encryption`; STREAM chunks use exact-pinned Noble
+ * implementations. Only addressed chunks and the final chunk are authenticated
+ * until `verifyEntireFile()` is called. `maxReadBytes` caps one source request;
+ * `maxOutputBytes` independently caps one returned plaintext range. Concurrent
+ * reads are supported. `dispose()` aborts in-flight source reads where
+ * supported, wipes retained material, and makes pending calls reject.
+ */
+export declare function createAgeSeekReader(header: Uint8Array, identity: string, source: AgePayloadSource, limits?: AgeSeekLimits): Promise<AgeSeekReader>;
+/**
+ * Open a complete age v1 file through one bounded random-access source.
+ *
+ * Header discovery reads no more than `maxHeaderBytes` from the source in
+ * requests no larger than `maxReadBytes`, then maps payload reads to absolute
+ * offsets after the discovered header. It never loads the complete ciphertext.
+ * `maxOutputBytes` independently caps plaintext returned by each `readAt`.
+ * Header parsing starts only after the configured limits and source size pass
+ * validation. See `createAgeSeekReader` for chunk authentication and disposal
+ * semantics. `source` remains caller-owned and must be stable while open.
+ */
+export declare function openSeekableAge(source: AgePayloadSource, identity: string, limits?: AgeSeekLimits): Promise<AgeSeekReader>;
 /**
  * Generate an age X25519 identity and its corresponding recipient string.
  * Keep the returned identity secret; it is the private decryption key.
@@ -35,6 +100,12 @@ export declare function encryptForHybridRecipient(plaintext: Uint8Array, recipie
  * Decrypt an age file using a native age identity.
  * Copies ciphertext before awaiting; output above `maxBytes` is rejected.
  */
+/**
+ * Encrypt for an unadorned OpenSSH ssh-ed25519 or ssh-rsa public key line.
+ * Copies plaintext before asynchronous work, rejects inputs over 64 MiB, and
+ * supports classical age v1 recipients only.
+ */
+export declare function encryptForSshRecipient(plaintext: Uint8Array, publicKeyLine: string): Promise<Uint8Array>;
 export declare function decryptWithIdentity(ciphertext: Uint8Array, identity: string, options?: {
     maxBytes?: number;
 }): Promise<Uint8Array>;

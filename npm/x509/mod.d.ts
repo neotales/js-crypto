@@ -37,6 +37,23 @@ export interface CertificateRequestOptions extends SyntheticKeyOptions {
     keyUsages?: number;
     /** Extended key usage OIDs. */
     extendedKeyUsages?: readonly string[];
+    /** OCSP absolute ASCII URIs (max 2048 characters; no whitespace or controls), encoded without fetching. */
+    ocspUrls?: readonly string[];
+    /** CA Issuers absolute ASCII URIs (same bounds as `ocspUrls`), encoded without fetching. */
+    caIssuerUrls?: readonly string[];
+    /** Up to 100 unique dotted-decimal policy OIDs (max 128 characters); policy qualifiers are unsupported. */
+    certificatePolicies?: readonly string[];
+    /** Up to 100 unique non-reserved extensions; each value <= 1 MiB, with 2 MiB aggregate extension payload. */
+    extraExtensions?: readonly DerExtensionInput[];
+}
+/**
+ * One custom extension. `value` is copied unchanged and must be one definite-length TLV with
+ * canonical length encoding and no trailing bytes; its tag, nested structure, and schema are not validated.
+ */
+export interface DerExtensionInput {
+    oid: string;
+    critical?: boolean;
+    value: Uint8Array;
 }
 /** Certificate lifetime and identity options. */
 export interface CertificateOptions extends CertificateRequestOptions {
@@ -63,7 +80,7 @@ export declare function createCertificateAuthority(options: CertificateAuthority
     certificate: X509Certificate;
     keys: CryptoKeyPair;
 }>;
-/** Issues a certificate after checking issuer CA constraints and key usage. The issuer key match is checked after signing; the issuer certificate's own signature and path are not validated. */
+/** Issues from a snapshot of options and DER buffers after checking issuer CA constraints and key usage. The issuer key match is checked after signing; the issuer certificate's own signature and path are not validated. */
 export declare function issueCertificate(issuer: X509Certificate, issuerPrivateKey: CryptoKey, options: CertificateOptions): Promise<{
     certificate: X509Certificate;
     keys?: CryptoKeyPair;
@@ -75,7 +92,7 @@ export declare function createCertificateRequest(options: CertificateRequestOpti
 }>;
 /** Checks the CSR's proof-of-possession signature; does not validate identity or trust. */
 export declare function verifyCertificateRequest(request: Pkcs10CertificateRequest): Promise<boolean>;
-/** Issues from a verified CSR public key; subject and extensions come only from caller options. */
+/** Issues from a verified CSR public key using an option snapshot; subject and extensions come only from caller options. */
 export declare function issueCertificateFromRequest(issuer: X509Certificate, issuerPrivateKey: CryptoKey, request: Pkcs10CertificateRequest, options: Omit<CertificateOptions, "publicKey">): Promise<{
     certificate: X509Certificate;
 }>;

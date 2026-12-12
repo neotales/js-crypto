@@ -1,17 +1,34 @@
-# `@neotales/keepass`: bounded KDBX4 inspection and OTP helpers
+# `@neotales/keepass`: KDBX4 header inspection and XML document model
 
-This package reads only public outer-header metadata from KDBX4.0/4.1 bytes:
+The header reader reads public outer-header metadata from KDBX4.0/4.1 bytes:
 version, outer cipher, compression, and KDF identifier. Header parsing is capped
-at 1 MiB (including the signature and version); this limit applies to the header
-bytes consumed, not the total file size. The parser leaves any larger payload
-after the header untouched and has no cryptographic dependency.
+at 1 MiB. The document-model surface depends on `@neotales/crypto@0.0.0-alpha.0`
+for cryptographic primitives.
 
-It does **not** create, save, authenticate, decrypt, validate payload blocks, or
-round-trip KeePass databases. Parsed values are untrusted metadata and do not
-establish password validity, file integrity, or safety. No keyring, credential
-store, filesystem integration, or system integration is included. The separate
-HOTP/TOTP helpers below compute and parse OTP values but do not read, write, or
-authenticate KeePass databases.
+The package also exposes an in-memory KeePass database model and bounded XML
+import/export (`importXml`, `exportXml`, `Database`). XML export is plaintext
+KeePass XML, not an encrypted KDBX save. Unknown XML is retained only when
+`preserveUnknown: true` is supplied; documents with unknown or duplicate
+extensions are marked `canSaveLosslessly: false` and export fails closed.
+Protected XML requires a supplied inner stream or the stream ID and key provided
+in the XML import options. This package does **not** create or save encrypted
+KDBX files, authenticate or decrypt KDBX payloads, or establish password
+validity, file integrity, or safety. No keyring, credential source, filesystem
+integration, or system integration is included.
+
+## HOTP and TOTP
+
+`hotp`, `totp`, Base32 secret encoding, and `otpauth://` URI helpers are
+available from the package root. Secret bytes and the HOTP counter or TOTP
+timestamp are explicit inputs; the API does not read a system clock or store
+credentials. See [OTP.md](./OTP.md) for parameter bounds, examples, and error
+behavior.
+
+The separate, currently non-exported `framing/` integration surface can
+authenticate serialized header and payload framing when supplied already-derived
+key material; it does not authenticate passwords or decrypt payloads. Parsed
+values are untrusted metadata and do not establish password validity, file
+integrity, or safety.
 
 ## Deno
 
@@ -23,9 +40,11 @@ import { readKdbx4Header } from "jsr:@neotales/keepass";
 
 const inputPath = Deno.args[0];
 if (!inputPath) {
-  throw new Error("Usage: deno run --allow-read inspect-kdbx.ts <database.kdbx>");
+  throw new Error(
+    "Usage: deno run --allow-read inspect-kdbx.ts <database.kdbx>",
+  );
 }
-const inputBytes: Uint8Array = await Deno.readFile(inputPath);
+const inputBytes = await Deno.readFile(inputPath);
 const header = readKdbx4Header(inputBytes);
 console.log(header.version, header.cipher, header.compression, header.kdf);
 ```
@@ -49,34 +68,25 @@ console.log(header.version, header.cipher, header.compression, header.kdf);
 ```
 
 Malformed or truncated input throws `KdbxHeaderError` with a stable `code`.
-KDBX header tests construct synthetic bytes; no real database or credentials are
-used. OTP tests use public RFC test vectors and synthetic inputs. The parser is
-adapted from Neotales' MIT-licensed KDBX4 header-inspection implementation. The
-applicable MIT notice is preserved in [LICENSE.md](./LICENSE.md).
+Tests construct synthetic KDBX4 headers in memory; no real database,
+credentials, or fixtures are used. The parser is adapted from Neotales'
+MIT-licensed KDBX4 header-inspection implementation. The applicable MIT notice
+is preserved in [LICENSE.md](./LICENSE.md).
 
-## HOTP and TOTP
+## Framing primitives (internal integration surface)
 
-The package also exports standalone RFC 4226 HOTP and RFC 6238 TOTP helpers.
-Callers provide raw secret bytes and, for TOTP, Unix time in milliseconds;
-the library does not read the clock or provision, store, display, or verify
-authenticator secrets. Base32 and strictly validated `otpauth://` URI
-conversion are available through the same package entry point.
+`framing/mod.ts` adds bounded in-memory KDBX4 framing primitives, without adding
+exports to the package entry point. It parses/serializes outer header fields,
+verifies authenticated header hash/HMAC, reads/writes indexed HMAC payload
+blocks, handles inner headers/attachment records, and uses platform gzip
+streams. HMAC functions take already-derived 64-byte HMAC base material; no
+password, KDF, outer-cipher encryption/decryption, or XML work is performed. The
+serializer accepts KDF VariantDictionary bytes as an opaque argument and
+validates the completed outer header using this package's existing metadata
+parser.
 
-```ts
-import { hotp, parseOtpUri, totp } from "@neotales/keepass";
-
-async function codeAt(secret: Uint8Array, counter: bigint, timeMs: number) {
-  return {
-    hotp: await hotp(secret, counter),
-    totp: await totp(secret, timeMs),
-  };
-}
-
-function inspectEnrollment(otpauthUri: string) {
-  return parseOtpUri(otpauthUri);
-}
-```
-
-Options support SHA1, SHA256, or SHA512 and 6–8 digits; errors use the typed
-`OtpError` with a stable code. Keep secret provisioning and secure storage in
-the application.
+All data in framing tests is synthetic and constructed in memory. The framing
+algorithms are adapted from the Neotales MIT-licensed KDBX implementation in the
+archived crypto library (`hmac_blocks.ts`, `inner_header.ts`, `outer_header.ts`,
+and `compression.ts`); the package MIT notice is in [LICENSE.md](./LICENSE.md).
+No archived fixture or database content is used.

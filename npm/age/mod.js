@@ -1,4 +1,6 @@
 import { Decrypter, Encrypter, generateX25519Identity, generateHybridIdentity, identityToRecipient, armor, } from "age-encryption";
+import { SshRecipient } from "./ssh_recipient.js";
+import { createAgeSeekReaderInternal, openSeekableAgeInternal, } from "./seek.js";
 /** Stable capability and input errors surfaced by this wrapper. */
 export class AgeError extends Error {
     code;
@@ -13,6 +15,33 @@ const MAX_CIPHERTEXT_BYTES = MAX_BYTES + 32 * 1024;
 const MAX_IDENTITIES = 64;
 const MIN_SCRYPT_LOG_N = 10;
 const MAX_SCRYPT_LOG_N = 20;
+/**
+ * Open a detached age header and its separate STREAM payload for random access.
+ * `header` is copied before async authentication. Header authentication uses
+ * pinned upstream `age-encryption`; STREAM chunks use exact-pinned Noble
+ * implementations. Only addressed chunks and the final chunk are authenticated
+ * until `verifyEntireFile()` is called. `maxReadBytes` caps one source request;
+ * `maxOutputBytes` independently caps one returned plaintext range. Concurrent
+ * reads are supported. `dispose()` aborts in-flight source reads where
+ * supported, wipes retained material, and makes pending calls reject.
+ */
+export function createAgeSeekReader(header, identity, source, limits = {}) {
+    return createAgeSeekReaderInternal(header, identity, source, limits);
+}
+/**
+ * Open a complete age v1 file through one bounded random-access source.
+ *
+ * Header discovery reads no more than `maxHeaderBytes` from the source in
+ * requests no larger than `maxReadBytes`, then maps payload reads to absolute
+ * offsets after the discovered header. It never loads the complete ciphertext.
+ * `maxOutputBytes` independently caps plaintext returned by each `readAt`.
+ * Header parsing starts only after the configured limits and source size pass
+ * validation. See `createAgeSeekReader` for chunk authentication and disposal
+ * semantics. `source` remains caller-owned and must be stable while open.
+ */
+export function openSeekableAge(source, identity, limits = {}) {
+    return openSeekableAgeInternal(source, identity, limits);
+}
 function checkBytes(bytes, label) {
     if (!(bytes instanceof Uint8Array) || bytes.byteLength > MAX_BYTES) {
         throw new AgeError("AGE_INVALID_INPUT", `${label} must be Uint8Array ≤ 64 MiB`);
@@ -173,6 +202,22 @@ export async function encryptForHybridRecipient(plaintext, recipient, options = 
  * Decrypt an age file using a native age identity.
  * Copies ciphertext before awaiting; output above `maxBytes` is rejected.
  */
+/**
+ * Encrypt for an unadorned OpenSSH ssh-ed25519 or ssh-rsa public key line.
+ * Copies plaintext before asynchronous work, rejects inputs over 64 MiB, and
+ * supports classical age v1 recipients only.
+ */
+export async function encryptForSshRecipient(plaintext, publicKeyLine) {
+    if (!(plaintext instanceof Uint8Array) || plaintext.byteLength > MAX_BYTES) {
+        throw new RangeError("SSH plaintext exceeds 64 MiB.");
+    }
+    const snapshot = Uint8Array.from(plaintext);
+    const encrypter = new Encrypter();
+    encrypter.addRecipient(await SshRecipient.parse(publicKeyLine));
+    const ciphertext = await encrypter.encrypt(snapshot);
+    checkCiphertext(ciphertext);
+    return ciphertext;
+}
 export async function decryptWithIdentity(ciphertext, identity, options = {}) {
     const maxBytes = resolveMaxBytes(options.maxBytes);
     checkCiphertext(ciphertext);

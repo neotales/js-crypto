@@ -8,29 +8,47 @@ vjs --no-allow-remote --no-npm test/interop/x509/run.vts
 ```
 
 The VaelJS entrypoint invokes the native Node test against the generated npm
-twin. The test generates a short-lived synthetic root, intermediate, leaf,
-and CSR in memory using the current JS builder. Private keys stay
-nonextractable and are never serialized. Only public certificate DER/PEM and
-the public CSR are passed to the independent tools. Public PEM files and all
-.NET build/cache output are confined to one temporary directory and removed
-on completion.
+twin. The test generates short-lived synthetic certificates and CSRs in
+memory using both the JS builder and **pinned rs-x509 revision
+`8ddc9b082da22f0bcc15a838741e141a5ee94fc5`**. Rust private keys are dropped
+inside the producer; JS private keys stay nonextractable. Neither is
+serialized. Only public certificate DER/PEM and public CSRs cross process
+boundaries. Public PEM files and .NET/Cargo build output and caches are
+confined to one temporary directory and removed on completion.
 
 OpenSSL independently inspects leaf subject, issuer, validity, DNS/IP SAN,
 key usage and EKU; verifies the certificate chain for server authentication;
-and checks CSR proof of possession. A small .NET `X509Certificate2` program
+and checks CSR proof of possession. CSR verification requires both a zero
+exit status and the success diagnostic, searched across stdout and stderr
+(OpenSSL 3.x and 4.x have differed in which stream carries it). A CSR with a
+mutated signature must exit nonzero; JS and Rust independently parse that
+altered request and reject its cryptographic signature. A small .NET
+`X509Certificate2` program
 builds the chain against an explicitly supplied in-memory custom root (no
 system roots or revocation lookups), checks SAN/EKU/key usage and validity,
-and loads the CSR with signature validation. It also generates a separate
-synthetic public-only .NET certificate which the JS parser and signature
-verifier consume. .NET restore uses the checked-in `NuGet.Config` with sources
-cleared, and its CLI home, package cache, and build output are isolated under
-the temporary directory.
+and loads both JS- and Rust-produced CSRs with signature validation. It also
+verifies a common ECDSA root/intermediate/leaf chain produced by Rust and
+generates a separate synthetic public-only .NET certificate which is parsed
+by JS and Rust. The Rust `x509-parser` independently checks JS-issued CA
+constraints (including criticality and path length), key usage, DNS/IP SAN,
+EKU, validity, and CSR authorization semantics. With `x509-parser`'s pinned
+`verify` feature, Rust also cryptographically verifies JS root/intermediate/
+leaf/CSR-issued signatures, the JS CSR, and the .NET self-signature. Altered
+JS and .NET certificate signatures are negative controls and must fail
+verification. JS parses and verifies the Rust-produced chain and CSR. .NET
+restore uses the checked-in `NuGet.Config`
+with sources cleared; its first-run behavior is disabled and CLI home,
+package cache, and build output are isolated under the temporary directory.
 
-Requirements: OpenSSL CLI, Node.js, a .NET 11 SDK/runtime, and VaelJS. The
-check makes no outbound connections and does not alter trust stores or system
-configuration. It validates signature and chain interoperability for these
-synthetic profiles, not broad PKIX policy or compatibility with production
-certificates. A pinned rs-x509-produced public certificate vector is not
-included yet: the read-only reference checkout's pinned builder could not be
-compiled offline because its Cargo cache lacked `cc v1.13.0`; fetching it was
-outside this check's no-network boundary.
+Requirements: OpenSSL CLI, Node.js, Rust 1.100, a .NET 11 SDK/runtime, and
+VaelJS. Cargo may download only the public, lock-pinned Rust dependencies into
+the isolated temporary Cargo home; no other network access is required.
+OpenSSL and .NET use explicit in-memory/custom roots, never system trust stores
+or revocation/network lookups. The check does not alter system configuration.
+The JS-generated leaf and CSR also carry synthetic OCSP/CA Issuers AIA URIs,
+a certificate-policy OID, and an opaque noncritical custom DER extension.
+Rust independently checks their URI methods/values, policy OID, custom value
+bytes and criticality in both the issued certificate and CSR request; the AIA
+URIs are parsed only and never fetched.
+It validates signature and chain interoperability for these synthetic
+profiles, not broad PKIX policy or compatibility with production certificates.

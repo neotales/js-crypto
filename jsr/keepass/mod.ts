@@ -4,8 +4,6 @@ export type OuterCipher = "aes-256-cbc" | "chacha20";
 /** Supported KDBX4 key derivation function identifiers. */
 export type KdfKind = "aes-kdf" | "argon2d" | "argon2id";
 
-export * from "./otp.ts";
-
 /** Parsed public KDBX4 file header metadata; contains no decrypted database data. */
 export interface Kdbx4Header {
   readonly version: "4.0" | "4.1";
@@ -133,10 +131,8 @@ const MAX_HEADER_BYTES = 1024 * 1024;
  *
  * This does not authenticate, decrypt, or validate the encrypted payload and
  * must not be used as evidence that a file is safe or that a password is valid.
- * At most 1 MiB of header bytes (including the signature and version) and 64
- * fields are parsed. This is not a limit on the total input/file size; bytes
- * after the header are not inspected or copied. Malformed/unsupported headers
- * fail with
+ * The header is limited to 1 MiB and 64 fields; the rest of a larger file is
+ * not read or copied. Malformed/unsupported headers fail with
  * {@link KdbxHeaderError}.
  */
 export function readKdbx4Header(input: Uint8Array): Kdbx4Header {
@@ -159,7 +155,10 @@ export function readKdbx4Header(input: Uint8Array): Kdbx4Header {
   let terminated = false;
   while (offset < input.length) {
     if (offset > MAX_HEADER_BYTES - 5) {
-      throw new KdbxHeaderError("HEADER_LIMIT", "KDBX header exceeds the 1 MiB limit.");
+      throw new KdbxHeaderError(
+        "HEADER_LIMIT",
+        "KDBX header exceeds the 1 MiB limit.",
+      );
     }
     const id = input[offset++];
     if (offset + 4 > input.length) throw truncated();
@@ -178,7 +177,10 @@ export function readKdbx4Header(input: Uint8Array): Kdbx4Header {
     const value = input.subarray(offset, offset + length);
     offset += length;
     if (offset > MAX_HEADER_BYTES) {
-      throw new KdbxHeaderError("HEADER_LIMIT", "KDBX header exceeds the 1 MiB limit.");
+      throw new KdbxHeaderError(
+        "HEADER_LIMIT",
+        "KDBX header exceeds the 1 MiB limit.",
+      );
     }
     if (id === 0) {
       if (!equal(value, Uint8Array.of(13, 10, 13, 10))) {
@@ -189,7 +191,10 @@ export function readKdbx4Header(input: Uint8Array): Kdbx4Header {
     }
     if (fields.has(id)) throw malformed("Duplicate KDBX header field.");
     if (fields.size >= 64) {
-      throw new KdbxHeaderError("HEADER_LIMIT", "KDBX header has too many fields.");
+      throw new KdbxHeaderError(
+        "HEADER_LIMIT",
+        "KDBX header has too many fields.",
+      );
     }
     fields.set(id, value);
   }
@@ -229,6 +234,59 @@ export function readKdbx4Header(input: Uint8Array): Kdbx4Header {
   return { version, cipher, kdf, compression, bytesRead: offset };
 }
 
+export { Database, MergeStrategy } from "./database.ts";
+export {
+  BinaryPool,
+  CustomData,
+  CustomIcon,
+  DeletedObject,
+  Entry,
+  Field,
+  Group,
+  Metadata,
+} from "./metadata.ts";
+export type {
+  Attachment,
+  AutoType,
+  AutoTypeAssociation,
+  KeePassTimes,
+} from "./metadata.ts";
+export { PathComparison, PathError, PathOptions } from "./path.ts";
+export { entriesByPath, findEntryByPath, findGroupByPath } from "./path.ts";
+export { KeePassColor, KeePassTimestamp, KeePassUuid } from "./primitives.ts";
+export { VariantDictionary } from "./variant_dictionary.ts";
+export { KeePassError } from "./errors.ts";
+export { DEFAULT_LIMITS, resolveLimits } from "./limits.ts";
+export type { KeePassLimits } from "./limits.ts";
+export { ProtectedValue } from "./secrets.ts";
+export { createInnerStream, InnerRandomStream } from "./inner_stream.ts";
+export type { InnerStreamId } from "./inner_stream.ts";
+export {
+  decodeOtpSecret,
+  encodeOtpSecret,
+  formatOtpUri,
+  hotp,
+  OtpError,
+  parseOtpUri,
+  totp,
+} from "./otp.ts";
+export type { OtpAlgorithm, OtpOptions, OtpUri, TotpOptions } from "./otp.ts";
+export {
+  exportSemanticXml,
+  exportXml,
+  importXml,
+  parseSemanticDocument,
+  parseSemanticXml,
+} from "./xml.ts";
+export type {
+  SemanticDatabase,
+  SemanticEntry,
+  SemanticGroup,
+  SemanticMeta,
+  SemanticXmlOptions,
+} from "./xml.ts";
+export { databaseToSemantic, semanticToDatabase } from "./xml/model_codec.ts";
+
 function readKdf(bytes: Uint8Array): KdfKind {
   // KDBX VariantDictionary v1: version bytes, typed key/value pairs, terminator.
   if (bytes.length < 3 || bytes[0] !== 0 || bytes[1] !== 1) {
@@ -250,7 +308,10 @@ function readKdf(bytes: Uint8Array): KdfKind {
       throw unsupported("Unsupported KDBX KDF.");
     }
     if (seen.size >= 64) {
-      throw new KdbxHeaderError("HEADER_LIMIT", "KDF dictionary has too many entries.");
+      throw new KdbxHeaderError(
+        "HEADER_LIMIT",
+        "KDF dictionary has too many entries.",
+      );
     }
     const key = readVariantBytes(bytes, offset);
     offset = key.offset;
@@ -258,7 +319,10 @@ function readKdf(bytes: Uint8Array): KdfKind {
     try {
       keyName = new TextDecoder("utf-8", { fatal: true }).decode(key.value);
     } catch {
-      throw new KdbxHeaderError("INVALID_UTF8", "KDF dictionary key is not valid UTF-8.");
+      throw new KdbxHeaderError(
+        "INVALID_UTF8",
+        "KDF dictionary key is not valid UTF-8.",
+      );
     }
     if (seen.has(keyName)) throw malformed("Duplicate KDF dictionary key.");
     seen.add(keyName);

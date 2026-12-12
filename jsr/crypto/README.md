@@ -91,6 +91,29 @@ general-purpose .NET serialization. Profile parameters are fixed, not
 configurable. Malformed profiles, wrong passwords, and authentication failures
 use a generic envelope error; Web Crypto failures use a backend error.
 
+## KeePass primitives
+
+The package also exports primitives used by the separate `@neotales/keepass`
+package: SHA-1/256/512 HMACs, AES-KDF, Argon2d/id, AES-CBC, and stateful
+ChaCha20/Salsa20 protected-value streams. `aesKdf` accepts 32-byte key and seed
+inputs and 1–10,000,000 rounds. It returns SHA-256 of the transformed key,
+does not mutate its inputs, and yields to the event loop every 2,048 rounds.
+Even within the cap, the upper end can take a long time.
+
+`argon2` and `argon2Async` default to Argon2id with 3 iterations, 65,536 KiB
+(64 MiB), one lane, and a 32-byte result. Both cap time cost at 100 iterations,
+memory at 65,536 KiB, parallelism at 16 lanes, and output at 64 bytes; memory
+must be at least 8 KiB per lane and salt at least 8 bytes. `argon2` is
+synchronous and may block its thread for the full derivation. Prefer
+`argon2Async` in UI and event-loop code; it schedules work in slices of at most
+about 10 ms.
+
+AES-CBC uses PKCS#7 padding and provides no authentication. The KeePass
+protected-value stream ciphers are also unauthenticated and are only for the
+format-defined stream use. These functions are compatibility primitives, not
+general-purpose encryption APIs. KDFs take caller-supplied costs; validate
+untrusted KDBX cost fields against application limits before deriving.
+
 ## Runtime timing limitations
 
 JavaScript engines, garbage collectors, JIT compilation, and scheduling provide
@@ -105,7 +128,8 @@ The Deno regression suite includes synthetic .NET envelope vectors cross-checked
 against the corresponding Neotales .NET implementation. Passwords, plaintexts,
 and metadata in those vectors are synthetic; no private key or customer data is
 used. The ChaCha20, Salsa20, and Poly1305 tests also include published
-specification vectors.
+specification vectors. KeePass primitive tests include published SHA/HMAC,
+NIST AES-CBC, Argon2, and KeePass AES-KDF vectors, plus synthetic round trips.
 
 The stream-cipher and Shamir code is adapted from Neotales MIT-licensed crypto
 source. The envelope code is a compatibility port of Neotales .NET

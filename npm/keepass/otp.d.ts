@@ -1,9 +1,12 @@
 /** HMAC digest supported by HOTP and TOTP. */
 export type OtpAlgorithm = "SHA1" | "SHA256" | "SHA512";
+/** Output alphabet. Steam's five-character encoding is TOTP-only. */
+export type OtpEncoder = "standard" | "steam";
 /** Common HOTP/TOTP parameters. */
 export interface OtpOptions {
     readonly algorithm?: OtpAlgorithm;
     readonly digits?: number;
+    readonly encoder?: OtpEncoder;
 }
 /** TOTP parameters; time is always supplied explicitly in Unix milliseconds. */
 export interface TotpOptions extends OtpOptions {
@@ -19,6 +22,8 @@ export interface OtpUri {
     readonly digits?: number;
     readonly counter?: bigint;
     readonly period?: number;
+    readonly image?: string;
+    readonly encoder?: OtpEncoder;
 }
 /** Validation failure with a stable code and value-free message. */
 export declare class OtpError extends Error {

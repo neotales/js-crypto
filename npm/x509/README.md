@@ -21,7 +21,21 @@ returned as nonextractable keypairs; alternatively, callers may supply a
 public key. CSR issuance verifies proof of possession but takes the subject and
 all extensions from the caller's explicit issuance options; it never copies
 CSR-requested extensions as authorization. Issuance supports intermediate CA
-path length, DNS/IP SAN, key usage and EKU. It is not a general PKIX path
+path length, DNS/IP SAN, key usage, EKU, Authority Information Access OCSP and
+CA Issuers URI locations, certificate policy OIDs, and custom DER extensions.
+AIA locations are encoded only; they are never fetched. Policy qualifiers are
+not supported. Custom extensions cannot replace builder-managed extension OIDs,
+must have unique OIDs, and are limited to 100 values of at most 1 MiB each
+within a 2 MiB aggregate extension-payload limit. A custom value must contain
+one definite-length TLV with canonical length encoding and no trailing bytes.
+The outer tag and contents (including nested DER structure and extension
+semantics) are not validated; the bytes are embedded unchanged in `extnValue`.
+URI values must be absolute ASCII URIs of at most 2048 characters, with no
+whitespace or controls; OIDs are dotted-decimal and limited to 128 characters.
+Options, nested arrays, and custom DER buffers are copied and validated before
+async key generation or CSR verification. These extensions are carried into
+both generated certificates and CSRs, and CSR extensions remain untrusted
+requests rather than issuance authorization. It is not a general PKIX path
 validator or a production CA: callers must protect their issuer signing key
 and make their own authorization and trust decisions. Supported key
 algorithms depend on the active Web Crypto provider; ECDSA P-384/P-521 and
@@ -38,6 +52,25 @@ key. It does not provide ML-KEM operations or certificate-chain validation; see
 key import, persistent key storage, network access, trust-store integration, or
 revocation checking.
 
+## Synthetic issuance
+
+Issuance returns the certificate and its generated nonextractable subject
+keypair when no public key is supplied:
+
+```ts
+import { createCertificateAuthority, issueCertificate } from "jsr:@neotales/x509";
+
+const { certificate: issuer, keys: issuerKeys } = await createCertificateAuthority({
+  subject: "CN=synthetic issuer",
+});
+const { certificate, keys } = await issueCertificate(issuer, issuerKeys.privateKey, {
+  subject: "CN=service.synthetic.test",
+  dnsNames: ["service.synthetic.test"],
+});
+if (!keys || keys.privateKey.extractable) throw new Error("Expected an ephemeral nonextractable key");
+console.log(certificate.subject);
+```
+
 ## Deno
 
 Save this as `inspect-certificate.ts`, then run
@@ -48,7 +81,9 @@ import { certificateSha256, parseCertificate } from "jsr:@neotales/x509";
 
 const inputPath = Deno.args[0];
 if (!inputPath) {
-  throw new Error("Usage: deno run --allow-read inspect-certificate.ts <certificate.pem>");
+  throw new Error(
+    "Usage: deno run --allow-read inspect-certificate.ts <certificate.pem>",
+  );
 }
 const pemText = await Deno.readTextFile(inputPath);
 const info = parseCertificate(pemText);
@@ -87,7 +122,9 @@ Tests use inline, synthetic public certificate data and need no filesystem
 permission or private key. They cover metadata reads, PEM/DER conversion,
 subarray handling, hashing, malformed inputs, synthetic certificate/CSR
 generation, intermediate issuance, extension inspection and signature
-verification. They do not validate certificate trust.
+verification. They do not validate certificate trust. A synthetic certificate
+and CSR carrying AIA, policy, and custom extensions were also inspected
+independently with OpenSSL's `x509 -text` and `req -text` commands.
 
 ## OpenSSH certificates
 
@@ -99,13 +136,13 @@ unless their names are explicitly allowed. Parsing alone is not verification,
 and verification does not perform SSH login, principal canonicalization,
 revocation checks, or a broader CA trust-chain decision.
 
-The implemented certificate subject/CA families are Ed25519, RSA, P-256
-ECDSA, ML-DSA-44/65/87, ML-DSA-44+Ed25519, and ML-DSA-87+P-384. RSA
-signatures must use `rsa-sha2-256` or `rsa-sha2-512`. Hybrid signatures require
-both component signatures; neither component can be used as a fallback. ML-DSA
-uses the pinned `@noble/post-quantum` 0.7.1 implementation; Ed25519, RSA, and
-ECDSA use Web Crypto. Runtime Web Crypto support can vary. Other algorithms
-(including DSA and security-key certificates) fail with
+Supported certificate subject/CA families mirror the Rust verifier's public SSH
+set: Ed25519, RSA, ECDSA P-256/P-384/P-521, ML-DSA-44/65/87, ML-DSA-44+Ed25519,
+and ML-DSA-87+P-384. RSA signatures must use `rsa-sha2-256` or `rsa-sha2-512`.
+Hybrid signatures require both component signatures; neither component can be
+used as a fallback. ML-DSA uses the pinned `@noble/post-quantum` 0.7.1
+implementation; Ed25519, RSA, and ECDSA use Web Crypto. Runtime Web Crypto
+support can vary. DSA, security-key, and other composite algorithms fail with
 `UNSUPPORTED_ALGORITHM`.
 
 ```ts

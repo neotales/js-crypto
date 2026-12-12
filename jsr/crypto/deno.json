@@ -1,6 +1,13 @@
 {
   "name": "@neotales/crypto",
   "version": "0.0.0-alpha.0",
+  "imports": {
+    "@noble/ciphers/aes.js": "npm:@noble/ciphers@2.5.0/aes.js",
+    "@noble/hashes/argon2.js": "npm:@noble/hashes@2.5.0/argon2.js",
+    "@noble/hashes/hmac.js": "npm:@noble/hashes@2.5.0/hmac.js",
+    "@noble/hashes/legacy.js": "npm:@noble/hashes@2.5.0/legacy.js",
+    "@noble/hashes/sha2.js": "npm:@noble/hashes@2.5.0/sha2.js"
+  },
   "exports": {
     ".": "./mod.ts",
     "./shamir": "./shamir.ts",

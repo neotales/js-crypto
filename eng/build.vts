@@ -11,7 +11,11 @@ const localSiblings = Object.fromEntries(
 
 for (const area of areas) {
   const manifest = manifests[area];
-  const dependencies = packageDependencies(manifest.imports, localSiblings);
+  const dependencies = packageDependencies(
+    manifest.imports,
+    localSiblings,
+    area === "keepass" ? ["@neotales/crypto"] : [],
+  );
   const packageJson = {
     name: manifest.name,
     version: manifest.version,
@@ -20,7 +24,7 @@ for (const area of areas) {
       : area === "age"
       ? "age v1 encryption helpers for Neotales"
       : area === "keepass"
-      ? "Bounded KDBX4 header inspection and standalone HOTP/TOTP helpers"
+      ? "KDBX inspection, editing, and standalone HOTP/TOTP helpers"
       : "X.509 public certificate metadata utilities",
     type: "module",
     module: "./mod.js",

@@ -1,9 +1,12 @@
 {
   "name": "@neotales/keepass",
   "version": "0.0.0-alpha.0",
+  "license": "MIT",
   "exports": "./mod.ts",
   "publish": {
     "exclude": [
+      "legacy/**",
+      "xml/encrypted_writer.ts",
       "*.test.ts",
       "*_test.ts",
       "**/*.test.ts",

@@ -1,0 +1,9 @@
+{
+  "nodeModulesDir": "auto",
+  "workspace": [
+    "./jsr/age",
+    "./jsr/crypto",
+    "./jsr/keepass",
+    "./jsr/x509"
+  ]
+}

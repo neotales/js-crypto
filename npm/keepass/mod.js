@@ -1,4 +1,3 @@
-export * from "./otp.js";
 /** Error parsing an untrusted KDBX header. */
 export class KdbxHeaderError extends Error {
     code;
@@ -22,10 +21,8 @@ const MAX_HEADER_BYTES = 1024 * 1024;
  *
  * This does not authenticate, decrypt, or validate the encrypted payload and
  * must not be used as evidence that a file is safe or that a password is valid.
- * At most 1 MiB of header bytes (including the signature and version) and 64
- * fields are parsed. This is not a limit on the total input/file size; bytes
- * after the header are not inspected or copied. Malformed/unsupported headers
- * fail with
+ * The header is limited to 1 MiB and 64 fields; the rest of a larger file is
+ * not read or copied. Malformed/unsupported headers fail with
  * {@link KdbxHeaderError}.
  */
 export function readKdbx4Header(input) {
@@ -117,6 +114,19 @@ export function readKdbx4Header(input) {
     const kdf = readKdf(required(fields, 11, "KDF parameters"));
     return { version, cipher, kdf, compression, bytesRead: offset };
 }
+export { Database, MergeStrategy } from "./database.js";
+export { BinaryPool, CustomData, CustomIcon, DeletedObject, Entry, Field, Group, Metadata, } from "./metadata.js";
+export { PathComparison, PathError, PathOptions } from "./path.js";
+export { entriesByPath, findEntryByPath, findGroupByPath } from "./path.js";
+export { KeePassColor, KeePassTimestamp, KeePassUuid } from "./primitives.js";
+export { VariantDictionary } from "./variant_dictionary.js";
+export { KeePassError } from "./errors.js";
+export { DEFAULT_LIMITS, resolveLimits } from "./limits.js";
+export { ProtectedValue } from "./secrets.js";
+export { createInnerStream, InnerRandomStream } from "./inner_stream.js";
+export { decodeOtpSecret, encodeOtpSecret, formatOtpUri, hotp, OtpError, parseOtpUri, totp, } from "./otp.js";
+export { exportSemanticXml, exportXml, importXml, parseSemanticDocument, parseSemanticXml, } from "./xml.js";
+export { databaseToSemantic, semanticToDatabase } from "./xml/model_codec.js";
 function readKdf(bytes) {
     // KDBX VariantDictionary v1: version bytes, typed key/value pairs, terminator.
     if (bytes.length < 3 || bytes[0] !== 0 || bytes[1] !== 1) {

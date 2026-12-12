@@ -1,8 +1,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { Encrypter } from "age-encryption";
 import {
   AgeError,
   authenticateDetachedHeader,
+  createAgeSeekReader,
   decryptWithIdentities,
   decryptWithIdentity,
   decryptWithPassphrase,
@@ -14,6 +16,7 @@ import {
   generateHybridKeyPair,
   generateX25519KeyPair,
   inspectAgeHeader,
+  openSeekableAge,
 } from "../npm/age/mod.js";
 
 async function mutateImmediately(input, operation) {
@@ -131,4 +134,76 @@ test("tagged-classical recipients are explicitly unsupported, not a mixed securi
     encryptForRecipients(new Uint8Array([1]), [classical.recipient, tagged]),
     (error) => error instanceof AgeError && error.code === "AGE_UNSUPPORTED_CAPABILITY",
   );
+});
+
+test("seek APIs open detached and combined files with bounded absolute reads", async () => {
+  const pair = await generateX25519KeyPair();
+  const plaintext = new Uint8Array(3 * 1024 * 1024 + 19);
+  plaintext.forEach((_, index) => plaintext[index] = index & 255);
+  const encrypter = new Encrypter();
+  encrypter.addRecipient(pair.recipient);
+  const ciphertext = await encrypter.encrypt(plaintext);
+  const header = Buffer.from(headerOnly(ciphertext));
+  const payload = ciphertext.subarray(header.length);
+
+  function sourceFor(bytes, absoluteBase = 0) {
+    const reads = [];
+    return {
+      size: bytes.length,
+      reads,
+      get bytesRead() {
+        return reads.reduce((sum, read) => sum + read.length, 0);
+      },
+      async readAt(offset, length, signal) {
+        reads.push({ offset: offset + absoluteBase, length, signal });
+        return bytes.slice(offset, offset + length);
+      },
+    };
+  }
+
+  const detachedHeader = Buffer.from(header);
+  const detachedSource = sourceFor(payload);
+  const detachedPending = createAgeSeekReader(
+    detachedHeader,
+    pair.identity,
+    detachedSource,
+    { maxReadBytes: 4096, maxOutputBytes: 128 },
+  );
+  detachedHeader.fill(0);
+  const detached = await detachedPending;
+  const detachedBytes = await detached.readAt(2 * 65536 + 7, 39);
+  assert.deepEqual(detachedBytes, plaintext.slice(2 * 65536 + 7, 2 * 65536 + 46));
+  const detachedCopy = detachedBytes.slice();
+  detachedBytes.fill(0);
+  assert.deepEqual(
+    await detached.readAt(2 * 65536 + 7, 39),
+    detachedCopy,
+  );
+  detached.dispose();
+
+  const combinedSource = sourceFor(ciphertext);
+  const combined = await openSeekableAge(
+    combinedSource,
+    pair.identity,
+    { maxReadBytes: 4096, maxOutputBytes: 128 },
+  );
+  assert.deepEqual(
+    await combined.readAt(65536 + 11, 57),
+    plaintext.slice(65536 + 11, 65536 + 68),
+  );
+  assert.ok(combinedSource.bytesRead < ciphertext.length);
+  assert.ok(combinedSource.reads.every((read) => read.length <= 4096));
+  assert.ok(
+    combinedSource.reads.some((read) =>
+      read.offset === header.length + 16 + 65536 + 16
+    ),
+    "payload read offsets must include the discovered header and STREAM framing",
+  );
+  combined.dispose();
+
+  const invalidLimitSource = sourceFor(ciphertext);
+  await assert.rejects(
+    openSeekableAge(invalidLimitSource, pair.identity, { maxReadBytes: 0 }),
+  );
+  assert.equal(invalidLimitSource.reads.length, 0);
 });

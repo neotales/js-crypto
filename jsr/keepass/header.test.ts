@@ -26,7 +26,9 @@ function u32(value: number): Uint8Array {
 }
 
 function concat(...parts: Uint8Array[]): Uint8Array {
-  const result = new Uint8Array(parts.reduce((size, part) => size + part.length, 0));
+  const result = new Uint8Array(
+    parts.reduce((size, part) => size + part.length, 0),
+  );
   let offset = 0;
   for (const part of parts) {
     result.set(part, offset);
@@ -48,8 +50,22 @@ function header(key = new TextEncoder().encode("$UUID")): Uint8Array {
     Uint8Array.of(0, 1, 0x42),
     variant(key),
     variant(Uint8Array.of(
-      0xc9, 0xd9, 0xf3, 0x9a, 0x62, 0x8a, 0x44, 0x60,
-      0xbf, 0x74, 0x0d, 0x08, 0xc1, 0x8a, 0x4f, 0xea,
+      0xc9,
+      0xd9,
+      0xf3,
+      0x9a,
+      0x62,
+      0x8a,
+      0x44,
+      0x60,
+      0xbf,
+      0x74,
+      0x0d,
+      0x08,
+      0xc1,
+      0x8a,
+      0x4f,
+      0xea,
     )),
     Uint8Array.of(0),
   );
@@ -57,10 +73,27 @@ function header(key = new TextEncoder().encode("$UUID")): Uint8Array {
     u32(0x9aa2d903),
     u32(0xb54bfb67),
     u32(0x00040001),
-    field(2, Uint8Array.of(
-      0x31, 0xc1, 0xf2, 0xe6, 0xbf, 0x71, 0x43, 0x50,
-      0xbe, 0x58, 0x05, 0x21, 0x6a, 0xfc, 0x5a, 0xff,
-    )),
+    field(
+      2,
+      Uint8Array.of(
+        0x31,
+        0xc1,
+        0xf2,
+        0xe6,
+        0xbf,
+        0x71,
+        0x43,
+        0x50,
+        0xbe,
+        0x58,
+        0x05,
+        0x21,
+        0x6a,
+        0xfc,
+        0x5a,
+        0xff,
+      ),
+    ),
     field(3, u32(0)),
     field(4, new Uint8Array(32)),
     field(7, new Uint8Array(16)),
@@ -79,15 +112,19 @@ Deno.test("header reader accepts large payloads without including them in header
 });
 
 Deno.test("header reader reports malformed UTF-8 with a stable typed error", () => {
-  assertThrows(() => readKdbx4Header(header(Uint8Array.of(0xff))), "INVALID_UTF8");
+  assertThrows(
+    () => readKdbx4Header(header(Uint8Array.of(0xff))),
+    "INVALID_UTF8",
+  );
 });
 
 Deno.test("header reader rejects header structures beyond the field bound", () => {
   const base = header();
   const terminator = field(0, Uint8Array.of(13, 10, 13, 10));
   const prefix = base.subarray(0, base.length - terminator.length);
-  const extra = Array.from({ length: 60 }, (_, index) =>
-    field(20 + index, new Uint8Array())
+  const extra = Array.from(
+    { length: 60 },
+    (_, index) => field(20 + index, new Uint8Array()),
   );
   assertThrows(
     () => readKdbx4Header(concat(prefix, ...extra, terminator)),
