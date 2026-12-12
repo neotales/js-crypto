@@ -43,10 +43,10 @@ async function runBrowser(lane: string, dir: string, target: string): Promise<vo
     if (executablePath) options.executablePath = executablePath;
   }
   let browser: Awaited<ReturnType<typeof launcher.launch>> | undefined;
+  const pageErrors: string[] = [];
   try {
     browser = await launcher.launch(options);
     const page = await browser.newPage();
-    const pageErrors: string[] = [];
     page.on("pageerror", (error) => pageErrors.push(error.message));
     await page.goto(`http://127.0.0.1:${server.port}/`, { waitUntil: "load", timeout: 20_000 });
     await page.waitForFunction(() => (globalThis as any).__webResult?.count > 0, null, { timeout: 20_000 });
@@ -56,7 +56,7 @@ async function runBrowser(lane: string, dir: string, target: string): Promise<vo
     console.log(`PASS crypto/${target} assertions=${count}`);
   } catch (error) {
     if (pageErrors.length) throw new Error(`browser page error: ${pageErrors.join("; ")}`, { cause: error });
-    if (/Executable doesn't exist|browserType\.launch:.*(not found|install|missing dependencies)|Host system is missing dependencies/i.test(message(error))) {
+    if (/Executable doesn't exist|browserType\.launch:.*(not found|install|missing dependencies)|Host system is missing dependencies|Host system is missing dependencies to run browsers|cannot open shared object file|Library not loaded|error while loading shared libraries/i.test(message(error))) {
       return notRun(lane, `Playwright browser is unavailable: ${message(error)}`);
     }
     throw error;

@@ -1,6 +1,6 @@
 // Bun-hosted runtime matrix launcher. Runtime suites are bundled as browser IIFEs
 // so legacy engines need neither modules nor top-level await.
-import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 const lane = Bun.argv[2] ?? "";
@@ -13,11 +13,6 @@ const root = join(import.meta.dir, "..");
 const out = join(root, ".build/runtime", lane);
 mkdirSync(out, { recursive: true });
 const { runWeb } = await import("./runtime-web.ts");
-const browser = ["ende", "quickjs", "txiki", "jerry", "clearscript", "vaeljs", "vaeljs-native"].includes(lane);
-if (browser) {
-  const build = Bun.spawnSync(["vjs", "eng/build.vts"], { cwd: root, stdout: "inherit", stderr: "inherit" });
-  if (build.exitCode !== 0) throw Error("npm workspace build failed");
-}
 let failures = 0;
 for (const name of packages) {
   try {
@@ -26,20 +21,21 @@ for (const name of packages) {
     writeFileSync(entry, lane === "async"
       ? `import { run } from ${JSON.stringify(test)};\nrun().then(first => Promise.resolve().then(() => run()).then(second => { if (!Number.isSafeInteger(first) || first <= 0 || second !== first) throw Error("async scheduling assertion count mismatch"); console.log("PASS crypto/${name} assertions=" + second); })).catch(e => { console.error(e); throw e; });\n`
       : `import { run } from ${JSON.stringify(test)};\nrun().then(n => { if (!Number.isSafeInteger(n) || n <= 0) throw Error("assertions must be positive"); console.log("PASS crypto/${name} assertions=" + n); }).catch(e => { console.error(e); throw e; });\n`);
+    const browser = ["ende", "quickjs", "txiki", "jerry", "clearscript", "vaeljs", "vaeljs-native"].includes(lane);
     const file = browser ? await iife(entry, name) : entry;
     let command: string[];
-    if (lane === "bun" || lane === "async") command = ["bun", file];
-    else if (lane === "node") command = ["node", (await bundle(entry, "esm", "node", name))];
-    else if (lane === "deno") command = ["deno", "run", "--allow-env", "--allow-read", file];
-    else if (lane === "ende") command = ["ende", "run", "--allow-env", "--allow-read", file];
-    else if (lane === "quickjs") command = [which("qjs-linux-x86_64"), "--std", file];
+    if (lane === "bun" || lane === "async") command = [which("bun"), file];
+    else if (lane === "node") command = [which("node"), (await bundle(entry, "esm", "node", name))];
+    else if (lane === "deno") command = [which("deno"), "run", "--allow-env", "--allow-read", file];
+    else if (lane === "ende") command = [which("ende"), "run", "--allow-env", "--allow-read", file];
+    else if (lane === "quickjs") command = [which("qjs-linux-x86_64", "qjs"), "--std", file];
     else if (lane === "txiki") command = [which("tjs"), "run", file];
     else if (lane === "jerry") command = [which("jerry"), file];
-    else if (lane === "clearscript") command = ["dotnet", "run", "--project", join(import.meta.dir, "clearscript/ClearScriptHost.csproj"), "-c", "Release", "--", file];
+    else if (lane === "clearscript") command = [which("dotnet"), "run", "--project", join(import.meta.dir, "clearscript/ClearScriptHost.csproj"), "-c", "Release", "--", file];
     else if (lane === "vaeljs" || lane === "vaeljs-native") {
       const flags = lane === "vaeljs" ? ["--no-config", "--no-allow-remote", "--no-npm", "--node-globals"] : ["--no-config", "--no-allow-remote", "--no-npm", "--no-node-compat", "--no-node-globals"];
       await probeVaeljs(flags);
-      command = ["vjs", ...flags, file];
+      command = [which("vjs"), ...flags, file];
     } else if (["chromium", "firefox", "webkit", "workerd"].includes(lane)) {
       await runWeb(lane, name);
       continue;
@@ -65,9 +61,9 @@ async function bundle(entry: string, format: "esm", target: "node", name: string
   await Bun.write(dest, result.outputs[0]!);
   return dest;
 }
-function which(bin: string): string {
-  const path = Bun.which(bin);
-  if (!path) { const why = lane === "quickjs" ? "qjs-linux-x86_64 is not on PATH" : lane === "txiki" ? "tjs is not on PATH" : lane === "jerry" ? "jerry is not on PATH" : `${bin} is not on PATH`; console.error(`not run ${lane}: ${why}`); throw Error(`missing tool: ${why}`); }
+function which(bin: string, fallback?: string): string {
+  const path = Bun.which(bin) ?? (fallback ? Bun.which(fallback) : null);
+  if (!path) { const why = `${bin}${fallback ? ` (or ${fallback})` : ""} is not on PATH`; console.error(`not run ${lane}: ${why}`); throw Error(`missing tool: ${why}`); }
   return path;
 }
 async function runChecked(cmd: string[], marker: string | null): Promise<void> {
@@ -76,13 +72,20 @@ async function runChecked(cmd: string[], marker: string | null): Promise<void> {
   const [code, stdout, stderr] = await Promise.all([child.exited, new Response(child.stdout).text(), new Response(child.stderr).text()]); clearTimeout(timer);
   const lines = `${stdout}\n${stderr}`; process.stdout.write(stdout); process.stderr.write(stderr);
   const matches = marker === null ? [] : lines.split(/\r?\n/).filter(x => x.startsWith(marker));
-  if (code !== 0 || (marker !== null && (matches.length !== 1 || !/^PASS crypto\/(crypto|age|keepass|x509) assertions=\d+$/.test(matches[0])))) throw Error(`host verification failed: exit=${code}; expected exactly ${marker ?? "successful probe"}`);
+  if (code !== 0 || (marker !== null && (matches.length !== 1 || !/^PASS crypto\/(crypto|age|keepass|x509) assertions=[1-9]\d*$/.test(matches[0])))) throw Error(`host verification failed: exit=${code}; expected exactly ${marker ?? "successful probe"}`);
 }
 async function probeVaeljs(flags: string[]): Promise<void> {
  const file = join(out,"vaeljs-probe.ts");
   if (lane === "vaeljs") writeFileSync(file, `import { strict as assert } from "node:assert"; import { get } from "vael:env"; if(typeof process!=="object"||typeof Buffer!=="function") throw Error("Node globals missing"); assert.equal(typeof get,"function");`);
  else writeFileSync(file, `import { get } from "vael:env"; if(typeof process!=="undefined"||typeof Buffer!=="undefined") throw Error("Node globals leaked"); if(typeof get!=="function") throw Error("vael:env missing");`);
- await runChecked(["vjs", ...flags, file], null);
-  if (lane === "vaeljs-native") { writeFileSync(file, `import "node:assert"; throw Error("node:* import unexpectedly loaded");`); const c=Bun.spawn(["vjs",...flags,file],{cwd:root,stdout:"pipe",stderr:"pipe"}); const [code,err]=await Promise.all([c.exited,new Response(c.stderr).text()]); if(code===0||!/(node:assert.*(?:disabled|not allowed|requires node compatibility)|node compatibility.*disabled)/i.test(err)) throw Error(`native VaelJS did not specifically reject node:assert (exit ${code}): ${err}`); }
+  await runChecked([which("vjs"), ...flags, file], null);
+  if (lane === "vaeljs-native") {
+    writeFileSync(file, `import "node:assert"; throw Error("node:* import unexpectedly loaded");`);
+    const child = Bun.spawn([which("vjs"), ...flags, file], { cwd: root, stdout: "pipe", stderr: "pipe" });
+    const timeout = new Promise<never>((_, reject) => setTimeout(() => { child.kill(); reject(new Error("VaelJS negative probe timed out after 10000ms")); }, 10_000));
+    const result = await Promise.race([Promise.all([child.exited, new Response(child.stderr).text()]), timeout]);
+    const [code, stderr] = result;
+    if (code === 0 || !/node:assert.*(?:disabled|not allowed|requires node compatibility)|node compatibility.*disabled/i.test(stderr)) throw Error(`native VaelJS did not specifically reject node:assert (exit ${code}): ${stderr}`);
+  }
 }
 function message(e: unknown): string { return e instanceof Error ? e.message : String(e); }

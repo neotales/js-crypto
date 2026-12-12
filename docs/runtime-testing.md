@@ -1,0 +1,60 @@
+# Runtime testing
+
+`bun run test:matrix` runs each selected package on each selected runtime and
+writes the full report to `.build/test-matrix.json`. It exits non-zero if a
+selected runtime fails or omits its completion marker. The default selection
+is all four packages (`crypto`, `age`, `keepass`, `x509`) and all 15 lanes.
+CI requires Bun, Node, and Deno across all four packages; VaelJS compatibility
+and native modes are additionally checked against the `crypto` package.
+
+The Bun/Node/Deno rows are the required portable baseline. Other rows are
+narrow compatibility smoke tests, not a claim that every package supports
+every host. In particular, a host lacking required web APIs or an installed
+browser is reported as failed or unavailable rather than silently treated as
+passing.
+
+The latest full local run tested all 15 lanes against four packages (60
+cells). Each cell is marked passed, failed, or unavailable:
+
+| Lane | crypto | age | keepass | x509 |
+| --- | --- | --- | --- | --- |
+| bun | passed | passed | passed | passed |
+| async | passed | passed | passed | passed |
+| node | passed | passed | passed | passed |
+| deno | passed | passed | passed | passed |
+| ende | passed | passed | passed | passed |
+| quickjs | passed | failed | failed | failed |
+| workerd | passed | passed | passed | passed |
+| txiki | passed | passed | passed | passed |
+| clearscript | passed | failed | failed | failed |
+| jerry | passed | failed | failed | failed |
+| chromium | passed | passed | passed | passed |
+| firefox | passed | passed | passed | passed |
+| webkit | unavailable | unavailable | unavailable | unavailable |
+| vaeljs | passed | passed | failed | passed |
+| vaeljs-native | passed | failed | failed | failed |
+
+Summary: 43 passed, 13 failed, 4 unavailable. QuickJS, ClearScript, and
+VaelJS-native failures involved missing `TextEncoder` / `TextDecoder`; Jerry
+failed with a `ReferenceError` in age and keepass and a `SyntaxError` in x509.
+VaelJS keepass's HMAC operation was unavailable. WebKit's Playwright host
+reported missing system browser libraries and was classified unavailable.
+
+These results are an observed smoke-test snapshot, not permanent support
+guarantees. Review `.build/test-matrix.json` for exact command output and
+assertion counts from the latest local run.
+
+Selections are comma-separated, reject duplicates and unknown names:
+
+```sh
+TEST_LANES=bun,node,deno bun run test:matrix
+TEST_LANES=vaeljs TEST_PACKAGES=crypto bun run test:matrix
+TEST_LANES=vaeljs-native TEST_PACKAGES=crypto bun run test:matrix
+TEST_PACKAGES=crypto,keepass bun run test:matrix
+```
+
+The `async` lane runs the same asynchronous suite twice, with the second run
+scheduled through an additional awaited microtask. It requires equal,
+positive assertion counts; it is not an alias for the normal Bun lane.
+
+`TEST_TIMEOUT_MS` sets the per-cell timeout (default 60000 ms).
