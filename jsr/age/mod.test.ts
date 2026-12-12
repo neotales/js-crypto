@@ -140,7 +140,13 @@ Deno.test("byte encryption snapshots mutable input before asynchronous work", as
   const expected = original.slice();
   const pending = encryptForRecipient(original, pair.recipient);
   original.fill(99);
-  assertBytesEqual(await decryptWithIdentity(await pending, pair.identity), expected);
+  const ciphertext = await pending;
+  assertBytesEqual(await decryptWithIdentity(ciphertext, pair.identity), expected);
+  const ciphertextLength = ciphertext.length;
+  const decryptPending = decryptWithIdentity(ciphertext, pair.identity);
+  ciphertext.fill(0);
+  assertBytesEqual(await decryptPending, expected);
+  if (ciphertextLength === 0) throw new Error("test ciphertext was unexpectedly empty");
 });
 
 Deno.test("age byte APIs enforce size bounds and pre-aborted signals", async () => {
