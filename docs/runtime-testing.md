@@ -5,7 +5,8 @@ writes the full report to `.build/test-matrix.json`. It exits non-zero if a
 selected runtime fails or omits its completion marker. The default selection
 is all four packages (`crypto`, `age`, `keepass`, `x509`) and all 15 lanes.
 CI requires Bun, Node, and Deno across all four packages; VaelJS compatibility
-and native modes are additionally checked against the `crypto` package.
+mode is additionally checked against `crypto`, `age`, and `x509`, while native
+mode is checked against `crypto`.
 
 The Bun/Node/Deno rows are the required portable baseline. Other rows are
 narrow compatibility smoke tests, not a claim that every package supports

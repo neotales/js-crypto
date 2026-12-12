@@ -48,6 +48,8 @@ node --test test/node_envelope.test.mjs test/age-buffer.test.mjs
 The Deno tests are the default source suite; the Node command covers consumer
 regressions against generated npm output. `npm run build` compiles JSR sources
 into the npm twins. Do not hand-edit generated `npm/*/mod.js` or `mod.d.ts`.
+Runtime compatibility smoke-test lanes, supported scopes, and selection
+commands are documented in [docs/runtime-testing.md](docs/runtime-testing.md).
 Commands for opt-in Rust/.NET/OpenSSL/CLI interoperability profiles and their
 prerequisites are in [docs/interop.md](docs/interop.md). Encrypted KDBX
 cross-language coverage is not equivalent across peers: Rust edit cases are
