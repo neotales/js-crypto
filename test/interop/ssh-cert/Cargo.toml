@@ -1,0 +1,9 @@
+[package]
+name = "ssh-cert-interop"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+publish = false
+
+[dependencies]
+neotales-x509 = { git = "https://github.com/neotales/rs-x509", rev = "8ddc9b082da22f0bcc15a838741e141a5ee94fc5" }

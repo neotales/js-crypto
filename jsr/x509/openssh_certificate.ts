@@ -70,7 +70,10 @@ class Reader {
     this.end = end;
   }
   take(length: number): Uint8Array {
-    if (!Number.isSafeInteger(length) || length < 0 || this.offset + length > this.end) {
+    if (
+      !Number.isSafeInteger(length) || length < 0 ||
+      this.offset + length > this.end
+    ) {
       invalid("Truncated OpenSSH certificate");
     }
     const result = this.data.subarray(this.offset, this.offset + length);
@@ -88,7 +91,10 @@ class Reader {
   string(): Uint8Array {
     const length = this.u32();
     if (length > MAX_FIELD_BYTES) {
-      throw new OpenSshCertificateError("LIMIT_EXCEEDED", "OpenSSH field exceeds size limit");
+      throw new OpenSshCertificateError(
+        "LIMIT_EXCEEDED",
+        "OpenSSH field exceeds size limit",
+      );
     }
     return this.take(length);
   }
@@ -119,7 +125,9 @@ function blob(...fields: Uint8Array[]): Uint8Array {
 }
 
 function concat(...parts: Uint8Array[]): Uint8Array {
-  const output = new Uint8Array(parts.reduce((sum, part) => sum + part.length, 0));
+  const output = new Uint8Array(
+    parts.reduce((sum, part) => sum + part.length, 0),
+  );
   let offset = 0;
   for (const part of parts) {
     output.set(part, offset);
@@ -137,7 +145,10 @@ function parseList(data: Uint8Array): string[] {
   const result: string[] = [];
   while (!reader.done()) {
     if (result.length === MAX_ENTRIES) {
-      throw new OpenSshCertificateError("LIMIT_EXCEEDED", "Too many certificate entries");
+      throw new OpenSshCertificateError(
+        "LIMIT_EXCEEDED",
+        "Too many certificate entries",
+      );
     }
     result.push(reader.text());
   }
@@ -150,11 +161,16 @@ function parseOptions(data: Uint8Array): string[] {
   let previous = "";
   while (!reader.done()) {
     if (names.length === MAX_ENTRIES) {
-      throw new OpenSshCertificateError("LIMIT_EXCEEDED", "Too many certificate options");
+      throw new OpenSshCertificateError(
+        "LIMIT_EXCEEDED",
+        "Too many certificate options",
+      );
     }
     const name = reader.text();
     reader.string(); // Preserve the opaque value in the signed bytes; caller policy is fail-closed.
-    if (!name || name <= previous) invalid("Certificate options must be unique and sorted");
+    if (!name || name <= previous) {
+      invalid("Certificate options must be unique and sorted");
+    }
     names.push(name);
     previous = name;
   }
@@ -164,26 +180,56 @@ function parseOptions(data: Uint8Array): string[] {
 function parseKeyBlob(data: Uint8Array): string {
   const reader = new Reader(data);
   const algorithm = reader.text();
-  if (algorithm.endsWith("-cert-v01@openssh.com")) invalid("CA key must not be a certificate");
+  if (algorithm.endsWith("-cert-v01@openssh.com")) {
+    invalid("CA key must not be a certificate");
+  }
   if (algorithm === "ssh-ed25519") {
-    if (reader.string().length !== 32) invalid("Invalid Ed25519 public key length");
+    if (reader.string().length !== 32) {
+      invalid("Invalid Ed25519 public key length");
+    }
   } else if (algorithm === "ssh-rsa") {
     reader.string(); // exponent mpint
     reader.string(); // modulus mpint
   } else if (algorithm === "ecdsa-sha2-nistp256") {
-    if (reader.text() !== "nistp256" || reader.string().length !== 65) invalid("Invalid P-256 key");
-  } else if (["ssh-mldsa-44", "ssh-mldsa-65", "ssh-mldsa-87"].includes(algorithm)) {
-    const expected = algorithm === "ssh-mldsa-44" ? 1312 : algorithm === "ssh-mldsa-65" ? 1952 : 2592;
-    if (reader.string().length !== expected) invalid("Invalid ML-DSA key length");
+    if (reader.text() !== "nistp256" || reader.string().length !== 65) {
+      invalid("Invalid P-256 key");
+    }
+  } else if (algorithm === "ecdsa-sha2-nistp384") {
+    if (reader.text() !== "nistp384" || reader.string().length !== 97) {
+      invalid("Invalid P-384 key");
+    }
+  } else if (algorithm === "ecdsa-sha2-nistp521") {
+    if (reader.text() !== "nistp521" || reader.string().length !== 133) {
+      invalid("Invalid P-521 key");
+    }
+  } else if (
+    ["ssh-mldsa-44", "ssh-mldsa-65", "ssh-mldsa-87"].includes(algorithm)
+  ) {
+    const expected = algorithm === "ssh-mldsa-44"
+      ? 1312
+      : algorithm === "ssh-mldsa-65"
+      ? 1952
+      : 2592;
+    if (reader.string().length !== expected) {
+      invalid("Invalid ML-DSA key length");
+    }
   } else if (algorithm === "ssh-mldsa44-ed25519") {
-    if (reader.string().length !== 1344) invalid("Invalid ML-DSA-44/Ed25519 key length");
+    if (reader.string().length !== 1344) {
+      invalid("Invalid ML-DSA-44/Ed25519 key length");
+    }
   } else if (algorithm === "ssh-mldsa87-p384") {
     const packed = new Reader(reader.string());
-    if (packed.take(2592).length !== 2592 || packed.string().length !== 97 || !packed.done()) {
+    if (
+      packed.take(2592).length !== 2592 || packed.string().length !== 97 ||
+      !packed.done()
+    ) {
       invalid("Invalid ML-DSA-87/P-384 key");
     }
   } else {
-    throw new OpenSshCertificateError("UNSUPPORTED_ALGORITHM", `Unsupported key algorithm: ${algorithm}`);
+    throw new OpenSshCertificateError(
+      "UNSUPPORTED_ALGORITHM",
+      `Unsupported key algorithm: ${algorithm}`,
+    );
   }
   if (!reader.done()) invalid("Trailing bytes in public key");
   return algorithm;
@@ -203,14 +249,20 @@ const verificationData = new WeakMap<OpenSshCertificate, {
 export function parseOpenSshCertificate(input: Uint8Array): OpenSshCertificate {
   if (!(input instanceof Uint8Array)) invalid("Certificate must be bytes");
   if (input.length > MAX_CERTIFICATE_BYTES) {
-    throw new OpenSshCertificateError("LIMIT_EXCEEDED", "Certificate exceeds size limit");
+    throw new OpenSshCertificateError(
+      "LIMIT_EXCEEDED",
+      "Certificate exceeds size limit",
+    );
   }
   input = input.slice();
   const r = new Reader(input);
   const algorithm = r.text();
   const baseAlgorithm = certificateBaseAlgorithm(algorithm);
   if (!baseAlgorithm) {
-    throw new OpenSshCertificateError("UNSUPPORTED_ALGORITHM", `Unsupported certificate algorithm: ${algorithm}`);
+    throw new OpenSshCertificateError(
+      "UNSUPPORTED_ALGORITHM",
+      `Unsupported certificate algorithm: ${algorithm}`,
+    );
   }
   r.string(); // nonce
   const subjectStart = r.offset;
@@ -220,36 +272,63 @@ export function parseOpenSshCertificate(input: Uint8Array): OpenSshCertificate {
     r.string();
     r.string();
   } else if (baseAlgorithm === "ecdsa-sha2-nistp256") {
-    if (r.text() !== "nistp256" || r.string().length !== 65) invalid("Invalid P-256 subject key");
+    if (r.text() !== "nistp256" || r.string().length !== 65) {
+      invalid("Invalid P-256 subject key");
+    }
+  } else if (baseAlgorithm === "ecdsa-sha2-nistp384") {
+    if (r.text() !== "nistp384" || r.string().length !== 97) {
+      invalid("Invalid P-384 subject key");
+    }
+  } else if (baseAlgorithm === "ecdsa-sha2-nistp521") {
+    if (r.text() !== "nistp521" || r.string().length !== 133) {
+      invalid("Invalid P-521 subject key");
+    }
   } else if (baseAlgorithm === "ssh-mldsa44-ed25519") {
     if (r.string().length !== 1344) invalid("Invalid composite subject key");
   } else if (baseAlgorithm === "ssh-mldsa87-p384") {
     const packed = new Reader(r.string());
     packed.take(2592);
-    if (packed.string().length !== 97 || !packed.done()) invalid("Invalid composite subject key");
+    if (packed.string().length !== 97 || !packed.done()) {
+      invalid("Invalid composite subject key");
+    }
   } else {
-    const expected = baseAlgorithm === "ssh-mldsa-44" ? 1312 : baseAlgorithm === "ssh-mldsa-65" ? 1952 : 2592;
+    const expected = baseAlgorithm === "ssh-mldsa-44"
+      ? 1312
+      : baseAlgorithm === "ssh-mldsa-65"
+      ? 1952
+      : 2592;
     if (r.string().length !== expected) invalid("Invalid ML-DSA subject key");
   }
-  const subjectKey = concat(blob(new TextEncoder().encode(baseAlgorithm)), input.subarray(subjectStart, r.offset));
+  const subjectKey = concat(
+    blob(new TextEncoder().encode(baseAlgorithm)),
+    input.subarray(subjectStart, r.offset),
+  );
   const serial = r.u64();
   const typeValue = r.u32();
-  if (typeValue !== 1 && typeValue !== 2) invalid("Certificate type must be user or host");
+  if (typeValue !== 1 && typeValue !== 2) {
+    invalid("Certificate type must be user or host");
+  }
   const keyId = r.text();
   const principals = parseList(r.string());
   const validAfter = r.u64();
   const validBefore = r.u64();
-  if (validBefore <= validAfter) invalid("Certificate validity interval is empty");
+  if (validBefore <= validAfter) {
+    invalid("Certificate validity interval is empty");
+  }
   const criticalOptions = parseOptions(r.string());
   const extensions = parseOptions(r.string());
-  if (r.string().length !== 0) invalid("Reserved certificate field is not empty");
+  if (r.string().length !== 0) {
+    invalid("Reserved certificate field is not empty");
+  }
   const signatureKey = r.string();
   const signedEnd = r.offset;
   const caAlgorithm = parseKeyBlob(signatureKey);
   const signatureBlob = new Reader(r.string());
   const signatureAlgorithm = signatureBlob.text();
   const signature = signatureBlob.string();
-  if (!signatureBlob.done() || !r.done()) invalid("Trailing or malformed signature data");
+  if (!signatureBlob.done() || !r.done()) {
+    invalid("Trailing or malformed signature data");
+  }
   const output: OpenSshCertificate = Object.freeze({
     algorithm,
     serial,
@@ -278,6 +357,8 @@ function certificateBaseAlgorithm(name: string): string | undefined {
     "ssh-ed25519-cert-v01@openssh.com": "ssh-ed25519",
     "ssh-rsa-cert-v01@openssh.com": "ssh-rsa",
     "ecdsa-sha2-nistp256-cert-v01@openssh.com": "ecdsa-sha2-nistp256",
+    "ecdsa-sha2-nistp384-cert-v01@openssh.com": "ecdsa-sha2-nistp384",
+    "ecdsa-sha2-nistp521-cert-v01@openssh.com": "ecdsa-sha2-nistp521",
     "ssh-mldsa-44-cert-v01@golang.org": "ssh-mldsa-44",
     "ssh-mldsa-65-cert-v01@golang.org": "ssh-mldsa-65",
     "ssh-mldsa-87-cert-v01@golang.org": "ssh-mldsa-87",
@@ -294,21 +375,38 @@ function mpintBytes(value: Uint8Array): Uint8Array {
   return padded;
 }
 
-function sshSignatureToRaw(signatureBlob: Uint8Array): Uint8Array {
+function sshSignatureToRaw(
+  signatureBlob: Uint8Array,
+  scalarLength: number,
+): Uint8Array {
   const r = new Reader(signatureBlob);
   const first = mpintBytes(r.string());
   const second = mpintBytes(r.string());
-  if (!r.done() || first.length > 33 || second.length > 33) invalid("Invalid P-256 signature");
-  const output = new Uint8Array(64);
-  output.set(first.subarray(Math.max(0, first.length - 32)), 32 - Math.min(32, first.length));
-  output.set(second.subarray(Math.max(0, second.length - 32)), 64 - Math.min(32, second.length));
+  if (
+    !r.done() || first.length > scalarLength + 1 ||
+    second.length > scalarLength + 1
+  ) {
+    invalid("Invalid ECDSA signature");
+  }
+  const output = new Uint8Array(scalarLength * 2);
+  output.set(
+    first.subarray(Math.max(0, first.length - scalarLength)),
+    scalarLength - Math.min(scalarLength, first.length),
+  );
+  output.set(
+    second.subarray(Math.max(0, second.length - scalarLength)),
+    scalarLength * 2 - Math.min(scalarLength, second.length),
+  );
   return output;
 }
 
 function rsaSignatureAlgorithm(name: string): "SHA-256" | "SHA-512" {
   if (name === "rsa-sha2-256") return "SHA-256";
   if (name === "rsa-sha2-512") return "SHA-512";
-  throw new OpenSshCertificateError("UNSUPPORTED_ALGORITHM", `Unsupported RSA signature: ${name}`);
+  throw new OpenSshCertificateError(
+    "UNSUPPORTED_ALGORITHM",
+    `Unsupported RSA signature: ${name}`,
+  );
 }
 
 /**
@@ -323,49 +421,90 @@ export async function verifyOpenSshCertificate(
 ): Promise<void> {
   const data = verificationData.get(certificate);
   if (!data) invalid("Certificate was not produced by this parser");
-  if (!(caPublicKey instanceof Uint8Array) || !same(caPublicKey, certificate.signatureKey)) {
-    throw new OpenSshCertificateError("POLICY_REJECTED", "Supplied CA key does not match certificate CA key");
+  if (
+    !(caPublicKey instanceof Uint8Array) ||
+    !same(caPublicKey, certificate.signatureKey)
+  ) {
+    throw new OpenSshCertificateError(
+      "POLICY_REJECTED",
+      "Supplied CA key does not match certificate CA key",
+    );
   }
-  if (policy.type !== certificate.type || !certificate.principals.includes(policy.principal)) {
-    throw new OpenSshCertificateError("POLICY_REJECTED", "Certificate type or principal does not match policy");
+  if (
+    policy.type !== certificate.type ||
+    !certificate.principals.includes(policy.principal)
+  ) {
+    throw new OpenSshCertificateError(
+      "POLICY_REJECTED",
+      "Certificate type or principal does not match policy",
+    );
   }
   if (policy.now < certificate.validAfter) {
-    throw new OpenSshCertificateError("POLICY_REJECTED", "Certificate is not yet valid");
+    throw new OpenSshCertificateError(
+      "POLICY_REJECTED",
+      "Certificate is not yet valid",
+    );
   }
   if (policy.now >= certificate.validBefore) {
-    throw new OpenSshCertificateError("POLICY_REJECTED", "Certificate has expired");
+    throw new OpenSshCertificateError(
+      "POLICY_REJECTED",
+      "Certificate has expired",
+    );
   }
   const allowed = new Set(policy.allowedCriticalOptions ?? []);
   if (certificate.criticalOptions.some((name) => !allowed.has(name))) {
-    throw new OpenSshCertificateError("POLICY_REJECTED", "Certificate has an unrecognized critical option");
+    throw new OpenSshCertificateError(
+      "POLICY_REJECTED",
+      "Certificate has an unrecognized critical option",
+    );
   }
 
   const key = new Reader(caPublicKey);
   const algorithm = key.text();
   let cryptoKey: CryptoKey;
-  let importAlgorithm: AlgorithmIdentifier | RsaHashedImportParams | EcKeyImportParams;
+  let importAlgorithm:
+    | AlgorithmIdentifier
+    | RsaHashedImportParams
+    | EcKeyImportParams;
   let verifyAlgorithm: AlgorithmIdentifier | RsaPssParams | EcdsaParams;
   let signature = data.signature;
-  const pureMldsa = algorithm === "ssh-mldsa-44" || algorithm === "ssh-mldsa-65" ||
+  const pureMldsa = algorithm === "ssh-mldsa-44" ||
+    algorithm === "ssh-mldsa-65" ||
     algorithm === "ssh-mldsa-87";
   if (pureMldsa) {
     if (data.signatureAlgorithm !== algorithm) {
-      throw new OpenSshCertificateError("UNSUPPORTED_ALGORITHM", "ML-DSA signature algorithm does not match CA");
+      throw new OpenSshCertificateError(
+        "UNSUPPORTED_ALGORITHM",
+        "ML-DSA signature algorithm does not match CA",
+      );
     }
     const publicKey = key.string();
     if (!key.done()) invalid("Trailing bytes in ML-DSA CA key");
-    const verifier = algorithm === "ssh-mldsa-44" ? ml_dsa44 : algorithm === "ssh-mldsa-65" ? ml_dsa65 : ml_dsa87;
+    const verifier = algorithm === "ssh-mldsa-44"
+      ? ml_dsa44
+      : algorithm === "ssh-mldsa-65"
+      ? ml_dsa65
+      : ml_dsa87;
     let valid: boolean;
     try {
       valid = verifier.verify(signature, data.signed, publicKey);
     } catch {
       valid = false;
     }
-    if (!valid) throw new OpenSshCertificateError("INVALID_SIGNATURE", "ML-DSA certificate signature is invalid");
+    if (!valid) {
+      throw new OpenSshCertificateError(
+        "INVALID_SIGNATURE",
+        "ML-DSA certificate signature is invalid",
+      );
+    }
     return;
-  } else if (algorithm === "ssh-mldsa44-ed25519" && data.signatureAlgorithm === algorithm) {
+  } else if (
+    algorithm === "ssh-mldsa44-ed25519" && data.signatureAlgorithm === algorithm
+  ) {
     const packed = key.string();
-    if (packed.length !== 1344 || !key.done() || signature.length !== 2484) invalid("Invalid ML-DSA-44/Ed25519 key or signature");
+    if (packed.length !== 1344 || !key.done() || signature.length !== 2484) {
+      invalid("Invalid ML-DSA-44/Ed25519 key or signature");
+    }
     const mlKey = packed.subarray(0, 1312);
     const edKey = packed.subarray(1312);
     const representative = await compositeRepresentative(
@@ -392,15 +531,23 @@ export async function verifyOpenSshCertificate(
       new Uint8Array(representative).buffer,
     );
     if (!mlValid || !edValid) {
-      throw new OpenSshCertificateError("INVALID_SIGNATURE", "Composite certificate signature is invalid");
+      throw new OpenSshCertificateError(
+        "INVALID_SIGNATURE",
+        "Composite certificate signature is invalid",
+      );
     }
     return;
-  } else if (algorithm === "ssh-mldsa87-p384" && data.signatureAlgorithm === algorithm) {
+  } else if (
+    algorithm === "ssh-mldsa87-p384" && data.signatureAlgorithm === algorithm
+  ) {
     const packed = new Reader(key.string());
     if (!key.done()) invalid("Trailing bytes in composite CA key");
     const mlKey = packed.take(2592);
     const point = packed.string();
-    if (!packed.done() || point.length !== 97 || point[0] !== 4 || signature.length <= 4627) {
+    if (
+      !packed.done() || point.length !== 97 || point[0] !== 4 ||
+      signature.length <= 4627
+    ) {
       invalid("Invalid ML-DSA-87/P-384 key or signature");
     }
     const representative = await compositeRepresentative(
@@ -411,15 +558,25 @@ export async function verifyOpenSshCertificate(
       signature.subarray(0, 4627),
       representative,
       mlKey,
-      { context: new TextEncoder().encode("COMPSIG-MLDSA87-ECDSA-P384-SHA512") },
+      {
+        context: new TextEncoder().encode("COMPSIG-MLDSA87-ECDSA-P384-SHA512"),
+      },
     );
     const scalars = new Reader(signature.subarray(4627));
     const r = mpintBytes(scalars.string());
     const s = mpintBytes(scalars.string());
-    if (!scalars.done() || r.length > 49 || s.length > 49) invalid("Invalid P-384 signature scalars");
+    if (!scalars.done() || r.length > 49 || s.length > 49) {
+      invalid("Invalid P-384 signature scalars");
+    }
     const raw = new Uint8Array(96);
-    raw.set(r.subarray(Math.max(0, r.length - 48)), 48 - Math.min(48, r.length));
-    raw.set(s.subarray(Math.max(0, s.length - 48)), 96 - Math.min(48, s.length));
+    raw.set(
+      r.subarray(Math.max(0, r.length - 48)),
+      48 - Math.min(48, r.length),
+    );
+    raw.set(
+      s.subarray(Math.max(0, s.length - 48)),
+      96 - Math.min(48, s.length),
+    );
     const p384Key = await crypto.subtle.importKey(
       "raw",
       new Uint8Array(point).buffer,
@@ -434,41 +591,102 @@ export async function verifyOpenSshCertificate(
       new Uint8Array(representative).buffer,
     );
     if (!mlValid || !ecValid) {
-      throw new OpenSshCertificateError("INVALID_SIGNATURE", "Composite certificate signature is invalid");
+      throw new OpenSshCertificateError(
+        "INVALID_SIGNATURE",
+        "Composite certificate signature is invalid",
+      );
     }
     return;
-  } else if (algorithm === "ssh-ed25519" && data.signatureAlgorithm === "ssh-ed25519") {
+  } else if (
+    algorithm === "ssh-ed25519" && data.signatureAlgorithm === "ssh-ed25519"
+  ) {
     const raw = key.string();
     if (raw.length !== 32) invalid("Invalid Ed25519 CA key");
     importAlgorithm = { name: "Ed25519" };
     verifyAlgorithm = { name: "Ed25519" };
-    cryptoKey = await crypto.subtle.importKey("raw", new Uint8Array(raw).buffer, importAlgorithm, false, ["verify"]);
+    cryptoKey = await crypto.subtle.importKey(
+      "raw",
+      new Uint8Array(raw).buffer,
+      importAlgorithm,
+      false,
+      ["verify"],
+    );
   } else if (algorithm === "ssh-rsa" && data.caAlgorithm === "ssh-rsa") {
     const exponent = key.string();
     const modulus = key.string();
-    if (data.signatureAlgorithm !== "rsa-sha2-256" && data.signatureAlgorithm !== "rsa-sha2-512") {
-      throw new OpenSshCertificateError("UNSUPPORTED_ALGORITHM", "RSA certificate signature algorithm is unsupported");
+    if (
+      data.signatureAlgorithm !== "rsa-sha2-256" &&
+      data.signatureAlgorithm !== "rsa-sha2-512"
+    ) {
+      throw new OpenSshCertificateError(
+        "UNSUPPORTED_ALGORITHM",
+        "RSA certificate signature algorithm is unsupported",
+      );
     }
     const hash = rsaSignatureAlgorithm(data.signatureAlgorithm);
     importAlgorithm = { name: "RSASSA-PKCS1-v1_5", hash };
     verifyAlgorithm = { name: "RSASSA-PKCS1-v1_5" };
     cryptoKey = await crypto.subtle.importKey(
       "jwk",
-      { kty: "RSA", n: base64Url(modulus), e: base64Url(exponent), ext: true, key_ops: ["verify"] },
+      {
+        kty: "RSA",
+        n: base64Url(modulus),
+        e: base64Url(exponent),
+        ext: true,
+        key_ops: ["verify"],
+      },
       importAlgorithm,
       false,
       ["verify"],
     );
-  } else if (algorithm === "ecdsa-sha2-nistp256" && data.signatureAlgorithm === "ecdsa-sha2-nistp256") {
-    if (key.text() !== "nistp256") invalid("Invalid P-256 CA curve");
+  } else if (
+    (algorithm === "ecdsa-sha2-nistp256" ||
+      algorithm === "ecdsa-sha2-nistp384" ||
+      algorithm === "ecdsa-sha2-nistp521") &&
+    data.signatureAlgorithm === algorithm
+  ) {
+    const curve = algorithm === "ecdsa-sha2-nistp256"
+      ? {
+        sshName: "nistp256",
+        webName: "P-256",
+        hash: "SHA-256",
+        scalarLength: 32,
+      }
+      : algorithm === "ecdsa-sha2-nistp384"
+      ? {
+        sshName: "nistp384",
+        webName: "P-384",
+        hash: "SHA-384",
+        scalarLength: 48,
+      }
+      : {
+        sshName: "nistp521",
+        webName: "P-521",
+        hash: "SHA-512",
+        scalarLength: 66,
+      };
+    if (key.text() !== curve.sshName) {
+      invalid("ECDSA CA curve does not match its algorithm");
+    }
     const point = key.string();
-    if (point.length !== 65 || point[0] !== 4) invalid("Invalid P-256 CA point");
-    importAlgorithm = { name: "ECDSA", namedCurve: "P-256" };
-    verifyAlgorithm = { name: "ECDSA", hash: "SHA-256" };
-    signature = sshSignatureToRaw(data.signature);
-    cryptoKey = await crypto.subtle.importKey("raw", new Uint8Array(point).buffer, importAlgorithm, false, ["verify"]);
+    if (point.length !== 1 + curve.scalarLength * 2 || point[0] !== 4) {
+      invalid("Invalid ECDSA CA point");
+    }
+    importAlgorithm = { name: "ECDSA", namedCurve: curve.webName };
+    verifyAlgorithm = { name: "ECDSA", hash: curve.hash };
+    signature = sshSignatureToRaw(data.signature, curve.scalarLength);
+    cryptoKey = await crypto.subtle.importKey(
+      "raw",
+      new Uint8Array(point).buffer,
+      importAlgorithm,
+      false,
+      ["verify"],
+    );
   } else {
-    throw new OpenSshCertificateError("UNSUPPORTED_ALGORITHM", "CA and certificate signature algorithms do not match");
+    throw new OpenSshCertificateError(
+      "UNSUPPORTED_ALGORITHM",
+      "CA and certificate signature algorithms do not match",
+    );
   }
   if (!key.done()) invalid("Trailing bytes in supplied CA key");
   let valid = false;
@@ -480,13 +698,26 @@ export async function verifyOpenSshCertificate(
       new Uint8Array(data.signed).buffer,
     );
   } catch {
-    throw new OpenSshCertificateError("UNSUPPORTED_ALGORITHM", "Runtime does not support this signature algorithm");
+    throw new OpenSshCertificateError(
+      "UNSUPPORTED_ALGORITHM",
+      "Runtime does not support this signature algorithm",
+    );
   }
-  if (!valid) throw new OpenSshCertificateError("INVALID_SIGNATURE", "OpenSSH certificate signature is invalid");
+  if (!valid) {
+    throw new OpenSshCertificateError(
+      "INVALID_SIGNATURE",
+      "OpenSSH certificate signature is invalid",
+    );
+  }
 }
 
-async function compositeRepresentative(label: string, message: Uint8Array): Promise<Uint8Array> {
-  const digest = new Uint8Array(await crypto.subtle.digest("SHA-512", new Uint8Array(message).buffer));
+async function compositeRepresentative(
+  label: string,
+  message: Uint8Array,
+): Promise<Uint8Array> {
+  const digest = new Uint8Array(
+    await crypto.subtle.digest("SHA-512", new Uint8Array(message).buffer),
+  );
   return concat(
     new TextEncoder().encode("CompositeAlgorithmSignatures2025"),
     new TextEncoder().encode(label),
@@ -500,5 +731,8 @@ function base64Url(bytes: Uint8Array): string {
   while (first < bytes.length - 1 && bytes[first] === 0) first++;
   let binary = "";
   for (const byte of bytes.subarray(first)) binary += String.fromCharCode(byte);
-  return btoa(binary).replaceAll("+", "-").replaceAll("/", "_").replace(/=+$/, "");
+  return btoa(binary).replaceAll("+", "-").replaceAll("/", "_").replace(
+    /=+$/,
+    "",
+  );
 }

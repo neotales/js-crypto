@@ -48,7 +48,9 @@ import { certificateSha256, parseCertificate } from "jsr:@neotales/x509";
 
 const inputPath = Deno.args[0];
 if (!inputPath) {
-  throw new Error("Usage: deno run --allow-read inspect-certificate.ts <certificate.pem>");
+  throw new Error(
+    "Usage: deno run --allow-read inspect-certificate.ts <certificate.pem>",
+  );
 }
 const pemText = await Deno.readTextFile(inputPath);
 const info = parseCertificate(pemText);
@@ -99,13 +101,13 @@ unless their names are explicitly allowed. Parsing alone is not verification,
 and verification does not perform SSH login, principal canonicalization,
 revocation checks, or a broader CA trust-chain decision.
 
-The implemented certificate subject/CA families are Ed25519, RSA, P-256
-ECDSA, ML-DSA-44/65/87, ML-DSA-44+Ed25519, and ML-DSA-87+P-384. RSA
-signatures must use `rsa-sha2-256` or `rsa-sha2-512`. Hybrid signatures require
-both component signatures; neither component can be used as a fallback. ML-DSA
-uses the pinned `@noble/post-quantum` 0.7.1 implementation; Ed25519, RSA, and
-ECDSA use Web Crypto. Runtime Web Crypto support can vary. Other algorithms
-(including DSA and security-key certificates) fail with
+Supported certificate subject/CA families mirror the Rust verifier's public SSH
+set: Ed25519, RSA, ECDSA P-256/P-384/P-521, ML-DSA-44/65/87, ML-DSA-44+Ed25519,
+and ML-DSA-87+P-384. RSA signatures must use `rsa-sha2-256` or `rsa-sha2-512`.
+Hybrid signatures require both component signatures; neither component can be
+used as a fallback. ML-DSA uses the pinned `@noble/post-quantum` 0.7.1
+implementation; Ed25519, RSA, and ECDSA use Web Crypto. Runtime Web Crypto
+support can vary. DSA, security-key, and other composite algorithms fail with
 `UNSUPPORTED_ALGORITHM`.
 
 ```ts
