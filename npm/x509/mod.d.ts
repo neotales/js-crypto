@@ -2,6 +2,8 @@ import "reflect-metadata";
 import { KeyUsageFlags, Pkcs10CertificateRequest, X509Certificate } from "@peculiar/x509";
 export { parsePqCertificate, PQ_OIDS, verifyPqCertificateSignature } from "./pq.ts";
 export type { MlDsaName, MlKemName, ParsedPqCertificate } from "./pq.ts";
+export { issuePqCertificate } from "./pq_issue.ts";
+export type { IssuePqCertificateOptions, PqCertificateSigner, PqSubjectKeyAlgorithm, } from "./pq_issue.ts";
 export { OpenSshCertificateError, parseOpenSshCertificate, verifyOpenSshCertificate, } from "./openssh_certificate.ts";
 export type { CertificateErrorCode, OpenSshCertificate, OpenSshCertificateType, OpenSshVerificationPolicy, } from "./openssh_certificate.ts";
 /** Algorithms supported by the portable Web Crypto certificate helpers. */

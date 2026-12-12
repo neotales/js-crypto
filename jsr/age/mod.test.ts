@@ -254,6 +254,32 @@ Deno.test("detached header authentication is bounded and never exposes the file 
   );
 });
 
+Deno.test("detached header authentication requires the matching identity and intact MAC", async () => {
+  const pair = await generateX25519KeyPair();
+  const wrongPair = await generateX25519KeyPair();
+  const file = await encryptForRecipient(new Uint8Array([6, 7]), pair.recipient);
+  const marker = file.findIndex((byte, index) =>
+    byte === 10 && file[index + 1] === 45 && file[index + 2] === 45 &&
+    file[index + 3] === 45 && file[index + 4] === 32
+  );
+  const macEnd = file.indexOf(10, marker + 1);
+  const header = file.slice(0, macEnd + 1);
+  const result = await authenticateDetachedHeader(header, pair.identity);
+  if (result.authenticated !== true || "fileKey" in result) {
+    throw new Error("matching identity did not authenticate to a status-only result");
+  }
+  await assertRejects(
+    () => authenticateDetachedHeader(header, wrongPair.identity),
+    "detached header authenticated with a different identity",
+  );
+  const tampered = header.slice();
+  tampered[tampered.length - 2] ^= 1;
+  await assertRejects(
+    () => authenticateDetachedHeader(tampered, pair.identity),
+    "tampered detached header MAC was accepted",
+  );
+});
+
 Deno.test("Web Streams round-trip empty and chunk-boundary payloads with backpressure", async () => {
   const pair = await generateHybridKeyPair();
   for (const length of [0, 1, 65_535, 65_536, 65_537]) {

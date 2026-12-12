@@ -1,6 +1,7 @@
 import "reflect-metadata";
 import { BasicConstraintsExtension, ExtendedKeyUsageExtension, KeyUsageFlags, KeyUsagesExtension, Pkcs10CertificateRequestGenerator, SubjectAlternativeNameExtension, X509Certificate, X509CertificateGenerator, } from "@peculiar/x509";
 export { parsePqCertificate, PQ_OIDS, verifyPqCertificateSignature } from "./pq.js";
+export { issuePqCertificate } from "./pq_issue.js";
 export { OpenSshCertificateError, parseOpenSshCertificate, verifyOpenSshCertificate, } from "./openssh_certificate.js";
 /** Standard X.509 key usage masks (RFC 5280). Combine with bitwise OR. */
 export const CertificateKeyUsage = Object.freeze({

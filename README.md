@@ -62,11 +62,13 @@ and generated twins with `vjs eng/check-packages.vts`. Run
 `deno test jsr/`, and `npm run build`. These default Deno gates need no external
 `age` executable or OS permissions. The separately opt-in interoperability check
 is `deno run --allow-run=age --allow-read --allow-write jsr/age/cli-interop.ts`;
-it requires the `age` CLI. `npm run build` compiles the JSR TypeScript sources
-to the npm twins. The generated `npm/*/mod.js` and `mod.d.ts` files should not
-be hand-edited.
+it requires the `age` CLI. The broader pinned Rust/.NET/CLI suite is documented
+in [test/interop/age/README.md](test/interop/age/README.md) and is separate from
+ordinary checks. `npm run build` compiles the JSR TypeScript sources to the npm
+twins. The generated `npm/*/mod.js` and `mod.d.ts` files should not be
+hand-edited.
 
 The module path convention is `jsr/<area>/mod.ts` (source) and
 `npm/<area>/mod.js` plus `mod.d.ts` (generated build), where `<area>` is
-`crypto`, `age`, `keepass`, or `x509`. The Node-only Buffer envelope regression
-suite is `node --test test/node_envelope.test.mjs`.
+`crypto`, `age`, `keepass`, or `x509`. The Node-only npm consumer regressions are
+`node --test test/node_envelope.test.mjs test/age-buffer.test.mjs`.

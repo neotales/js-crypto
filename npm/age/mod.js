@@ -2,8 +2,8 @@ import { Decrypter, Encrypter, generateX25519Identity, generateHybridIdentity, i
 /** Stable capability and input errors surfaced by this wrapper. */
 export class AgeError extends Error {
     code;
-    constructor(code, message) {
-        super(message);
+    constructor(code, message, cause) {
+        super(message, { cause });
         this.name = "AgeError";
         this.code = code;
     }
@@ -23,50 +23,67 @@ function checkCiphertext(bytes) {
         throw new AgeError("AGE_INVALID_INPUT", "ciphertext exceeds the 64 MiB plaintext limit");
     }
 }
-function byteStream(bytes) {
-    return new ReadableStream({ start(controller) { controller.enqueue(bytes); controller.close(); } });
-}
-async function checkHeaderWorkFactor(stream) {
-    const [inspection, source] = stream.tee();
-    const reader = inspection.getReader();
-    const headerBytes = [];
+function validateHeaderWorkFactor(bytes) {
     const marker = [10, 45, 45, 45, 32];
-    try {
-        let found = false;
-        while (!found) {
-            const { done, value } = await reader.read();
-            if (done)
-                throw new AgeError("AGE_INVALID_INPUT", "Truncated age header");
-            for (const byte of value) {
+    let end = -1;
+    for (let index = 0; index <= bytes.length - marker.length; index++) {
+        if (index + marker.length > 1024 * 1024) {
+            throw new AgeError("AGE_INVALID_INPUT", "Age header exceeds 1 MiB");
+        }
+        if (marker.every((part, offset) => bytes[index + offset] === part)) {
+            end = index + marker.length;
+            break;
+        }
+    }
+    if (end < 0) {
+        if (bytes.length > 1024 * 1024)
+            throw new AgeError("AGE_INVALID_INPUT", "Age header exceeds 1 MiB");
+        throw new AgeError("AGE_INVALID_INPUT", "Truncated age header");
+    }
+    const headerText = new TextDecoder().decode(bytes.subarray(0, end));
+    const stanza = headerText.split("\n").find((line) => line.startsWith("-> scrypt "));
+    if (stanza === undefined)
+        return;
+    const args = stanza.split(" ");
+    const logN = Number(args[3]);
+    if (args.length !== 4 || !Number.isInteger(logN) || logN < 1 || logN > MAX_SCRYPT_LOG_N) {
+        throw new AgeError("AGE_INVALID_INPUT", "scrypt header work factor exceeds the supported cap");
+    }
+}
+function guardHeaderWorkFactor() {
+    const headerBytes = [];
+    const pending = [];
+    const marker = [10, 45, 45, 45, 32];
+    let checked = false;
+    return new TransformStream({
+        transform(chunk, controller) {
+            if (checked) {
+                controller.enqueue(chunk);
+                return;
+            }
+            pending.push(chunk);
+            for (const byte of chunk) {
                 headerBytes.push(byte);
-                const length = headerBytes.length;
-                if (length > 1024 * 1024)
+                if (headerBytes.length > 1024 * 1024) {
                     throw new AgeError("AGE_INVALID_INPUT", "Age header exceeds 1 MiB");
-                if (length >= marker.length && marker.every((part, index) => headerBytes[length - marker.length + index] === part)) {
-                    found = true;
-                    break;
+                }
+                const length = headerBytes.length;
+                if (length >= marker.length &&
+                    marker.every((part, index) => headerBytes[length - marker.length + index] === part)) {
+                    validateHeaderWorkFactor(Uint8Array.from(headerBytes));
+                    checked = true;
+                    for (const buffered of pending)
+                        controller.enqueue(buffered);
+                    pending.length = 0;
+                    return;
                 }
             }
-        }
-        const headerText = new TextDecoder().decode(new Uint8Array(headerBytes));
-        const stanza = headerText.split("\n").find((line) => line.startsWith("-> scrypt "));
-        if (stanza !== undefined) {
-            const args = stanza.split(" ");
-            const logN = Number(args[3]);
-            if (args.length !== 4 || !Number.isInteger(logN) || logN < 1 || logN > MAX_SCRYPT_LOG_N) {
-                throw new AgeError("AGE_INVALID_INPUT", "scrypt header work factor exceeds the supported cap");
-            }
-        }
-    }
-    catch (error) {
-        void source.cancel().catch(() => { });
-        throw error;
-    }
-    finally {
-        await reader.cancel().catch(() => { });
-        reader.releaseLock();
-    }
-    return source;
+        },
+        flush() {
+            if (!checked)
+                throw new AgeError("AGE_INVALID_INPUT", "Truncated age header");
+        },
+    });
 }
 function checkSignal(signal) {
     if (signal?.aborted)
@@ -77,17 +94,26 @@ function checkLogN(logN) {
         throw new AgeError("AGE_INVALID_INPUT", "scrypt logN must be an integer from 10 through 20");
     }
 }
+function resolveMaxBytes(maxBytes) {
+    if (maxBytes === undefined)
+        return MAX_BYTES;
+    if (!Number.isSafeInteger(maxBytes) || maxBytes < 0 || maxBytes > MAX_BYTES) {
+        throw new AgeError("AGE_INVALID_INPUT", "maxBytes must be an integer from 0 through 64 MiB");
+    }
+    return maxBytes;
+}
 function checkRecipients(recipients) {
     if (recipients.length === 0 || recipients.length > MAX_IDENTITIES) {
         throw new AgeError("AGE_INVALID_INPUT", "Provide between 1 and 64 recipients");
     }
     const classes = new Set(recipients.map((recipient) => {
-        if (recipient.startsWith("age1pq1") || recipient.startsWith("age1tagpq1"))
+        if (recipient.startsWith("age1tag")) {
+            throw new AgeError("AGE_UNSUPPORTED_CAPABILITY", "Tagged recipients are not supported by this API");
+        }
+        if (recipient.startsWith("age1pq1"))
             return "hybrid";
-        if (recipient.startsWith("age1") && !recipient.startsWith("age1tag"))
+        if (recipient.startsWith("age1"))
             return "x25519";
-        if (recipient.startsWith("age1tag1"))
-            return "tag";
         throw new AgeError("AGE_UNSUPPORTED_CAPABILITY", "Recipient type is not supported by this API");
     }));
     if (classes.size > 1)
@@ -111,10 +137,10 @@ export async function generateKeyPair() {
     const identity = await generateHybridIdentity();
     return { identity, recipient: await identityToRecipient(identity) };
 }
-/** Encrypt binary plaintext for one supported native age recipient. */
+/** Encrypt binary plaintext for one supported native age recipient; snapshots plaintext before awaiting. */
 export async function encryptForRecipient(plaintext, recipient) {
     checkBytes(plaintext, "plaintext");
-    plaintext = plaintext.slice();
+    plaintext = Uint8Array.from(plaintext);
     checkRecipients([recipient]);
     const encrypter = new Encrypter();
     encrypter.addRecipient(recipient);
@@ -122,10 +148,10 @@ export async function encryptForRecipient(plaintext, recipient) {
     checkCiphertext(ciphertext);
     return ciphertext;
 }
-/** Encrypt for one or more same-label X25519 or hybrid recipients. */
+/** Encrypt for same-label X25519 or hybrid recipients; snapshots plaintext before awaiting. */
 export async function encryptForRecipients(plaintext, recipients, options = {}) {
     checkBytes(plaintext, "plaintext");
-    plaintext = plaintext.slice();
+    plaintext = Uint8Array.from(plaintext);
     checkSignal(options.signal);
     checkRecipients(recipients);
     const encrypter = new Encrypter();
@@ -143,21 +169,30 @@ export async function encryptForHybridRecipient(plaintext, recipient, options = 
     }
     return await encryptForRecipients(plaintext, [recipient], options);
 }
-/** Decrypt an age file using a native age X25519 identity. */
-export async function decryptWithIdentity(ciphertext, identity) {
+/**
+ * Decrypt an age file using a native age identity.
+ * Copies ciphertext before awaiting; output above `maxBytes` is rejected.
+ */
+export async function decryptWithIdentity(ciphertext, identity, options = {}) {
+    const maxBytes = resolveMaxBytes(options.maxBytes);
     checkCiphertext(ciphertext);
-    ciphertext = ciphertext.slice();
+    ciphertext = Uint8Array.from(ciphertext);
     const decrypter = new Decrypter();
     decrypter.addIdentity(identity);
-    await (await checkHeaderWorkFactor(byteStream(ciphertext))).cancel();
+    validateHeaderWorkFactor(ciphertext);
     const plaintext = await decrypter.decrypt(ciphertext);
-    checkBytes(plaintext, "plaintext");
+    if (plaintext.byteLength > maxBytes)
+        throw new AgeError("AGE_INVALID_INPUT", "Decrypted plaintext exceeds maxBytes");
     return plaintext;
 }
-/** Decrypt with multiple identities; the upstream backend tries each identity. */
+/**
+ * Decrypt with multiple identities; the upstream backend tries each identity.
+ * Copies ciphertext before awaiting and rejects output above `maxBytes`.
+ */
 export async function decryptWithIdentities(ciphertext, identities, options = {}) {
+    const maxBytes = resolveMaxBytes(options.maxBytes);
     checkCiphertext(ciphertext);
-    ciphertext = ciphertext.slice();
+    ciphertext = Uint8Array.from(ciphertext);
     checkSignal(options.signal);
     if (identities.length === 0 || identities.length > MAX_IDENTITIES) {
         throw new AgeError("AGE_INVALID_INPUT", "Provide between 1 and 64 identities");
@@ -165,19 +200,22 @@ export async function decryptWithIdentities(ciphertext, identities, options = {}
     const decrypter = new Decrypter();
     for (const identity of identities)
         decrypter.addIdentity(identity);
-    await (await checkHeaderWorkFactor(byteStream(ciphertext))).cancel();
+    validateHeaderWorkFactor(ciphertext);
     const plaintext = await decrypter.decrypt(ciphertext);
     checkSignal(options.signal);
-    checkBytes(plaintext, "plaintext");
+    if (plaintext.byteLength > maxBytes)
+        throw new AgeError("AGE_INVALID_INPUT", "Decrypted plaintext exceeds maxBytes");
     return plaintext;
 }
 /**
  * Encrypt binary plaintext with age's scrypt-based passphrase recipient.
  * Passphrases need sufficient entropy to resist offline guessing.
+ * Plaintext is copied before awaiting; `signal` requests cancellation but cannot
+ * interrupt upstream cryptography already in progress.
  */
 export async function encryptWithPassphrase(plaintext, passphrase, options = {}) {
     checkBytes(plaintext, "plaintext");
-    plaintext = plaintext.slice();
+    plaintext = Uint8Array.from(plaintext);
     checkSignal(options.signal);
     const logN = options.scryptLogN ?? 18;
     checkLogN(logN);
@@ -189,17 +227,22 @@ export async function encryptWithPassphrase(plaintext, passphrase, options = {})
     checkCiphertext(ciphertext);
     return ciphertext;
 }
-/** Decrypt an age file using its passphrase. */
+/**
+ * Decrypt an age file using its passphrase; `maxBytes` bounds returned plaintext.
+ * Ciphertext is copied before awaiting; `signal` cannot interrupt upstream KDF work.
+ */
 export async function decryptWithPassphrase(ciphertext, passphrase, options = {}) {
+    const maxBytes = resolveMaxBytes(options.maxBytes);
     checkCiphertext(ciphertext);
-    ciphertext = ciphertext.slice();
+    ciphertext = Uint8Array.from(ciphertext);
     checkSignal(options.signal);
     const decrypter = new Decrypter();
     decrypter.addPassphrase(passphrase);
-    await (await checkHeaderWorkFactor(byteStream(ciphertext))).cancel();
+    validateHeaderWorkFactor(ciphertext);
     const plaintext = await decrypter.decrypt(ciphertext);
     checkSignal(options.signal);
-    checkBytes(plaintext, "plaintext");
+    if (plaintext.byteLength > maxBytes)
+        throw new AgeError("AGE_INVALID_INPUT", "Decrypted plaintext exceeds maxBytes");
     return plaintext;
 }
 /** Encode a binary age file as ASCII armor. */
@@ -215,7 +258,11 @@ export function decodeArmor(encoded) {
     checkCiphertext(binary);
     return binary;
 }
-/** Encrypt at most 64 MiB from a Web Stream with upstream backpressure. */
+/**
+ * Encrypt at most 64 MiB from a Web Stream with upstream backpressure.
+ * The input is locked/consumed until output EOF or cancellation; canceling output
+ * cancels input. Abort is observed at the next stream boundary, not as rollback.
+ */
 export async function encryptStream(plaintext, recipient, options = {}) {
     checkSignal(options.signal);
     checkRecipients([recipient]);
@@ -240,7 +287,7 @@ export async function encryptStream(plaintext, recipient, options = {}) {
                 controller.error(new AgeError("AGE_INVALID_INPUT", "Plaintext stream exceeds 64 MiB"));
                 return;
             }
-            controller.enqueue(value.slice());
+            controller.enqueue(Uint8Array.from(value));
         },
         cancel(reason) {
             options.signal?.removeEventListener("abort", cancelSource);
@@ -278,9 +325,15 @@ export async function encryptStream(plaintext, recipient, options = {}) {
         },
     });
 }
-/** Decrypt a bounded age stream; consume to EOF to verify final authentication. */
+/**
+ * Decrypt a bounded age stream; consume to EOF to verify final authentication.
+ * The ciphertext stream is locked/consumed until output EOF or cancellation.
+ * Earlier plaintext chunks may already be emitted if a later chunk fails;
+ * cancellation/abort does not retract them.
+ */
 export async function decryptStream(ciphertext, identities, options = {}) {
     checkSignal(options.signal);
+    const maxBytes = resolveMaxBytes(options.maxBytes);
     if (identities.length === 0 || identities.length > MAX_IDENTITIES) {
         throw new AgeError("AGE_INVALID_INPUT", "Provide between 1 and 64 identities");
     }
@@ -316,27 +369,42 @@ export async function decryptStream(ciphertext, identities, options = {}) {
             return cipherReader.cancel(reason);
         },
     });
-    const checked = await checkHeaderWorkFactor(boundedCiphertext);
-    const plaintext = await decrypter.decrypt(checked);
+    const guardedCiphertext = boundedCiphertext.pipeThrough(guardHeaderWorkFactor());
+    const plaintext = await decrypter.decrypt(guardedCiphertext);
     let outputBytes = 0;
     return plaintext.pipeThrough(new TransformStream({
         transform(chunk, controller) {
             checkSignal(options.signal);
             outputBytes += chunk.byteLength;
-            if (outputBytes > MAX_BYTES)
-                throw new AgeError("AGE_INVALID_INPUT", "Plaintext stream exceeds 64 MiB");
+            if (outputBytes > maxBytes)
+                throw new AgeError("AGE_INVALID_INPUT", "Plaintext stream exceeds maxBytes");
             controller.enqueue(chunk);
         },
     }));
 }
-/** Decrypt a detached age header key; this does not verify any payload. */
-export async function decryptDetachedHeader(header, identity) {
+/**
+ * Authenticate a detached header without exposing its file key.
+ * Authentication covers the header MAC only, not any detached payload.
+ */
+export async function authenticateDetachedHeader(header, identity) {
     if (!(header instanceof Uint8Array) || header.byteLength > 1024 * 1024) {
         throw new AgeError("AGE_INVALID_INPUT", "Detached header exceeds 1 MiB");
     }
+    const ownedHeader = Uint8Array.from(header);
+    validateHeaderWorkFactor(ownedHeader);
     const decrypter = new Decrypter();
     decrypter.addIdentity(identity);
-    return await decrypter.decryptHeader(header.slice());
+    let fileKey;
+    try {
+        fileKey = await decrypter.decryptHeader(ownedHeader);
+        return { authenticated: true };
+    }
+    catch (cause) {
+        throw new AgeError("AGE_INVALID_INPUT", "Detached age header is malformed or unauthenticated", cause);
+    }
+    finally {
+        fileKey?.fill(0);
+    }
 }
 /** Inspect visible header stanza types without authenticating or validating provenance. */
 export async function inspectAgeHeader(ciphertext) {
@@ -359,8 +427,7 @@ export async function inspectAgeHeader(ciphertext) {
         type === "X25519" || type === "p256tag" ? "classical" :
             type === "scrypt" ? "passphrase" : "unknown"));
     const classification = classes.size > 1 ? "mixed" : [...classes][0] ?? "unknown";
-    const checked = await checkHeaderWorkFactor(byteStream(ciphertext.slice()));
-    await checked.cancel();
+    validateHeaderWorkFactor(Uint8Array.from(ciphertext));
     return {
         authenticated: false,
         stanzaTypes: types,

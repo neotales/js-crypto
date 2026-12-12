@@ -17,6 +17,10 @@ and random-access readers are not exposed. Mixed classical and hybrid recipient
 sets are rejected. Plaintext byte/stream operations are limited to 64 MiB,
 ciphertext to 64 MiB + 32 KiB, headers to 1 MiB, lists to 64
 identities/recipients, and scrypt logN to 10–20 (default 18).
+These limits are tighter than unlimited age files; callers with larger files
+must split data or use another implementation. Decrypt calls accept a lower
+per-call `maxBytes` ceiling from 0 through 64 MiB. P-256 tagged recipients are
+explicitly unsupported by this wrapper.
 Passphrase-based age encryption permits offline guessing; use a strong, unique
 passphrase.
 
@@ -90,8 +94,9 @@ edit generated `npm/age` files by hand.
 - `generateHybridKeyPair()` generates an ML-KEM-768 + X25519 identity and never
   falls back to classical X25519.
 - `encryptForRecipient(plaintext, recipient)` and
-  `decryptWithIdentity(ciphertext, identity)` use native X25519.
+  `decryptWithIdentity(ciphertext, identity)` use supported native recipients.
 - `encryptForRecipients` and `decryptWithIdentities` accept bounded lists.
+- Decrypt APIs accept `{ maxBytes }` to lower their plaintext limit.
 - `encryptWithPassphrase(plaintext, passphrase, { scryptLogN })` and
   `decryptWithPassphrase(ciphertext, passphrase)` use age's scrypt passphrase
   stanza.
@@ -100,8 +105,9 @@ edit generated `npm/age` files by hand.
   authentication; already-consumed plaintext cannot be rolled back.
 - `inspectAgeHeader()` reports visible stanza types and a heuristic class with
   `authenticated: false`; it must not establish trust or provenance.
-- `decryptDetachedHeader()` unwraps only the key from a detached header; it
-  does not verify payload data. Upstream exposes no reader-at/seek API.
+- `authenticateDetachedHeader()` verifies a detached header MAC and returns
+  only `{ authenticated: true }`, never its file key. It does not verify payload
+  data. Upstream exposes no reader-at/seek API.
 
 Optional `signal` values are checked before and after byte operations, but
 upstream cryptography is not interruptible. Invalid API arguments use
@@ -112,6 +118,8 @@ unique passphrase.
 Stream input honors backpressure with bounded queues. Canceling the returned
 encryption stream cancels its input reader. Abort signals fail at the next
 read/write boundary; they cannot undo emitted plaintext or completed work.
+Decryption can emit earlier authenticated chunks before a later chunk or final
+EOF authentication fails. Treat output as provisional until successful EOF.
 Pinned age-encryption 0.3.1 exposes streaming and detached-header decryption,
 but no configurable read-options object or documented seekable reader API.
 The wrapper inspects the visible scrypt work factor before decryption; upstream

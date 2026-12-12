@@ -37,7 +37,7 @@ jobs:
           vjs eng/check-packages.vts
           deno check jsr/crypto/mod.ts jsr/age/mod.ts jsr/keepass/mod.ts jsr/x509/mod.ts
           deno test jsr/
-          node --test test/node_envelope.test.mjs
+          node --test test/node_envelope.test.mjs test/age-buffer.test.mjs
           npm run build
           if [[ -n "$(git status --porcelain -- npm)" ]]; then
             echo "Generated npm package files are out of date."
