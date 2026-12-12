@@ -1,68 +1,74 @@
-// Drives the portable source suites against generated npm twins. Outputs and
-// generated entries stay under ignored .build/runtime.
+// Bun-hosted runtime matrix launcher. Runtime suites are bundled as browser IIFEs
+// so legacy engines need neither modules nor top-level await.
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 const lane = Bun.argv[2] ?? "";
-const valid = ["bun", "async", "node", "deno", "ende", "workerd", "quickjs", "txiki", "clearscript", "jerry", "chromium", "firefox", "webkit", "vaeljs", "vaeljs-native", "matrix"];
+const valid = ["bun", "async", "node", "deno", "ende", "workerd", "quickjs", "txiki", "clearscript", "jerry", "chromium", "firefox", "webkit", "vaeljs", "vaeljs-native"];
 if (!valid.includes(lane)) throw new Error(`usage: bun eng/runtime-lane.ts <${valid.join("|")}> [crypto/<package> ...]`);
-const filters = Bun.argv.slice(3).filter((x) => x !== "--");
-if (filters.some((x) => !/^crypto\/(crypto|age|keepass|x509)$/.test(x))) throw new Error("selection must be crypto/<package>");
-const packages = filters.length ? [...new Set(filters.map((x) => x.slice(7)))] : ["crypto", "age", "keepass", "x509"];
-const targets = ["crypto", "age", "keepass", "x509"];
-if (lane === "matrix") {
-  let failed = false;
-  for (const target of targets) {
-    const child = Bun.spawn(["bun", import.meta.path, "bun", `crypto/${target}`], { stdout: "inherit", stderr: "inherit" });
-    if (await child.exited !== 0) failed = true;
-  }
-  if (failed) throw new Error("matrix failed");
-  process.exit(0);
-}
+const requested = Bun.argv.slice(3).filter((x) => x !== "--");
+if (requested.some((x) => !/^crypto\/(crypto|age|keepass|x509)$/.test(x))) throw new Error("selection must be crypto/<package>");
+const packages = requested.length ? [...new Set(requested.map((x) => x.slice(7)))] : ["crypto", "age", "keepass", "x509"];
 const root = join(import.meta.dir, "..");
 const out = join(root, ".build/runtime", lane);
 mkdirSync(out, { recursive: true });
-for (const target of packages) {
-  const test = join(root, `test/runtime/${target}.test.ts`);
-  const entry = join(out, `${target}.ts`);
-  writeFileSync(entry, `import { run } from ${JSON.stringify(test)};\ntry { const n=await run(); if(!Number.isSafeInteger(n)||n<=0) throw new Error("assertion count must be positive"); console.log("PASS crypto/${target} assertions="+n); } catch(e) { console.error("FAIL crypto/${target}", e); throw e; }\n`);
-  let cmd: string[];
-  if (lane === "bun") cmd = ["bun", entry];
-  else if (lane === "async") cmd = ["bun", entry];
-  else if (lane === "node") {
-    const built = join(out, `${target}.mjs`);
-    const result = await Bun.build({ entrypoints: [entry], outfile: built, format: "esm", target: "node", packages: "external" });
-    if (!result.success) throw new Error(result.logs.map((x) => x.message).join("\n"));
-    await Bun.write(built, result.outputs[0]);
-    cmd = ["node", built];
-  } else if (lane === "deno") cmd = ["deno", "run", "--allow-read", "--allow-env", entry];
-  else if (lane === "vaeljs" || lane === "vaeljs-native") {
-    const built = join(out, `${target}-bundle.mjs`);
-    const result = await Bun.build({
-      entrypoints: [entry], outfile: built, format: "esm", target: "bun",
-      packages: "bundle", external: ["node:*"],
-    });
-    if (!result.success) throw new Error(result.logs.map((x) => x.message).join("\n"));
-    await Bun.write(built, result.outputs[0]);
-    const probe = join(out, `${target}-probe.mjs`);
-    // Separate, explicit host-contract proof; native rejects node:* and has no
-    // injected Node globals, while the compatibility lane requires both.
-    writeFileSync(probe, lane === "vaeljs"
-      ? `if(typeof process!=="object") throw Error("process missing"); const m=await import("node:crypto"); if(typeof m.createHash!=="function") throw Error("node:crypto unavailable");`
-      : `if(typeof process!=="undefined") throw Error("process global present"); let rejected=false; try { await import("node:crypto"); } catch { rejected=true; } if(!rejected) throw Error("node:crypto import unexpectedly succeeded");`);
-    const flags = lane === "vaeljs"
-      ? ["--no-config", "--no-allow-remote", "--no-npm", "--node-globals"]
-      : ["--no-config", "--no-allow-remote", "--no-npm", "--no-node-compat", "--no-node-globals"];
-    await execute(["vjs", ...flags, probe]);
-    cmd = ["vjs", ...flags, built];
-  } else throw new Error(`not run ${lane}: adapter is not yet connected for this runtime`);
-  await execute(cmd);
+let failures = 0;
+for (const name of packages) {
+  try {
+    const entry = join(out, `${name}.ts`);
+    const test = join(root, `test/runtime/${name}.test.ts`);
+    writeFileSync(entry, `import { run } from ${JSON.stringify(test)};\nrun().then(n => { if (!Number.isSafeInteger(n) || n <= 0) throw Error("assertions must be positive"); console.log("PASS crypto/${name} assertions=" + n); }).catch(e => { console.error(e); throw e; });\n`);
+    const browser = ["quickjs", "txiki", "jerry", "clearscript"].includes(lane);
+    const file = browser ? await iife(entry, name) : entry;
+    let command: string[];
+    if (lane === "bun" || lane === "async") command = ["bun", file];
+    else if (lane === "node") command = ["node", (await bundle(entry, "esm", "node", name))];
+    else if (lane === "deno" || lane === "ende") command = [lane, "run", "--allow-env", "--allow-read", file];
+    else if (lane === "quickjs") command = [which("qjs-linux-x86_64"), "--std", file];
+    else if (lane === "txiki") command = [which("tjs"), "run", file];
+    else if (lane === "jerry") command = [which("jerry"), file];
+    else if (lane === "clearscript") command = ["dotnet", "run", "--project", join(import.meta.dir, "clearscript/ClearScriptHost.csproj"), "-c", "Release", "--", file];
+    else if (lane === "vaeljs" || lane === "vaeljs-native") {
+      const flags = lane === "vaeljs" ? ["--no-config", "--no-allow-remote", "--no-npm", "--node-globals"] : ["--no-config", "--no-allow-remote", "--no-npm", "--no-node-compat", "--no-node-globals"];
+      await probeVaeljs(flags);
+      command = ["vjs", ...flags, file];
+    } else throw Error(`lane adapter supplied separately: ${lane}`);
+    await runChecked(command, `PASS crypto/${name} assertions=`);
+  } catch (e) { failures++; console.error(`${lane} crypto/${name}: ${message(e)}`); }
 }
+if (failures) throw Error(`${failures}/${packages.length} selected crypto suites failed`);
 
-async function execute(command: string[]) {
-  const child = Bun.spawn(command, { cwd: root, stdout: "inherit", stderr: "inherit" });
-  const timer = setTimeout(() => child.kill(), 60_000);
-  const code = await child.exited;
-  clearTimeout(timer);
-  if (code !== 0) throw new Error(`${command[0]} exited ${code}`);
+async function iife(entry: string, name: string): Promise<string> {
+  const dest = join(out, `${name}.iife.js`);
+  const workspace = new Map<string, string>();
+  for (const pkg of ["crypto", "age", "keepass", "x509"]) workspace.set(`@neotales/${pkg}`, join(root, `jsr/${pkg}/mod.ts`));
+  const result = await Bun.build({ entrypoints: [entry], outfile: dest, format: "iife", target: "browser", plugins: [{ name: "resolve-workspace", setup(b) { b.onResolve({ filter: /^@neotales\// }, ({ path }) => { const target = workspace.get(path); if (!target) throw Error(`not a workspace export: ${path}`); return { path: target }; }); } }] });
+  if (!result.success) throw Error(result.logs.map(x => x.message).join("\n"));
+  await Bun.write(dest, result.outputs[0]!);
+  // Promise completion is explicit; no top-level await is emitted into legacy hosts.
+  return dest;
 }
+async function bundle(entry: string, format: "esm", target: "node", name: string): Promise<string> {
+  const dest = join(out, `${name}.mjs`);
+  const result = await Bun.build({ entrypoints: [entry], outfile: dest, format, target, packages: "bundle", plugins: [{ name: "workspace", setup(b) { b.onResolve({ filter: /^@neotales\// }, ({ path }) => { const pkg = path.split("/")[1]; return { path: join(root, `jsr/${pkg}/mod.ts`) }; }); } }] });
+  if (!result.success) throw Error(result.logs.map(x => x.message).join("\n"));
+  await Bun.write(dest, result.outputs[0]!);
+  return dest;
+}
+function which(bin: string): string { const path = Bun.which(bin); if (!path) throw Error(`missing tool: ${bin}`); return path; }
+async function runChecked(cmd: string[], marker: string | null): Promise<void> {
+  const child = Bun.spawn(cmd, { cwd: root, stdout: "pipe", stderr: "pipe" });
+  const timer = setTimeout(() => child.kill(), 60_000);
+  const [code, stdout, stderr] = await Promise.all([child.exited, new Response(child.stdout).text(), new Response(child.stderr).text()]); clearTimeout(timer);
+  const lines = `${stdout}\n${stderr}`; process.stdout.write(stdout); process.stderr.write(stderr);
+  const matches = marker === null ? [] : lines.split(/\r?\n/).filter(x => x.startsWith(marker));
+  if (code !== 0 || (marker !== null && (matches.length !== 1 || !/^PASS crypto\/(crypto|age|keepass|x509) assertions=\d+$/.test(matches[0])))) throw Error(`host verification failed: exit=${code}; expected exactly ${marker ?? "successful probe"}`);
+}
+async function probeVaeljs(flags: string[]): Promise<void> {
+ const file = join(out,"vaeljs-probe.ts");
+ if (lane === "vaeljs") writeFileSync(file, `import { strict as assert } from "node:assert"; import { get } from "vael:env"; if(typeof process!=="object"||typeof Buffer!=="function") throw Error("Node globals missing"); assert.equal(typeof get,"function");`);
+ else writeFileSync(file, `import { get } from "vael:env"; if(typeof process!=="undefined"||typeof Buffer!=="undefined") throw Error("Node globals leaked"); if(typeof get!=="function") throw Error("vael:env missing");`);
+ await runChecked(["vjs", ...flags, file], null);
+ if (lane === "vaeljs-native") { writeFileSync(file, `import "node:assert"; throw Error("node:* import unexpectedly loaded");`); const c=Bun.spawn(["vjs",...flags,file],{cwd:root,stdout:"pipe",stderr:"pipe"}); const [code,err]=await Promise.all([c.exited,new Response(c.stderr).text()]); if(code===0||!/(node:|compat|disabled|unsupported)/i.test(err)) throw Error(`native VaelJS did not specifically reject node:* (exit ${code}): ${err}`); }
+}
+function message(e: unknown): string { return e instanceof Error ? e.message : String(e); }
