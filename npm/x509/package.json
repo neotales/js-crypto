@@ -9,6 +9,10 @@
     ".": {
       "types": "./mod.d.ts",
       "import": "./mod.js"
+    },
+    "./pem": {
+      "types": "./pem.d.ts",
+      "import": "./pem.js"
     }
   },
   "dependencies": {

@@ -1,5 +1,19 @@
 # `@neotales/x509`
 
+For PEM and DER work without loading the certificate API, import the focused
+entry directly:
+
+```ts
+import { decodePem, validateDer } from "jsr:@neotales/x509/pem";
+
+const block = decodePem(pemText); // bounded to 1 MiB by default
+const der = validateDer(block.der);
+```
+
+In npm packages use `@neotales/x509/pem` with the same named exports. PEM
+framing and DER structure checks do not validate a certificate, establish
+trust, or verify a signature; see [PEM.md](./PEM.md) for limits.
+
 Helpers for reading public X.509 metadata, DER/PEM conversion and SHA-256
 fingerprints, plus synthetic EC/RSA/Ed25519 CA and leaf issuance and PKCS#10 CSR
 creation with Web Crypto. Generated private keys are nonextractable.

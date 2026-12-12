@@ -1,0 +1,63 @@
+import { cmd } from "vael:exec";
+import { ensureDirSync, readTextFileSync, rmSync, writeTextFileSync } from "vael:fs";
+import { get } from "vael:env";
+
+const root = `${(await cmd("pwd").text()).trim()}/.build/matrix-regression`;
+const bin = `${root}/bin`;
+const script = get("TEST_MATRIX_SCRIPT");
+const vjs = get("TEST_VJS_BIN");
+if (!script || !vjs) throw new Error("TEST_MATRIX_SCRIPT and TEST_VJS_BIN must be set");
+try { rmSync(root, { recursive: true }); } catch { /* first run */ }
+ensureDirSync(`${root}/bin`);
+ensureDirSync(`${root}/jsr/fixture`);
+ensureDirSync(`${root}/std/jsr/fixture`);
+ensureDirSync(`${root}/os/jsr/fixture`);
+writeTextFileSync(`${root}/bin/bun`, readTextFileSync("tests/fixtures/matrix-bun"));
+const chmod = await cmd("chmod", ["+x", `${root}/bin/bun`]).output();
+if (!chmod.success) throw new Error("could not make fake bun executable");
+for (const area of ["crypto", "std", "os"]) {
+  writeTextFileSync(`${root}/package.json`, JSON.stringify({ name: `@neotales/js-${area}` }));
+  writeTextFileSync(`${root}/${area === "crypto" ? "jsr" : `${area}/jsr`}/fixture/deno.json`, JSON.stringify({ name: "@fixture/fixture" }));
+}
+
+async function run(area: string, fixtureCase: string, expected: string, succeeds: boolean): Promise<void> {
+  writeTextFileSync(`${root}/package.json`, JSON.stringify({ name: `@neotales/js-${area}` }));
+  const fakeScript = readTextFileSync("tests/fixtures/matrix-bun").replace(
+    'case "$MATRIX_FIXTURE_CASE" in',
+    `case "${fixtureCase}" in`,
+  );
+  writeTextFileSync(`${bin}/bun`, fakeScript);
+  const executable = await cmd("chmod", ["+x", `${bin}/bun`]).output();
+  if (!executable.success) throw new Error("could not refresh fake bun executable");
+  const result = await cmd(vjs, [script]).cwd(root).timeout(10_000).maxOutputBytes(500_000)
+    .envs({
+      TEST_BUN_BIN: `${bin}/bun`,
+      TEST_LANES: "bun",
+      TEST_PACKAGES: "fixture",
+      TEST_TIMEOUT_MS: fixtureCase === "timeout" ? "100" : "3000",
+    }).output();
+  if (result.success !== succeeds) throw new Error(`${fixtureCase}: expected exit success=${succeeds}; ${result.text()} ${result.errorText()}`);
+  const report = JSON.parse(readTextFileSync(`${root}/.build/test-matrix.json`)) as {
+    results: { status: string; output: string }[];
+  };
+  if (report.results[0]?.status !== expected) throw new Error(`${fixtureCase}: expected ${expected}, got ${report.results[0]?.status}`);
+  if (fixtureCase === "failure" && !report.results[0].output.includes("done 2 passed, 1 failed")) {
+    throw new Error("nonzero child output was not captured");
+  }
+}
+
+for (const area of ["crypto", "std", "os"]) {
+  await run(area, area === "crypto" ? "success-crypto" : area === "std" ? "success-std" : "success-os", area === "std" ? "passed with skips" : "passed", true);
+  await run(area, "failure", "failed", false);
+  await run(area, "unavailable", "unavailable", false);
+  await run(area, "timeout", "timeout", false);
+  await run(area, "missing", "missing completion", false);
+  await run(area, "zero", area === "crypto" ? "missing completion" : "all skipped", false);
+  await run(area, area === "crypto" ? "missing" : "skips", area === "crypto" ? "missing completion" : "passed with skips", area !== "crypto");
+}
+writeTextFileSync(`${root}/os/jsr/fixture/deno.json`, "{malformed");
+const malformed = await cmd(vjs, [script]).cwd(root).timeout(10_000).output();
+if (malformed.success || !`${malformed.text()}${malformed.errorText()}`.includes("SyntaxError")) {
+  throw new Error("malformed discovered package manifest was not rejected");
+}
+console.log("matrix regression cases passed for crypto, std, and os");

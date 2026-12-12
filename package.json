@@ -24,7 +24,7 @@
     "test:webkit": "bun eng/runtime-lane.ts webkit",
     "test:vaeljs": "bun eng/runtime-lane.ts vaeljs",
     "test:vaeljs-native": "bun eng/runtime-lane.ts vaeljs-native",
-    "test:matrix": "bun eng/runtime-lane.ts matrix"
+    "test:matrix": "vjs eng/scripts/test-matrix.vts"
   },
   "devDependencies": {
     "@noble/ciphers": "2.5.0",
@@ -35,6 +35,7 @@
     "@peculiar/asn1-x509": "3.1.0",
     "@peculiar/x509": "3.1.0",
     "@types/node": "22.20.8",
+    "playwright": "1.65.0",
     "reflect-metadata": "0.2.2",
     "typescript": "6.0.3"
   },

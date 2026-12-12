@@ -1,7 +1,10 @@
 {
   "name": "@neotales/x509",
   "version": "0.0.0-alpha.0",
-  "exports": "./mod.ts",
+  "exports": {
+    ".": "./mod.ts",
+    "./pem": "./pem.ts"
+  },
   "imports": {
     "@peculiar/asn1-schema": "npm:@peculiar/asn1-schema@3.1.0",
     "@peculiar/asn1-x509": "npm:@peculiar/asn1-x509@3.1.0",

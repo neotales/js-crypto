@@ -15,12 +15,18 @@ Use labels such as `CERTIFICATE`, `CERTIFICATE REQUEST`, or `PUBLIC KEY` as desc
 the generic decoder does not infer schema from a label.
 
 ```ts
-import { decodePem, encodePem, validateDer } from "./pem.ts";
+import { decodePem, encodePem, validateDer } from "jsr:@neotales/x509/pem";
 
 const block = decodePem(pemText);
 if (block.label !== "CERTIFICATE") throw new TypeError("Expected a certificate PEM label");
 const checkedDer = validateDer(block.der);
 const pemAgain = encodePem(block.label, checkedDer);
 ```
+
+The same entry is available from npm as `@neotales/x509/pem`. It exposes the
+same bounded PEM and DER API as the root package; it does not load the
+certificate parsing and issuance entrypoint. `decodePem` defaults to a 1 MiB
+decoded-size limit, and `validateDer` is a structural check rather than
+certificate validation or a trust decision.
 
 `OIDS` in `oids.ts` names commonly used public-key, signature, and X.509 extension identifiers.

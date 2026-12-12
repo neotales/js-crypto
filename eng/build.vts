@@ -40,6 +40,11 @@ for (const area of areas) {
         "./shamir": { types: "./shamir.d.ts", import: "./shamir.js" },
         "./stream_ciphers": { types: "./stream_ciphers.d.ts", import: "./stream_ciphers.js" },
       }
+      : area === "x509"
+      ? {
+        ".": { types: "./mod.d.ts", import: "./mod.js" },
+        "./pem": { types: "./pem.d.ts", import: "./pem.js" },
+      }
       : { ".": { types: "./mod.d.ts", import: "./mod.js" } },
     ...(Object.keys(dependencies).length > 0 ? { dependencies } : {}),
     files: ["**/*.js", "**/*.d.ts", "README.md", "LICENSE.md", ...(supplementalDocs[area] ?? [])],

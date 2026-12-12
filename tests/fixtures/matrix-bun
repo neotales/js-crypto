@@ -1,0 +1,12 @@
+#!/bin/sh
+case "$MATRIX_FIXTURE_CASE" in
+  success-crypto) printf 'PASS crypto/fixture assertions=2\n'; exit 0 ;;
+  success-std) printf '[done] 2 passed, 0 failed, 1 skipped\n'; exit 0 ;;
+  success-os) printf 'done 2 passed, 0 failed, 0 skipped\n'; exit 0 ;;
+  failure) printf 'done 2 passed, 1 failed, 0 skipped\n' >&2; exit 1 ;;
+  unavailable) printf 'not run bun: fixture runtime missing\n'; exit 1 ;;
+  timeout) sleep 2 ;;
+  missing) printf 'finished without protocol marker\n'; exit 0 ;;
+  zero) printf 'done 0 passed, 0 failed, 3 skipped\n'; exit 0 ;;
+  skips) printf 'done 2 passed, 0 failed, 3 skipped\n'; exit 0 ;;
+esac

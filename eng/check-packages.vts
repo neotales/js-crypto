@@ -42,6 +42,19 @@ for (const area of areas) {
   if (!source.exports || twin.types !== "./mod.d.ts" || twin.module !== "./mod.js" || !twin.exports) {
     throw new Error(`${area}: unexpected module entrypoint convention`);
   }
+  const expectedExports = area === "x509" ? [".", "./pem"] : area === "crypto"
+    ? [".", "./shamir", "./stream_ciphers"]
+    : ["."];
+  const actualExportKeys = Object.keys(twin.exports as Record<string, unknown>).sort();
+  if (JSON.stringify(actualExportKeys) !== JSON.stringify([...expectedExports].sort())) {
+    throw new Error(`${area}: npm export keys do not match the approved public surface`);
+  }
+  if (area === "x509") {
+    const sourceExports = source.exports as Record<string, string>;
+    if (JSON.stringify(Object.keys(sourceExports).sort()) !== JSON.stringify([".", "./pem"])) {
+      throw new Error("x509: JSR export keys do not match the approved public surface");
+    }
+  }
   const excluded = new Set(source.publish?.exclude ?? []);
   for (const pattern of ["*.test.ts", "*_test.ts", "**/*.test.ts", "**/*_test.ts"]) {
     if (!excluded.has(pattern)) {

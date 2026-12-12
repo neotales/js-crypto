@@ -1,6 +1,6 @@
 // Bun-hosted runtime matrix launcher. Runtime suites are bundled as browser IIFEs
 // so legacy engines need neither modules nor top-level await.
-import { mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 const lane = Bun.argv[2] ?? "";
@@ -12,18 +12,26 @@ const packages = requested.length ? [...new Set(requested.map((x) => x.slice(7))
 const root = join(import.meta.dir, "..");
 const out = join(root, ".build/runtime", lane);
 mkdirSync(out, { recursive: true });
+const { runWeb } = await import("./runtime-web.ts");
+const browser = ["ende", "quickjs", "txiki", "jerry", "clearscript", "vaeljs", "vaeljs-native"].includes(lane);
+if (browser) {
+  const build = Bun.spawnSync(["vjs", "eng/build.vts"], { cwd: root, stdout: "inherit", stderr: "inherit" });
+  if (build.exitCode !== 0) throw Error("npm workspace build failed");
+}
 let failures = 0;
 for (const name of packages) {
   try {
     const entry = join(out, `${name}.ts`);
     const test = join(root, `test/runtime/${name}.test.ts`);
-    writeFileSync(entry, `import { run } from ${JSON.stringify(test)};\nrun().then(n => { if (!Number.isSafeInteger(n) || n <= 0) throw Error("assertions must be positive"); console.log("PASS crypto/${name} assertions=" + n); }).catch(e => { console.error(e); throw e; });\n`);
-    const browser = ["quickjs", "txiki", "jerry", "clearscript"].includes(lane);
+    writeFileSync(entry, lane === "async"
+      ? `import { run } from ${JSON.stringify(test)};\nrun().then(first => Promise.resolve().then(() => run()).then(second => { if (!Number.isSafeInteger(first) || first <= 0 || second !== first) throw Error("async scheduling assertion count mismatch"); console.log("PASS crypto/${name} assertions=" + second); })).catch(e => { console.error(e); throw e; });\n`
+      : `import { run } from ${JSON.stringify(test)};\nrun().then(n => { if (!Number.isSafeInteger(n) || n <= 0) throw Error("assertions must be positive"); console.log("PASS crypto/${name} assertions=" + n); }).catch(e => { console.error(e); throw e; });\n`);
     const file = browser ? await iife(entry, name) : entry;
     let command: string[];
     if (lane === "bun" || lane === "async") command = ["bun", file];
     else if (lane === "node") command = ["node", (await bundle(entry, "esm", "node", name))];
-    else if (lane === "deno" || lane === "ende") command = [lane, "run", "--allow-env", "--allow-read", file];
+    else if (lane === "deno") command = ["deno", "run", "--allow-env", "--allow-read", file];
+    else if (lane === "ende") command = ["ende", "run", "--allow-env", "--allow-read", file];
     else if (lane === "quickjs") command = [which("qjs-linux-x86_64"), "--std", file];
     else if (lane === "txiki") command = [which("tjs"), "run", file];
     else if (lane === "jerry") command = [which("jerry"), file];
@@ -32,6 +40,9 @@ for (const name of packages) {
       const flags = lane === "vaeljs" ? ["--no-config", "--no-allow-remote", "--no-npm", "--node-globals"] : ["--no-config", "--no-allow-remote", "--no-npm", "--no-node-compat", "--no-node-globals"];
       await probeVaeljs(flags);
       command = ["vjs", ...flags, file];
+    } else if (["chromium", "firefox", "webkit", "workerd"].includes(lane)) {
+      await runWeb(lane, name);
+      continue;
     } else throw Error(`lane adapter supplied separately: ${lane}`);
     await runChecked(command, `PASS crypto/${name} assertions=`);
   } catch (e) { failures++; console.error(`${lane} crypto/${name}: ${message(e)}`); }
@@ -40,11 +51,10 @@ if (failures) throw Error(`${failures}/${packages.length} selected crypto suites
 
 async function iife(entry: string, name: string): Promise<string> {
   const dest = join(out, `${name}.iife.js`);
-  const workspace = new Map<string, string>();
-  for (const pkg of ["crypto", "age", "keepass", "x509"]) workspace.set(`@neotales/${pkg}`, join(root, `jsr/${pkg}/mod.ts`));
-  const result = await Bun.build({ entrypoints: [entry], outfile: dest, format: "iife", target: "browser", plugins: [{ name: "resolve-workspace", setup(b) { b.onResolve({ filter: /^@neotales\// }, ({ path }) => { const target = workspace.get(path); if (!target) throw Error(`not a workspace export: ${path}`); return { path: target }; }); } }] });
+  const result = await Bun.build({ entrypoints: [entry], outfile: dest, format: "iife", target: "browser", packages: "bundle" });
   if (!result.success) throw Error(result.logs.map(x => x.message).join("\n"));
-  await Bun.write(dest, result.outputs[0]!);
+  const prelude = lane === "jerry" ? 'var console={log:print,error:print,warn:print,info:print};\n' : "";
+  await Bun.write(dest, prelude + await result.outputs[0]!.text());
   // Promise completion is explicit; no top-level await is emitted into legacy hosts.
   return dest;
 }
@@ -55,7 +65,11 @@ async function bundle(entry: string, format: "esm", target: "node", name: string
   await Bun.write(dest, result.outputs[0]!);
   return dest;
 }
-function which(bin: string): string { const path = Bun.which(bin); if (!path) throw Error(`missing tool: ${bin}`); return path; }
+function which(bin: string): string {
+  const path = Bun.which(bin);
+  if (!path) { const why = lane === "quickjs" ? "qjs-linux-x86_64 is not on PATH" : lane === "txiki" ? "tjs is not on PATH" : lane === "jerry" ? "jerry is not on PATH" : `${bin} is not on PATH`; console.error(`not run ${lane}: ${why}`); throw Error(`missing tool: ${why}`); }
+  return path;
+}
 async function runChecked(cmd: string[], marker: string | null): Promise<void> {
   const child = Bun.spawn(cmd, { cwd: root, stdout: "pipe", stderr: "pipe" });
   const timer = setTimeout(() => child.kill(), 60_000);
@@ -66,9 +80,9 @@ async function runChecked(cmd: string[], marker: string | null): Promise<void> {
 }
 async function probeVaeljs(flags: string[]): Promise<void> {
  const file = join(out,"vaeljs-probe.ts");
- if (lane === "vaeljs") writeFileSync(file, `import { strict as assert } from "node:assert"; import { get } from "vael:env"; if(typeof process!=="object"||typeof Buffer!=="function") throw Error("Node globals missing"); assert.equal(typeof get,"function");`);
+  if (lane === "vaeljs") writeFileSync(file, `import { strict as assert } from "node:assert"; import { get } from "vael:env"; if(typeof process!=="object"||typeof Buffer!=="function") throw Error("Node globals missing"); assert.equal(typeof get,"function");`);
  else writeFileSync(file, `import { get } from "vael:env"; if(typeof process!=="undefined"||typeof Buffer!=="undefined") throw Error("Node globals leaked"); if(typeof get!=="function") throw Error("vael:env missing");`);
  await runChecked(["vjs", ...flags, file], null);
- if (lane === "vaeljs-native") { writeFileSync(file, `import "node:assert"; throw Error("node:* import unexpectedly loaded");`); const c=Bun.spawn(["vjs",...flags,file],{cwd:root,stdout:"pipe",stderr:"pipe"}); const [code,err]=await Promise.all([c.exited,new Response(c.stderr).text()]); if(code===0||!/(node:|compat|disabled|unsupported)/i.test(err)) throw Error(`native VaelJS did not specifically reject node:* (exit ${code}): ${err}`); }
+  if (lane === "vaeljs-native") { writeFileSync(file, `import "node:assert"; throw Error("node:* import unexpectedly loaded");`); const c=Bun.spawn(["vjs",...flags,file],{cwd:root,stdout:"pipe",stderr:"pipe"}); const [code,err]=await Promise.all([c.exited,new Response(c.stderr).text()]); if(code===0||!/(node:assert.*(?:disabled|not allowed|requires node compatibility)|node compatibility.*disabled)/i.test(err)) throw Error(`native VaelJS did not specifically reject node:assert (exit ${code}): ${err}`); }
 }
 function message(e: unknown): string { return e instanceof Error ? e.message : String(e); }

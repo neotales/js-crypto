@@ -1,0 +1,91 @@
+import { cmd } from "vael:exec";
+import { ensureDirSync, readTextFileSync, readdirSync, writeTextFileSync } from "vael:fs";
+import { get } from "vael:env";
+
+const laneNames = ["bun", "async", "node", "deno", "ende", "quickjs", "workerd", "txiki", "clearscript", "jerry", "chromium", "firefox", "webkit", "vaeljs", "vaeljs-native"];
+const timeoutMs = Number(get("TEST_TIMEOUT_MS") ?? "60000");
+if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1) throw new Error("TEST_TIMEOUT_MS must be a positive integer");
+
+function setting(name: string): string | undefined { return get(name); }
+function listSetting(name: string, allowed: string[]): string[] {
+  const raw = setting(name);
+  if (raw === undefined || raw.trim() === "") return [...allowed];
+  const values = raw.split(",").map((value) => value.trim());
+  if (values.some((value) => !allowed.includes(value))) throw new Error(`${name} contains an unsupported value`);
+  if (new Set(values).size !== values.length) throw new Error(`${name} contains duplicates`);
+  return values;
+}
+const lanes = listSetting("TEST_LANES", laneNames);
+const bunExecutable = get("TEST_BUN_BIN") ?? "bun";
+const manifest = JSON.parse(readTextFileSync("package.json")) as { name?: string };
+const area = manifest.name?.match(/^@neotales\/js-(.+)$/)?.[1];
+if (!area || !["std", "os", "crypto"].includes(area)) throw new Error("package.json name must be @neotales/js-std, @neotales/js-os, or @neotales/js-crypto");
+const packageRoot = area === "crypto" ? "jsr" : `${area}/jsr`;
+const dirs = [...readdirSync(packageRoot)];
+const discovered: string[] = [];
+for (const entry of dirs) {
+  if (!entry.isDirectory) continue;
+  const path = `${packageRoot}/${entry.name}/deno.json`;
+  const parsed = JSON.parse(readTextFileSync(path)) as { name?: string; publish?: boolean };
+  if (typeof parsed !== "object" || parsed === null || typeof parsed.name !== "string") {
+    throw new Error(`${path} must be a valid package manifest with a name`);
+  }
+  if (parsed.publish === false) continue;
+  discovered.push(entry.name);
+}
+discovered.sort();
+if (discovered.length === 0) throw new Error(`no production packages discovered under ${packageRoot}`);
+const packages = listSetting("TEST_PACKAGES", discovered);
+if (packages.some((name) => !discovered.includes(name))) throw new Error("TEST_PACKAGES must name discovered production packages");
+const results: { lane: string; package: string; status: string; output: string }[] = [];
+
+for (const pkg of packages) {
+  for (const lane of lanes) {
+    const args = lane === "bun"
+      ? ["run", "test", "--", `${area}/${pkg}`]
+      : ["run", `test:${lane}`, "--", `${area}/${pkg}`];
+    let output = "";
+    let status = "failed";
+    try {
+      const result = await cmd(bunExecutable, args).timeout(timeoutMs).maxOutputBytes(1_000_000).output();
+      output = `${result.text()}\n${result.errorText()}`.trim();
+      if (result.timedOut) status = "timeout";
+      else if (output.split(/\r?\n/).some((line) => line.startsWith(`not run ${lane}:`))) status = "unavailable";
+      else if (!result.success) status = "failed";
+      else if (area === "crypto") {
+        const marker = new RegExp(`^PASS ${area}/${pkg} assertions=([1-9][0-9]*)$`, "m");
+        status = marker.test(output) ? "passed" : "missing completion";
+      } else {
+        const marker = /\[?done\]?\s+([0-9]+) passed,\s*([0-9]+) failed,\s*([0-9]+) skipped/m;
+        const match = output.match(marker);
+        if (!match) status = "missing completion";
+        else if (Number(match[2]) > 0) status = "failed";
+        else if (Number(match[1]) === 0) status = "all skipped";
+        else status = Number(match[3]) > 0 ? "passed with skips" : "passed";
+      }
+      if (result.truncated) status += " (output truncated)";
+    } catch (error) {
+      const commandError = error as Error & { output?: { text(): string; errorText(): string }; timedOut?: boolean };
+      const diagnostics = commandError.output
+        ? `${commandError.output.text()}\n${commandError.output.errorText()}`.trim()
+        : "";
+      output = [diagnostics, error instanceof Error ? `${error.name}: ${error.message}` : String(error)].filter(Boolean).join("\n");
+      status = commandError.timedOut || /TIMEOUT/.test(output) ? "timeout" : "launcher error";
+      if (output.split(/\r?\n/).some((line) => line.startsWith(`not run ${lane}:`))) status = "unavailable";
+    }
+    results.push({ lane, package: pkg, status, output });
+  }
+}
+
+console.log(`Package / lane | ${lanes.join(" | ")}`);
+for (const pkg of packages) {
+  console.log(`${pkg} | ${lanes.map((lane) => results.find((r) => r.package === pkg && r.lane === lane)?.status ?? "not run").join(" | ")}`);
+}
+for (const result of results) {
+  if (!["passed", "passed with skips"].includes(result.status)) {
+    console.log(`\n--- ${result.package}/${result.lane}: ${result.status} ---\n${result.output || "(no diagnostics)"}`);
+  }
+}
+ensureDirSync(".build");
+writeTextFileSync(".build/test-matrix.json", `${JSON.stringify({ area, packages, lanes, timeoutMs, results }, null, 2)}\n`);
+if (results.some((result) => !["passed", "passed with skips"].includes(result.status))) throw new Error("test matrix did not pass; see diagnostics and .build/test-matrix.json");
