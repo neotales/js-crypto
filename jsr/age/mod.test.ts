@@ -10,6 +10,11 @@ import {
   encodeArmor,
   decodeArmor,
   AgeError,
+  generateKeyPair,
+  encryptStream,
+  decryptStream,
+  encryptForHybridRecipient,
+  inspectAgeHeader,
 } from "./mod.ts";
 
 function assertBytesEqual(actual: Uint8Array, expected: Uint8Array): void {
@@ -116,6 +121,26 @@ Deno.test("scrypt configuration and armor round-trip", async () => {
     () => encryptWithPassphrase(plaintext, "synthetic passphrase", { scryptLogN: 21 }),
     "out-of-range scrypt factor was accepted",
   );
+  const text = new TextDecoder().decode(binary).replace(
+    /(-> scrypt [^ ]+ )10(\n)/,
+    (_match, prefix, suffix) => `${prefix}21${suffix}`,
+  );
+  let rejectedBeforeScrypt = false;
+  try {
+    await decryptWithPassphrase(new TextEncoder().encode(text), "synthetic passphrase");
+  } catch (error) {
+    rejectedBeforeScrypt = error instanceof AgeError && error.code === "AGE_INVALID_INPUT";
+  }
+  if (!rejectedBeforeScrypt) throw new Error("scrypt header above policy cap was not rejected by wrapper");
+});
+
+Deno.test("byte encryption snapshots mutable input before asynchronous work", async () => {
+  const pair = await generateX25519KeyPair();
+  const original = new Uint8Array([1, 2, 3, 4]);
+  const expected = original.slice();
+  const pending = encryptForRecipient(original, pair.recipient);
+  original.fill(99);
+  assertBytesEqual(await decryptWithIdentity(await pending, pair.identity), expected);
 });
 
 Deno.test("age byte APIs enforce size bounds and pre-aborted signals", async () => {
@@ -128,4 +153,128 @@ Deno.test("age byte APIs enforce size bounds and pre-aborted signals", async () 
     throw error;
   }
   throw new Error("pre-aborted operation unexpectedly continued");
+});
+
+function streamOf(chunks: Uint8Array[], cancelHook?: () => void): ReadableStream<Uint8Array> {
+  let index = 0;
+  return new ReadableStream({
+    pull(controller) {
+      if (index === chunks.length) controller.close();
+      else controller.enqueue(chunks[index++]);
+    },
+    cancel() { cancelHook?.(); },
+  });
+}
+
+async function collect(stream: ReadableStream<Uint8Array>): Promise<Uint8Array> {
+  const reader = stream.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      chunks.push(value);
+      total += value.byteLength;
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  const result = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) { result.set(chunk, offset); offset += chunk.byteLength; }
+  return result;
+}
+
+Deno.test("default key generation and strict hybrid encryption use hybrid keys", async () => {
+  const pair = await generateKeyPair();
+  if (!pair.identity.startsWith("AGE-SECRET-KEY-PQ-1")) throw new Error("default generation was not hybrid");
+  const plaintext = new Uint8Array([0, 255, 8]);
+  const encrypted = await encryptForHybridRecipient(plaintext, pair.recipient);
+  const inspected = await inspectAgeHeader(encrypted);
+  if (
+    inspected.authenticated || inspected.stanzaTypes[0] !== "mlkem768x25519" ||
+    inspected.classification !== "hybrid"
+  ) {
+    throw new Error("hybrid header inspection did not report its unauthenticated stanza");
+  }
+  assertBytesEqual(await decryptWithIdentities(encrypted, [pair.identity]), plaintext);
+  const classical = await generateX25519KeyPair();
+  await assertRejects(
+    () => encryptForHybridRecipient(plaintext, classical.recipient),
+    "strict hybrid encryption accepted classical recipient",
+  );
+});
+
+Deno.test("Web Streams round-trip empty and chunk-boundary payloads with backpressure", async () => {
+  const pair = await generateHybridKeyPair();
+  for (const length of [0, 1, 65_535, 65_536, 65_537]) {
+    const plaintext = new Uint8Array(length);
+    for (let i = 0; i < length; i++) plaintext[i] = i % 251;
+    const source = streamOf([plaintext.subarray(0, 1), plaintext.subarray(1)]);
+    const encrypted = await encryptStream(source, pair.recipient);
+    const ciphertext = await collect(encrypted);
+    const decrypted = await decryptStream(streamOf([ciphertext]), [pair.identity]);
+    assertBytesEqual(await collect(decrypted), plaintext);
+  }
+
+  const sourceReads: number[] = [];
+  let sourceCancelled = false;
+  const source = new ReadableStream<Uint8Array>({
+    pull(controller) {
+      sourceReads.push(1);
+      if (sourceReads.length <= 10) controller.enqueue(new Uint8Array([1]));
+    },
+    cancel() { sourceCancelled = true; },
+  });
+  const encrypted = await encryptStream(source, pair.recipient);
+  if (sourceReads.length > 2) throw new Error("source read-ahead exceeded the stream queue bound");
+  const reader = encrypted.getReader();
+  await reader.read();
+  if (sourceReads.length > 3) throw new Error("stream consumed far beyond downstream demand");
+  await reader.cancel();
+  if (!sourceCancelled) throw new Error("downstream cancellation did not reach input");
+});
+
+Deno.test("Web Stream errors, truncation, and abort propagate", async () => {
+  const pair = await generateHybridKeyPair();
+  const ciphertext = await collect(await encryptStream(streamOf([new Uint8Array([1, 2, 3])]), pair.recipient));
+  await assertRejects(
+    async () => collect(await decryptStream(streamOf([ciphertext.subarray(0, ciphertext.length - 1)]), [pair.identity])),
+    "truncated age stream unexpectedly completed",
+  );
+  const failure = new Error("synthetic stream failure");
+  const broken = new ReadableStream<Uint8Array>({
+    start(controller) { controller.error(failure); },
+  });
+  await assertRejects(async () => collect(await encryptStream(broken, pair.recipient)), "source stream error was swallowed");
+
+  const controller = new AbortController();
+  const aborted = await encryptStream(streamOf([new Uint8Array([4])]), pair.recipient, { signal: controller.signal });
+  controller.abort();
+  await assertRejects(async () => collect(aborted), "aborted stream continued");
+});
+
+Deno.test("Web Stream byte limit accepts the exact maximum and rejects one extra byte", async () => {
+  const pair = await generateHybridKeyPair();
+  const exact = new Uint8Array(64 * 1024 * 1024);
+  const encrypted = await collect(await encryptStream(streamOf([exact]), pair.recipient));
+  if (encrypted.byteLength > 64 * 1024 * 1024 + 32 * 1024) {
+    throw new Error("ciphertext overhead exceeded the declared bound");
+  }
+  const restored = await decryptStream(streamOf([encrypted]), [pair.identity]);
+  let total = 0;
+  const reader = restored.getReader();
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.byteLength;
+  }
+  if (total !== exact.byteLength) throw new Error("exact stream boundary did not round-trip");
+  const byteCiphertext = await encryptForHybridRecipient(exact, pair.recipient);
+  assertBytesEqual(await decryptWithIdentities(byteCiphertext, [pair.identity]), exact);
+  await assertRejects(
+    async () => collect(await encryptStream(streamOf([new Uint8Array(64 * 1024 * 1024 + 1)]), pair.recipient)),
+    "stream accepted one byte over the maximum",
+  );
 });
