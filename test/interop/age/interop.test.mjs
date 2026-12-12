@@ -49,6 +49,9 @@ function dotnet(request, { expectedFailure = false } = {}) {
     timeout: 120_000,
   });
   assert.equal(result.error, undefined, ".NET bridge could not start");
+  if (result.status === 78) {
+    throw new Error(result.stderr.trim() || ".NET hybrid crypto provider is unavailable");
+  }
   if (expectedFailure) {
     assert.notEqual(result.status, 0, ".NET unexpectedly accepted invalid input");
     return;
@@ -205,6 +208,65 @@ test(".NET Age and Rust interoperate bidirectionally with fresh X25519 keys", ()
     }).ciphertext;
     assert.deepEqual(
       bytes(dotnet({ op: "decrypt", identity: dotnetKey.identity, ciphertext: rustCipher }).plaintext),
+      plaintext,
+    );
+  }
+});
+
+test(".NET Age and JS interoperate bidirectionally with fresh hybrid keys", async () => {
+  assert.equal(dotnet({ op: "probe-hybrid" }).supported, true);
+  const jsKey = await generateHybridKeyPair();
+  const dotnetKey = dotnet({ op: "key", kind: "hybrid" });
+  for (const plaintext of fixtures) {
+    const jsCipher = await encryptForHybridRecipient(plaintext, dotnetKey.recipient);
+    assert.deepEqual(
+      bytes(dotnet({
+        op: "decrypt",
+        kind: "hybrid",
+        identity: dotnetKey.identity,
+        ciphertext: b64(jsCipher),
+      }).plaintext),
+      plaintext,
+    );
+
+    const dotnetCipher = bytes(dotnet({
+      op: "encrypt",
+      kind: "hybrid",
+      recipient: jsKey.recipient,
+      plaintext: b64(plaintext),
+    }).ciphertext);
+    assert.deepEqual(await decryptWithIdentity(dotnetCipher, jsKey.identity), plaintext);
+  }
+});
+
+test(".NET Age and Rust interoperate bidirectionally with fresh hybrid keys", () => {
+  assert.equal(dotnet({ op: "probe-hybrid" }).supported, true);
+  const rustKey = rust({ op: "key", kind: "hybrid" });
+  const dotnetKey = dotnet({ op: "key", kind: "hybrid" });
+  for (const plaintext of fixtures) {
+    const dotnetCipher = dotnet({
+      op: "encrypt",
+      kind: "hybrid",
+      recipient: rustKey.recipient,
+      plaintext: b64(plaintext),
+    }).ciphertext;
+    assert.deepEqual(
+      bytes(rust({ op: "decrypt", identity: rustKey.identity, ciphertext: dotnetCipher }).plaintext),
+      plaintext,
+    );
+
+    const rustCipher = rust({
+      op: "encrypt",
+      recipient: dotnetKey.recipient,
+      plaintext: b64(plaintext),
+    }).ciphertext;
+    assert.deepEqual(
+      bytes(dotnet({
+        op: "decrypt",
+        kind: "hybrid",
+        identity: dotnetKey.identity,
+        ciphertext: rustCipher,
+      }).plaintext),
       plaintext,
     );
   }

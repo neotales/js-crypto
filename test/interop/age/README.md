@@ -21,7 +21,8 @@ chunk-boundary, and multi-chunk sizes; wrong-key, tampered, and truncated
 ciphertext rejection; and official age CLI v1.4.0 X25519 and ML-KEM hybrid
 interoperability in both directions. CLI identities are piped through stdin and
 are never written to disk.
-It also checks JS↔.NET and .NET↔Rust X25519 on all fixture sizes, plus
+It also checks JS↔.NET and .NET↔Rust X25519 and hybrid age profiles on all
+fixture sizes, plus
 bidirectional scrypt compatibility across all three implementations. The
 bridge uses only stdin/stdout pipes; identity strings and passphrases are
 transient process data, never written to files or included in diagnostics.
@@ -35,6 +36,8 @@ The checked-out package must export `generateHybridKeyPair` and
 The original `f680fec` baseline does not have these public wrappers, so the CI
 gate requires the corresponding source change to land before it can pass.
 
-dn-lib's Age project at that commit explicitly does not implement the ML-KEM
-recipient types; PQ interop remains covered only by the JS↔Rust tests. The
-upstream fixed-vector `AgeCliInteropTests` are not invoked by this lane.
+The .NET hybrid bridge uses dn-lib's `MlKem768X25519AgeIdentity` and recipient
+APIs. The upstream fixed-vector `AgeCliInteropTests` are not invoked by this lane.
+Hybrid tests require the .NET ML-KEM/SHA3/SHAKE provider. The CI runner is pinned
+to Ubuntu 26.04 (OpenSSL 3.5 series) and runs an explicit generation probe; a
+missing provider is a hard failure with its platform exception, never a skip.
