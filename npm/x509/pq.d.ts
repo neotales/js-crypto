@@ -27,10 +27,17 @@ export interface ParsedPqCertificate {
  * parameters (including NULL). This is parsing only; it establishes no trust.
  */
 export declare function parsePqCertificate(input: Uint8Array): ParsedPqCertificate;
+/** A caller-supplied pure ML-DSA verifier; unexpected errors are propagated. */
+export type MlDsaVerifier = (algorithm: MlDsaName, signature: Uint8Array, message: Uint8Array, publicKey: Uint8Array) => boolean | Promise<boolean>;
 /**
  * Verifies only a certificate's ML-DSA signature with the supplied issuer key.
  * Uses pinned noble ML-DSA with empty context over the exact DER TBSCertificate.
  * The issuer public key is raw RFC 9881 key data. This does not check issuer
- * identity, validity, extensions, chain, or trust.
+ * identity, validity, extensions, chain, or trust. Throws `TypeError` for
+ * invalid signature/public-key lengths; returns false only when the selected
+ * verifier reports an invalid signature. Backend errors are not suppressed.
+ * An optional verifier override is security-sensitive and must implement pure
+ * ML-DSA with empty context correctly; the pinned noble implementation is the
+ * default.
  */
-export declare function verifyPqCertificateSignature(certificate: ParsedPqCertificate, issuerAlgorithm: MlDsaName, issuerPublicKey: Uint8Array): Promise<boolean>;
+export declare function verifyPqCertificateSignature(certificate: ParsedPqCertificate, issuerAlgorithm: MlDsaName, issuerPublicKey: Uint8Array, verifier?: MlDsaVerifier): Promise<boolean>;

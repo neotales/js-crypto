@@ -80,3 +80,36 @@ permission or private key. They cover metadata reads, PEM/DER conversion,
 subarray handling, hashing, malformed inputs, synthetic certificate/CSR
 generation, intermediate issuance, extension inspection and signature
 verification. They do not validate certificate trust.
+
+## OpenSSH certificates
+
+`openssh_certificate.ts` provides `parseOpenSshCertificate` for bounded
+structural parsing and `verifyOpenSshCertificate` for signature verification
+against an explicitly supplied CA public-key blob and caller-supplied type,
+principal, and Unix-seconds time policy. Verification rejects critical options
+unless their names are explicitly allowed. Parsing alone is not verification,
+and verification does not perform SSH login, principal canonicalization,
+revocation checks, or a broader CA trust-chain decision.
+
+The implemented certificate subject/CA families are Ed25519, RSA, P-256
+ECDSA, ML-DSA-44/65/87, ML-DSA-44+Ed25519, and ML-DSA-87+P-384. RSA
+signatures must use `rsa-sha2-256` or `rsa-sha2-512`. Hybrid signatures require
+both component signatures; neither component can be used as a fallback. ML-DSA
+uses the pinned `@noble/post-quantum` 0.7.1 implementation; Ed25519, RSA, and
+ECDSA use Web Crypto. Runtime Web Crypto support can vary. Other algorithms
+(including DSA and security-key certificates) fail with
+`UNSUPPORTED_ALGORITHM`.
+
+```ts
+import {
+  parseOpenSshCertificate,
+  verifyOpenSshCertificate,
+} from "jsr:@neotales/x509";
+
+const certificate = parseOpenSshCertificate(certificateBlob);
+await verifyOpenSshCertificate(certificate, trustedCaPublicKeyBlob, {
+  type: "host",
+  principal: "host.example",
+  now: BigInt(Math.floor(Date.now() / 1000)),
+});
+```

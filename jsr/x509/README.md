@@ -104,7 +104,7 @@ ECDSA use Web Crypto. Runtime Web Crypto support can vary. Other algorithms
 import {
   parseOpenSshCertificate,
   verifyOpenSshCertificate,
-} from "./openssh_certificate.ts";
+} from "jsr:@neotales/x509";
 
 const certificate = parseOpenSshCertificate(certificateBlob);
 await verifyOpenSshCertificate(certificate, trustedCaPublicKeyBlob, {

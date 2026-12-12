@@ -3,7 +3,7 @@ import {
   OpenSshCertificateError,
   parseOpenSshCertificate,
   verifyOpenSshCertificate,
-} from "./openssh_certificate.ts";
+} from "./mod.ts";
 
 function string(value: Uint8Array | string): Uint8Array {
   const bytes = typeof value === "string" ? new TextEncoder().encode(value) : value;

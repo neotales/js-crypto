@@ -2,6 +2,8 @@ import "reflect-metadata";
 import { KeyUsageFlags, Pkcs10CertificateRequest, X509Certificate } from "@peculiar/x509";
 export { parsePqCertificate, PQ_OIDS, verifyPqCertificateSignature } from "./pq.ts";
 export type { MlDsaName, MlKemName, ParsedPqCertificate } from "./pq.ts";
+export { OpenSshCertificateError, parseOpenSshCertificate, verifyOpenSshCertificate, } from "./openssh_certificate.ts";
+export type { CertificateErrorCode, OpenSshCertificate, OpenSshCertificateType, OpenSshVerificationPolicy, } from "./openssh_certificate.ts";
 /** Algorithms supported by the portable Web Crypto certificate helpers. */
 export type CertificateAlgorithm = "ECDSA" | "ECDSA-P384" | "ECDSA-P521" | "Ed25519" | "RSA";
 /** Standard X.509 key usage masks (RFC 5280). Combine with bitwise OR. */
@@ -88,6 +90,9 @@ export declare function inspectCertificateExtensions(certificate: X509Certificat
     keyUsages?: string[];
     extendedKeyUsages?: string[];
 }>;
+export * from "./oids.ts";
+export * from "./pem.ts";
+export * from "./ssh_wire.ts";
 /** Public, parsed X.509 certificate metadata. This does not establish trust. */
 export interface CertificateInfo {
     /** Certificate subject distinguished name. */

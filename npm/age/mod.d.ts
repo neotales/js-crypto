@@ -16,10 +16,19 @@ export declare function generateHybridKeyPair(): Promise<{
     identity: string;
     recipient: string;
 }>;
-/** Encrypt binary plaintext for a native age X25519 recipient. */
+/** Generate a new hybrid age identity by default. Use generateX25519KeyPair for classical compatibility. */
+export declare function generateKeyPair(): Promise<{
+    identity: string;
+    recipient: string;
+}>;
+/** Encrypt binary plaintext for one supported native age recipient. */
 export declare function encryptForRecipient(plaintext: Uint8Array, recipient: string): Promise<Uint8Array>;
 /** Encrypt for one or more same-label X25519 or hybrid recipients. */
 export declare function encryptForRecipients(plaintext: Uint8Array, recipients: readonly string[], options?: {
+    signal?: AbortSignal;
+}): Promise<Uint8Array>;
+/** Encrypt only to a native hybrid recipient; no classical fallback is attempted. */
+export declare function encryptForHybridRecipient(plaintext: Uint8Array, recipient: string, options?: {
     signal?: AbortSignal;
 }): Promise<Uint8Array>;
 /** Decrypt an age file using a native age X25519 identity. */
@@ -44,11 +53,20 @@ export declare function decryptWithPassphrase(ciphertext: Uint8Array, passphrase
 export declare function encodeArmor(ciphertext: Uint8Array): string;
 /** Decode ASCII armor with an input bound; returns the binary age file. */
 export declare function decodeArmor(encoded: string): Uint8Array;
-/** Encrypt a bounded Web ReadableStream; stream completion is the encryption completion. */
+/** Encrypt at most 64 MiB from a Web Stream with upstream backpressure. */
 export declare function encryptStream(plaintext: ReadableStream<Uint8Array>, recipient: string, options?: {
     signal?: AbortSignal;
 }): Promise<ReadableStream<Uint8Array>>;
-/** Decrypt an age Web ReadableStream; consume to EOF to verify final authentication. */
+/** Decrypt a bounded age stream; consume to EOF to verify final authentication. */
 export declare function decryptStream(ciphertext: ReadableStream<Uint8Array>, identities: readonly string[], options?: {
     signal?: AbortSignal;
 }): Promise<ReadableStream<Uint8Array>>;
+/** Decrypt a detached age header key; this does not verify any payload. */
+export declare function decryptDetachedHeader(header: Uint8Array, identity: string): Promise<Uint8Array>;
+/** Inspect visible header stanza types without authenticating or validating provenance. */
+export declare function inspectAgeHeader(ciphertext: Uint8Array): Promise<{
+    authenticated: false;
+    stanzaTypes: string[];
+    classification: "hybrid" | "classical" | "passphrase" | "mixed" | "unknown";
+    scryptLogN: number | null;
+}>;

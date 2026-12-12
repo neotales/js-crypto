@@ -1,6 +1,7 @@
 import "reflect-metadata";
 import { BasicConstraintsExtension, ExtendedKeyUsageExtension, KeyUsageFlags, KeyUsagesExtension, Pkcs10CertificateRequestGenerator, SubjectAlternativeNameExtension, X509Certificate, X509CertificateGenerator, } from "@peculiar/x509";
 export { parsePqCertificate, PQ_OIDS, verifyPqCertificateSignature } from "./pq.js";
+export { OpenSshCertificateError, parseOpenSshCertificate, verifyOpenSshCertificate, } from "./openssh_certificate.js";
 /** Standard X.509 key usage masks (RFC 5280). Combine with bitwise OR. */
 export const CertificateKeyUsage = Object.freeze({
     digitalSignature: KeyUsageFlags.digitalSignature,
@@ -230,6 +231,9 @@ function randomSerial() {
     bytes[0] |= 1;
     return Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
 }
+export * from "./oids.js";
+export * from "./pem.js";
+export * from "./ssh_wire.js";
 function certificate(input) {
     if (typeof input === "string")
         return new X509Certificate(input);

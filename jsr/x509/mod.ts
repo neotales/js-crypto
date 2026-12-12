@@ -15,6 +15,17 @@ import {
 
 export { parsePqCertificate, PQ_OIDS, verifyPqCertificateSignature } from "./pq.ts";
 export type { MlDsaName, MlKemName, ParsedPqCertificate } from "./pq.ts";
+export {
+  OpenSshCertificateError,
+  parseOpenSshCertificate,
+  verifyOpenSshCertificate,
+} from "./openssh_certificate.ts";
+export type {
+  CertificateErrorCode,
+  OpenSshCertificate,
+  OpenSshCertificateType,
+  OpenSshVerificationPolicy,
+} from "./openssh_certificate.ts";
 
 /** Algorithms supported by the portable Web Crypto certificate helpers. */
 export type CertificateAlgorithm = "ECDSA" | "ECDSA-P384" | "ECDSA-P521" | "Ed25519" | "RSA";
