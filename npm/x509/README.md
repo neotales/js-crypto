@@ -46,16 +46,16 @@ option is not used for the subject. Subjects and SAN/EKU collections have
 explicit size bounds, and serials are positive hexadecimal integers within
 the RFC 5280 20-octet limit.
 Post-quantum support includes parsing ML-DSA/ML-KEM identifiers, verifying one
-ML-DSA certificate signature with an explicitly supplied issuer key, and
-`issuePqCertificate`, a low-level certificate-encoding primitive using an
-opaque ML-DSA signer. Issuance does not inspect the issuer certificate or apply
-CA policy: callers must bind the issuer name and key, check CA authorization
-and key usage, and enforce validity and path-length constraints. Neither
-issuance nor signature verification establishes certificate trust or validates
-a chain. ML-KEM operations are not provided. See [PQ.md](./PQ.md) for the
-issuance profile, caller responsibilities, and implementation limits. There
-is no private-key import, persistent key storage, network access, trust-store
-integration, or revocation checking.
+ML-DSA certificate signature with an explicitly supplied issuer key, and two
+issuance APIs: `issuePqCertificate` is low-level encoding with an opaque ML-DSA
+signer, while `issuePqCertificateFromIssuer` applies conservative local checks
+against an explicitly supplied issuer certificate. The latter checks CA
+constraints/key usage, issuer-name and signer-key binding, validity containment,
+and subordinate-CA path length. Neither API validates the issuer signature or
+chain, authenticates an identity, or establishes trust; ML-KEM operations are
+not provided. See [PQ.md](./PQ.md) for the profile and caller responsibilities.
+There is no private-key import, persistent key storage, network access,
+trust-store integration, or revocation checking.
 
 ## Synthetic issuance
 

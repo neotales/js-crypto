@@ -9,6 +9,7 @@ import { ml_dsa65 } from "@noble/post-quantum/ml-dsa.js";
 import { ml_dsa87 } from "@noble/post-quantum/ml-dsa.js";
 import {
   issuePqCertificate,
+  issuePqCertificateFromIssuer,
   parsePqCertificate,
   PQ_OIDS,
 } from "../../../npm/x509/mod.js";
@@ -81,8 +82,8 @@ async function certificatePair(algorithm, implementation) {
   };
   const common = {
     issuerName: new Uint8Array(name(`Synthetic ${algorithm} root`)),
-    notBefore: new Date("2026-01-01T00:00:00Z"),
-    notAfter: new Date("2027-01-01T00:00:00Z"),
+    notBefore: new Date("2020-01-01T00:00:00Z"),
+    notAfter: new Date("2040-01-01T00:00:00Z"),
     signer,
   };
   const root = await issuePqCertificate({
@@ -93,12 +94,16 @@ async function certificatePair(algorithm, implementation) {
     subjectPublicKeyInfo: new Uint8Array(subjectSpki),
     isCertificateAuthority: true,
   });
-  const leaf = await issuePqCertificate({
-    ...common,
+  const leaf = await issuePqCertificateFromIssuer({
+    issuerCertificate: root,
+    now: new Date("2026-06-01T00:00:00Z"),
     subjectName: new Uint8Array(name(`Synthetic ${algorithm} leaf`)),
     serialNumber: 2n,
+    notBefore: new Date("2026-03-01T00:00:00Z"),
+    notAfter: new Date("2030-11-01T00:00:00Z"),
     subjectKeyAlgorithm: "mlkem768",
     subjectPublicKeyInfo: new Uint8Array(rawSpki(PQ_OIDS.mlkem768, new Uint8Array(1184))),
+    signer,
   });
   return { root, leaf };
 }

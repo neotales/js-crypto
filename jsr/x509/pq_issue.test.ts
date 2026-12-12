@@ -1,12 +1,13 @@
 import { ml_dsa65 } from "@noble/post-quantum/ml-dsa.js";
 import { ml_kem768 as kem768 } from "@noble/post-quantum/ml-kem.js";
-import { AsnConvert } from "@peculiar/asn1-schema";
+import { AsnConvert, OctetString } from "@peculiar/asn1-schema";
 import {
   AlgorithmIdentifier,
   AttributeTypeAndValue,
   AttributeValue,
   BasicConstraints,
   Certificate,
+  Extensions,
   KeyUsage,
   KeyUsageFlags,
   Name,
@@ -15,6 +16,7 @@ import {
 } from "@peculiar/asn1-x509";
 import {
   issuePqCertificate,
+  issuePqCertificateFromIssuer,
   parsePqCertificate,
   PQ_OIDS,
   verifyPqCertificateSignature,
@@ -27,6 +29,10 @@ const test = denoRuntime?.test.bind(denoRuntime) ??
 
 function assert(condition: unknown, message: string): asserts condition {
   if (!condition) throw new Error(message);
+}
+
+function bytesEqual(left: Uint8Array, right: Uint8Array): boolean {
+  return left.length === right.length && left.every((byte, index) => byte === right[index]);
 }
 
 function name(commonName: string): Uint8Array {
@@ -293,4 +299,118 @@ test("preserves provider rejections and distinguishes signature-length errors", 
     lengthRejected = error instanceof TypeError && error.message.includes("must be 3309 bytes");
   }
   assert(lengthRejected, "incorrect signature length did not produce the documented TypeError");
+});
+test("issuer-aware issuance enforces CA authority, key binding, validity, and path limits", async () => {
+  const caKeys = ml_dsa65.keygen(new Uint8Array(32).fill(20));
+  const caSigner = signerFor(caKeys);
+  const caSubjectKeys = ml_dsa65.keygen(new Uint8Array(32).fill(21));
+  const issuerSigner = signerFor(caSubjectKeys);
+  const issuerName = name("Synthetic bounded PQ issuer");
+  const issuerCertificate = await issuePqCertificate({
+    ...baseOptions(caSigner, "mldsa65", spki(PQ_OIDS.mldsa65, caSubjectKeys.publicKey)),
+    issuerName,
+    subjectName: issuerName,
+    notBefore: new Date("2020-01-01T00:00:00Z"),
+    notAfter: new Date("2040-01-01T00:00:00Z"),
+    isCertificateAuthority: true,
+    pathLength: 1,
+  });
+  const childOptions = {
+    ...baseOptions(issuerSigner),
+    notBefore: new Date("2026-03-01T00:00:00Z"),
+    notAfter: new Date("2030-11-01T00:00:00Z"),
+    now: new Date("2026-06-01T00:00:00Z"),
+    issuerCertificate,
+  };
+  const child = await issuePqCertificateFromIssuer(childOptions);
+  const childParsed = parsePqCertificate(child);
+  assert(childParsed.signatureAlgorithm === "mldsa65", "issuer-aware signing algorithm changed");
+  assert(childParsed.subjectPublicKeyAlgorithm === "mlkem768", "ML-KEM subject was not preserved");
+  assert(
+    await verifyPqCertificateSignature(childParsed, "mldsa65", caSubjectKeys.publicKey),
+    "issuer-aware signature did not verify with the issuer subject key",
+  );
+  const childCertificate = AsnConvert.parse(child, Certificate);
+  assert(
+    bytesEqual(new Uint8Array(AsnConvert.serialize(childCertificate.tbsCertificate.issuer)), issuerName),
+    "issuer Name was not taken from the supplied issuer certificate",
+  );
+
+  const childCaKeys = ml_dsa65.keygen(new Uint8Array(32).fill(22));
+  const childCa = await issuePqCertificateFromIssuer({
+    ...baseOptions(issuerSigner, "mldsa65", spki(PQ_OIDS.mldsa65, childCaKeys.publicKey)),
+    issuerCertificate,
+    now: new Date("2026-06-01T00:00:00Z"),
+    notBefore: new Date("2026-03-01T00:00:00Z"),
+    notAfter: new Date("2030-11-01T00:00:00Z"),
+    isCertificateAuthority: true,
+    pathLength: 0,
+  });
+  assert(parsePqCertificate(childCa).subjectPublicKeyAlgorithm === "mldsa65", "permitted subordinate CA was rejected");
+
+  const reject = async (change: Record<string, unknown>, message: string): Promise<void> => {
+    let rejected = false;
+    try {
+      await issuePqCertificateFromIssuer({ ...childOptions, ...change } as typeof childOptions);
+    } catch (error) {
+      rejected = error instanceof TypeError;
+    }
+    assert(rejected, message);
+  };
+  await reject({ notAfter: new Date("2041-01-01T00:00:00Z") }, "child validity beyond issuer was accepted");
+  await reject({ signer: { ...issuerSigner, publicKeyInfo: spki(PQ_OIDS.mldsa65, caKeys.publicKey) } }, "mismatched signer SPKI accepted");
+  await reject({ now: new Date("2041-01-01T00:00:00Z") }, "expired issuer accepted");
+  await reject({ issuerCertificate: new Uint8Array(128 * 1024 + 1) }, "oversized issuer certificate was accepted");
+
+  let pathRejected = false;
+  try {
+    await issuePqCertificateFromIssuer({
+      ...baseOptions(issuerSigner, "mldsa65", spki(PQ_OIDS.mldsa65, childCaKeys.publicKey)),
+      issuerCertificate,
+      now: new Date("2026-06-01T00:00:00Z"),
+      notBefore: new Date("2026-03-01T00:00:00Z"),
+      notAfter: new Date("2030-11-01T00:00:00Z"),
+      isCertificateAuthority: true,
+      pathLength: 1,
+    });
+  } catch (error) {
+    pathRejected = error instanceof TypeError && error.message.includes("pathLength");
+  }
+  assert(pathRejected, "subordinate CA pathLength beyond issuer authority was accepted");
+
+  const nonCaCertificate = await issuePqCertificate({
+    ...baseOptions(caSigner, "mldsa65", spki(PQ_OIDS.mldsa65, caSubjectKeys.publicKey)),
+    issuerName,
+    subjectName: issuerName,
+    notBefore: new Date("2020-01-01T00:00:00Z"),
+    notAfter: new Date("2040-01-01T00:00:00Z"),
+  });
+  await reject({ issuerCertificate: nonCaCertificate }, "non-CA issuer was authorized");
+
+  const alterIssuerExtensions = (mutate: (extensions: Extensions) => void): Uint8Array => {
+    const parsed = AsnConvert.parse(issuerCertificate, Certificate);
+    const extensions = parsed.tbsCertificate.extensions!;
+    mutate(extensions);
+    return new Uint8Array(AsnConvert.serialize(parsed));
+  };
+  const noKeyUsage = alterIssuerExtensions((extensions) => {
+    const index = extensions.findIndex((extension) => extension.extnID === "2.5.29.15");
+    extensions.splice(index, 1);
+  });
+  await reject({ issuerCertificate: noKeyUsage }, "issuer without KeyUsage was authorized");
+  const nonCriticalConstraints = alterIssuerExtensions((extensions) => {
+    const extension = extensions.find((item) => item.extnID === "2.5.29.19")!;
+    extension.critical = false;
+  });
+  await reject({ issuerCertificate: nonCriticalConstraints }, "issuer with noncritical BasicConstraints was authorized");
+  const nonCriticalKeyUsage = alterIssuerExtensions((extensions) => {
+    const extension = extensions.find((item) => item.extnID === "2.5.29.15")!;
+    extension.critical = false;
+  });
+  await reject({ issuerCertificate: nonCriticalKeyUsage }, "issuer with noncritical KeyUsage was authorized");
+  const noKeyCertSign = alterIssuerExtensions((extensions) => {
+    const extension = extensions.find((item) => item.extnID === "2.5.29.15")!;
+    extension.extnValue = new OctetString(AsnConvert.serialize(new KeyUsage(KeyUsageFlags.digitalSignature)));
+  });
+  await reject({ issuerCertificate: noKeyCertSign }, "issuer without keyCertSign was authorized");
 });

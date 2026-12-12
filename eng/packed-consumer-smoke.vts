@@ -101,7 +101,7 @@ void code;
   },
   x509: {
     runtime: `import assert from "node:assert/strict";
-import { certificateSha256, certificateToDer, parseCertificate } from "@neotales/x509";
+import { certificateSha256, certificateToDer, issuePqCertificateFromIssuer, parseCertificate } from "@neotales/x509";
 
 const pem = ${JSON.stringify(`-----BEGIN CERTIFICATE-----
 MIIDKDCCAhCgAwIBAgIUeQ3ERu3J15e1+Ufg4bvdBkXvmJwwDQYJKoZIhvcNAQEL
@@ -124,16 +124,19 @@ ITOA7jVBeLT7EbAW3eOALsXrf7RnZsaEpEYDBlgeB7M7Ot3Ch2KlItYQekU=
 -----END CERTIFICATE-----`)};
 const info = parseCertificate(pem);
 const der = certificateToDer(pem);
+assert.equal(typeof issuePqCertificateFromIssuer, "function");
 assert.ok(info.subject.includes("synthetic.example"));
 assert.ok(der.length > 0);
 assert.equal((await certificateSha256(der)).length, 64);
 `,
-    types: `import { certificateSha256, certificateToDer, parseCertificate, type CertificateInfo } from "@neotales/x509";
+    types: `import { certificateSha256, certificateToDer, parseCertificate, type CertificateInfo, type IssuePqCertificateFromIssuerOptions } from "@neotales/x509";
 
 declare const pem: string;
 const info: CertificateInfo = parseCertificate(pem);
 const der: Uint8Array = certificateToDer(pem);
 const digest: Promise<string> = certificateSha256(der);
+declare const issuerOptions: IssuePqCertificateFromIssuerOptions;
+void issuerOptions;
 void info;
 void digest;
 `,

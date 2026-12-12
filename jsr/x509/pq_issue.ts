@@ -3,6 +3,7 @@ import { AsnConvert, OctetString } from "@peculiar/asn1-schema";
 import {
   AlgorithmIdentifier,
   BasicConstraints,
+  Certificate,
   Extension,
   Extensions,
   KeyUsage,
@@ -53,6 +54,13 @@ export interface IssuePqCertificateOptions {
   signer: PqCertificateSigner;
 }
 
+export interface IssuePqCertificateFromIssuerOptions extends Omit<IssuePqCertificateOptions, "issuerName"> {
+  /** Canonical DER issuer certificate used for local authority and binding checks. */
+  issuerCertificate: Uint8Array;
+  /** Time at which to check issuer validity; defaults to the current time. */
+  now?: Date;
+}
+
 const PUBLIC_KEY_LENGTHS: Record<PqSubjectKeyAlgorithm, number> = {
   mldsa44: 1312,
   mldsa65: 1952,
@@ -64,6 +72,9 @@ const PUBLIC_KEY_LENGTHS: Record<PqSubjectKeyAlgorithm, number> = {
 const MAX_NAME_DER_BYTES = 16 * 1024;
 const MAX_SPKI_DER_BYTES = 4 * 1024;
 const MAX_SERIAL_VALUE = (1n << 159n) - 1n;
+const MAX_ISSUER_CERTIFICATE_DER_BYTES = 128 * 1024;
+const MAX_ISSUER_DER_DEPTH = 32;
+const MAX_ISSUER_DER_VALUES = 4096;
 const SIGNATURE_LENGTHS: Record<MlDsaName, number> = {
   mldsa44: 2420,
   mldsa65: 3309,
@@ -79,6 +90,38 @@ function snapshotDer(input: Uint8Array, label: string, maxBytes: number): Uint8A
     throw new TypeError(`${label} must be non-empty DER no larger than ${maxBytes} bytes`);
   }
   return Uint8Array.from(input);
+}
+
+function validateIssuerDerShape(bytes: Uint8Array): void {
+  let valueCount = 0;
+  function scan(offset: number, limit: number, depth: number): number {
+    if (depth > MAX_ISSUER_DER_DEPTH || ++valueCount > MAX_ISSUER_DER_VALUES || offset + 2 > limit) {
+      throw new TypeError("issuerCertificate exceeds DER structural limits");
+    }
+    const tag = bytes[offset++];
+    if ((tag & 0x1f) === 0x1f) throw new TypeError("issuerCertificate uses an unsupported DER tag");
+    const firstLength = bytes[offset++];
+    let length = firstLength;
+    if (firstLength >= 0x80) {
+      const count = firstLength & 0x7f;
+      if (count === 0 || count > 4 || offset + count > limit || bytes[offset] === 0) {
+        throw new TypeError("issuerCertificate has an invalid DER length");
+      }
+      length = 0;
+      for (let index = 0; index < count; index++) length = length * 256 + bytes[offset++];
+      if (length < 128) throw new TypeError("issuerCertificate has a non-minimal DER length");
+    }
+    const end = offset + length;
+    if (end > limit) throw new TypeError("issuerCertificate DER value exceeds its container");
+    if ((tag & 0x20) !== 0) {
+      while (offset < end) offset = scan(offset, end, depth + 1);
+      if (offset !== end) throw new TypeError("issuerCertificate has malformed constructed DER");
+    }
+    return end;
+  }
+  if (scan(0, bytes.length, 1) !== bytes.length) {
+    throw new TypeError("issuerCertificate must contain exactly one DER value");
+  }
 }
 
 function derName(input: Uint8Array, label: string): Name {
@@ -277,4 +320,115 @@ export async function issuePqCertificate(options: IssuePqCertificateOptions): Pr
   }
   const signatureBits = der(0x03, Uint8Array.from([0, ...signature]));
   return der(0x30, Uint8Array.from([...encodedTbs, ...encodedAlgorithm, ...signatureBits]));
+}
+
+/**
+ * Issues with local checks against an explicitly supplied issuer certificate:
+ * critical CA BasicConstraints and KeyUsage with keyCertSign, issuer current
+ * validity, child validity containment, exact issuer subject-name and signer
+ * SPKI binding, and conservative subordinate-CA path-length bounds. A parent
+ * path length N requires an explicit child CA path length no greater than N-1.
+ *
+ * The issuer certificate is bounded to 128 KiB and structurally limited before
+ * parsing. The helper does not verify the issuer certificate's signature,
+ * validate its chain, check revocation, or establish trust. Its path-length and
+ * critical-extension requirements are a conservative local issuance profile,
+ * not general RFC 5280 path validation.
+ */
+export async function issuePqCertificateFromIssuer(
+  options: IssuePqCertificateFromIssuerOptions,
+): Promise<Uint8Array> {
+  const issuerBytes = snapshotDer(
+    options.issuerCertificate,
+    "issuerCertificate",
+    MAX_ISSUER_CERTIFICATE_DER_BYTES,
+  );
+  validateIssuerDerShape(issuerBytes);
+  const certificate = AsnConvert.parse(issuerBytes, Certificate);
+  if (!bytesEqual(new Uint8Array(AsnConvert.serialize(certificate)), issuerBytes)) {
+    throw new TypeError("issuerCertificate must be canonical DER");
+  }
+
+  const signer = options.signer;
+  if (!signer || typeof signer.sign !== "function") {
+    throw new TypeError("A signer with an opaque sign method is required");
+  }
+  const signerAlgorithm = signer.algorithm;
+  const signerPublicKeyInfo = snapshotDer(signer.publicKeyInfo, "Signer publicKeyInfo", MAX_SPKI_DER_BYTES);
+  const signerMethod = signer.sign;
+  const signerObject = signer;
+  const issuerSpki = new Uint8Array(AsnConvert.serialize(certificate.tbsCertificate.subjectPublicKeyInfo));
+  if (!bytesEqual(issuerSpki, signerPublicKeyInfo)) {
+    throw new TypeError("Signer public key does not match issuer certificate subject key");
+  }
+  parseSignerInfo({
+    algorithm: signerAlgorithm,
+    publicKeyInfo: signerPublicKeyInfo,
+    sign: signerMethod,
+  });
+
+  const extensions = certificate.tbsCertificate.extensions ?? [];
+  const constraintsExtension = extensions.find((extension) => extension.extnID === "2.5.29.19");
+  const usageExtension = extensions.find((extension) => extension.extnID === "2.5.29.15");
+  if (!constraintsExtension?.critical || !usageExtension?.critical) {
+    throw new TypeError("Issuer certificate must contain critical BasicConstraints and KeyUsage");
+  }
+  const constraints = AsnConvert.parse(
+    new Uint8Array(constraintsExtension.extnValue.buffer),
+    BasicConstraints,
+  );
+  const usage = AsnConvert.parse(new Uint8Array(usageExtension.extnValue.buffer), KeyUsage);
+  if (!constraints.cA || (usage.toNumber() & KeyUsageFlags.keyCertSign) === 0) {
+    throw new TypeError("Issuer must be a CA with keyCertSign usage");
+  }
+
+  const childNotBefore = options.notBefore instanceof Date ? new Date(options.notBefore.getTime()) : null;
+  const childNotAfter = options.notAfter instanceof Date ? new Date(options.notAfter.getTime()) : null;
+  const now = options.now === undefined
+    ? new Date()
+    : options.now instanceof Date
+    ? new Date(options.now.getTime())
+    : null;
+  if (!childNotBefore || !childNotAfter || !now || !Number.isFinite(childNotBefore.getTime()) ||
+    !Number.isFinite(childNotAfter.getTime()) || !Number.isFinite(now.getTime()) ||
+    childNotAfter <= childNotBefore) {
+    throw new TypeError("Validity dates and now must be valid Date values");
+  }
+  const issuerNotBefore = certificate.tbsCertificate.validity.notBefore.getTime();
+  const issuerNotAfter = certificate.tbsCertificate.validity.notAfter.getTime();
+  if (now < issuerNotBefore || now > issuerNotAfter) {
+    throw new TypeError("Issuer certificate is not currently valid");
+  }
+  if (childNotBefore < issuerNotBefore || childNotAfter > issuerNotAfter) {
+    throw new TypeError("Child validity must be contained within issuer validity");
+  }
+
+  const isCa = options.isCertificateAuthority ?? false;
+  if (isCa && constraints.pathLenConstraint !== undefined) {
+    if (constraints.pathLenConstraint === 0) {
+      throw new TypeError("Issuer path length does not permit a subordinate CA");
+    }
+    const maximumChildPathLength = constraints.pathLenConstraint - 1;
+    if (options.pathLength === undefined || options.pathLength > maximumChildPathLength) {
+      throw new TypeError("Child pathLength exceeds issuer path-length authority");
+    }
+  }
+
+  const {
+    issuerCertificate: _issuerCertificate,
+    now: _now,
+    signer: _signer,
+    ...issueOptions
+  } = options;
+  return issuePqCertificate({
+    ...issueOptions,
+    issuerName: new Uint8Array(AsnConvert.serialize(certificate.tbsCertificate.subject)),
+    notBefore: childNotBefore,
+    notAfter: childNotAfter,
+    signer: {
+      algorithm: signerAlgorithm,
+      publicKeyInfo: signerPublicKeyInfo,
+      sign: (message) => signerMethod.call(signerObject, message),
+    },
+  });
 }

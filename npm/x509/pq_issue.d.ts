@@ -34,6 +34,12 @@ export interface IssuePqCertificateOptions {
     /** Opaque issuer signing provider and its corresponding public SPKI. */
     signer: PqCertificateSigner;
 }
+export interface IssuePqCertificateFromIssuerOptions extends Omit<IssuePqCertificateOptions, "issuerName"> {
+    /** Canonical DER issuer certificate used for local authority and binding checks. */
+    issuerCertificate: Uint8Array;
+    /** Time at which to check issuer validity; defaults to the current time. */
+    now?: Date;
+}
 /**
  * Issues one DER X.509 v3 certificate using an opaque ML-DSA signer.
  *
@@ -51,3 +57,17 @@ export interface IssuePqCertificateOptions {
  * does not inspect an issuer certificate, validate a chain, or establish trust.
  */
 export declare function issuePqCertificate(options: IssuePqCertificateOptions): Promise<Uint8Array>;
+/**
+ * Issues with local checks against an explicitly supplied issuer certificate:
+ * critical CA BasicConstraints and KeyUsage with keyCertSign, issuer current
+ * validity, child validity containment, exact issuer subject-name and signer
+ * SPKI binding, and conservative subordinate-CA path-length bounds. A parent
+ * path length N requires an explicit child CA path length no greater than N-1.
+ *
+ * The issuer certificate is bounded to 128 KiB and structurally limited before
+ * parsing. The helper does not verify the issuer certificate's signature,
+ * validate its chain, check revocation, or establish trust. Its path-length and
+ * critical-extension requirements are a conservative local issuance profile,
+ * not general RFC 5280 path validation.
+ */
+export declare function issuePqCertificateFromIssuer(options: IssuePqCertificateFromIssuerOptions): Promise<Uint8Array>;

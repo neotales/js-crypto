@@ -57,6 +57,46 @@ that the child's validity and subordinate-CA path length fit within the
 issuer's validity and path-length constraints. It does not validate the issuer
 certificate, its signature, a chain, or trust.
 
+### Issuer-aware local policy helper
+
+`issuePqCertificateFromIssuer` is exported from the package root for callers
+that want a conservative local profile checked against a supplied issuer
+certificate:
+
+```ts
+import { issuePqCertificateFromIssuer } from "jsr:@neotales/x509";
+
+const childDer = await issuePqCertificateFromIssuer({
+  issuerCertificate: issuerCertificateDer,
+  subjectName: childNameDer,
+  serialNumber: 2n,
+  notBefore: new Date("2026-03-01T00:00:00Z"),
+  notAfter: new Date("2026-11-01T00:00:00Z"),
+  now: new Date("2026-06-01T00:00:00Z"),
+  subjectKeyAlgorithm: "mlkem768",
+  subjectPublicKeyInfo: childSubjectSpkiDer,
+  signer: issuerSigner,
+});
+```
+
+The helper requires critical Basic Constraints and Key Usage on the issuer,
+`cA = true`, and the `keyCertSign` bit. It checks the issuer's validity at
+`now` (which defaults to the current time), requires the child validity to be
+contained by the issuer validity, and binds the signer SPKI byte-for-byte to
+the issuer certificate subject SPKI. The child issuer Name is taken from that
+certificate rather than accepted separately.
+
+For an issuer with path length `N`, issuing a subordinate CA requires an
+explicit child path length no greater than `N - 1`; this conservative local
+rule also decrements self-issued subordinate CAs. A parent without a path
+length constraint delegates no numeric limit through this helper. The issuer
+certificate is bounded to 128 KiB and structurally bounded before parsing.
+These checks are not a chain validator: the helper does not verify the issuer
+certificate signature, authenticate its identity, build or validate a parent
+chain, check revocation, or establish trust. Callers must make those trust and
+authorization decisions independently. These requirements are a local
+issuance profile, not a general RFC 5280 path-validation result.
+
 For CA certificates, the issuer must be an ML-DSA signer and the subject key
 must also be ML-DSA; the module emits critical Basic Constraints and critical
 Key Usage. For ML-DSA leaves, Key Usage is critical digitalSignature. For

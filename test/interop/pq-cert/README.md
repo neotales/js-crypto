@@ -10,8 +10,9 @@ node --test test/interop/pq-cert/*.test.mjs
 
 This opt-in comparison is pinned to OpenSSL 4.1.1. It creates fresh synthetic
 ML-DSA-44, ML-DSA-65, and ML-DSA-87 signer keys in memory, issues a public
-synthetic CA and a synthetic ML-KEM-768 leaf for each, and passes the leaf DER
-to OpenSSL's parser on stdin. Only public certificates are written as
+synthetic CA and a synthetic ML-KEM-768 leaf for each through the exported
+npm `issuePqCertificateFromIssuer` API, and passes the leaf DER to OpenSSL's
+parser on stdin. Only public certificates are written as
 short-lived PEM files for `openssl verify`, which requires separate CA and leaf
 inputs; the temporary directory is removed even when a check fails. Private
 keys are never serialized or sent to OpenSSL.
