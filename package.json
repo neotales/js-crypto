@@ -8,9 +8,11 @@
   },
   "devDependencies": {
     "age-encryption": "0.3.1",
-    "@noble/post-quantum": "0.7.1",
     "@peculiar/x509": "3.1.0",
     "reflect-metadata": "0.2.2",
     "typescript": "6.0.3"
+  },
+  "dependencies": {
+    "@noble/post-quantum": "0.7.1"
   }
 }
