@@ -1,5 +1,3 @@
-import assert from "node:assert/strict";
-import { test } from "node:test";
 import {
   certificateChainFromRfc6187Wire,
   certificateChainToRfc6187Wire,
@@ -9,6 +7,25 @@ import {
   certificateToLegacySshWire,
 } from "./ssh_wire.ts";
 import { certificateToDer } from "./mod.ts";
+
+function equal<T>(actual: T, expected: T): void {
+  if (actual !== expected) throw new Error(`Expected ${String(expected)}, got ${String(actual)}`);
+}
+
+function bytesEqual(actual: Uint8Array, expected: Uint8Array): void {
+  if (actual.length !== expected.length || actual.some((byte, index) => byte !== expected[index])) {
+    throw new Error("Byte arrays differ");
+  }
+}
+
+function throws(action: () => unknown): void {
+  try {
+    action();
+  } catch {
+    return;
+  }
+  throw new Error("Expected action to throw");
+}
 
 const pem = `-----BEGIN CERTIFICATE-----
 MIIDKDCCAhCgAwIBAgIUeQ3ERu3J15e1+Ufg4bvdBkXvmJwwDQYJKoZIhvcNAQEL
@@ -42,20 +59,22 @@ function hex(input: Uint8Array): string {
   return Array.from(input, (byte) => byte.toString(16).padStart(2, "0")).join("");
 }
 
-test("legacy conversion matches the pinned two-string Rust framing exactly", () => {
+Deno.test("legacy conversion matches the pinned two-string Rust framing exactly", () => {
   const wire = certificateToLegacySshWire(certificate);
-  assert.deepEqual(wire.slice(0, 4 + rsaType.length), sshString(rsaType));
-  assert.deepEqual(wire.slice(4 + rsaType.length, 8 + rsaType.length), new Uint8Array([
+  bytesEqual(wire.slice(0, 4 + rsaType.length), sshString(rsaType));
+  bytesEqual(wire.slice(4 + rsaType.length, 8 + rsaType.length), new Uint8Array([
     certificate.length >>> 24, certificate.length >>> 16 & 255,
     certificate.length >>> 8 & 255, certificate.length & 255,
   ]));
-  assert.deepEqual(certificateFromLegacySshWire(wire), certificate);
-  assert.match(certificateToAuthorizedKey(certificate), /^x509v3-ssh-rsa [A-Za-z0-9+/]+=*$/);
-  assert.deepEqual(certificateFromAuthorizedKey(certificateToAuthorizedKey(certificate)), certificate);
-  assert.throws(() => certificateFromLegacySshWire(Uint8Array.from([...wire, 0])));
+  bytesEqual(certificateFromLegacySshWire(wire), certificate);
+  if (!/^x509v3-ssh-rsa [A-Za-z0-9+/]+=*$/.test(certificateToAuthorizedKey(certificate))) {
+    throw new Error("Authorized-key text has unexpected shape");
+  }
+  bytesEqual(certificateFromAuthorizedKey(certificateToAuthorizedKey(certificate)), certificate);
+  throws(() => certificateFromLegacySshWire(Uint8Array.from([...wire, 0])));
 });
 
-test("RFC 6187 chain and OCSP representation has the distinct standard field order", () => {
+Deno.test("RFC 6187 chain and OCSP representation has the distinct standard field order", () => {
   const response = Uint8Array.of(0x30, 0x03, 0x02, 0x01, 0x00);
   const wire = certificateChainToRfc6187Wire({
     keyType: "x509v3-ssh-rsa",
@@ -66,26 +85,30 @@ test("RFC 6187 chain and OCSP representation has the distinct standard field ord
     ...sshString(rsaType), 0, 0, 0, 1,
     ...sshString(certificate), 0, 0, 0, 1, ...sshString(response),
   ]);
-  assert.deepEqual(wire, expected);
+  bytesEqual(wire, expected);
   const parsed = certificateChainFromRfc6187Wire(wire);
-  assert.equal(parsed.keyType, "x509v3-ssh-rsa");
-  assert.deepEqual(parsed.certificates, [certificate]);
-  assert.deepEqual(parsed.ocspResponses, [response]);
-  assert.notDeepEqual(wire, certificateToLegacySshWire(certificate));
-  assert.throws(() => certificateChainFromRfc6187Wire(certificateToLegacySshWire(certificate)));
+  equal(parsed.keyType, "x509v3-ssh-rsa");
+  bytesEqual(parsed.certificates[0], certificate);
+  bytesEqual(parsed.ocspResponses[0], response);
+  if (hex(wire) === hex(certificateToLegacySshWire(certificate))) {
+    throw new Error("RFC 6187 and legacy wire framing must differ");
+  }
+  throws(() => certificateChainFromRfc6187Wire(certificateToLegacySshWire(certificate)));
 });
 
-test("RFC 6187 rejects invalid collection counts, truncation, and trailing bytes", () => {
+Deno.test("RFC 6187 rejects invalid collection counts, truncation, and trailing bytes", () => {
   const wire = certificateChainToRfc6187Wire({
     keyType: "x509v3-ssh-rsa",
     certificates: [certificate],
     ocspResponses: [],
   });
-  assert.throws(() => certificateChainFromRfc6187Wire(Uint8Array.from([...wire, 0])));
-  assert.throws(() => certificateChainToRfc6187Wire({
+  throws(() => certificateChainFromRfc6187Wire(Uint8Array.from([...wire, 0])));
+  throws(() => certificateChainToRfc6187Wire({
     keyType: "x509v3-ssh-rsa",
     certificates: [certificate],
     ocspResponses: [new Uint8Array([1]), new Uint8Array([2])],
   }));
-  assert.notEqual(hex(wire), hex(certificateToLegacySshWire(certificate)));
+  if (hex(wire) === hex(certificateToLegacySshWire(certificate))) {
+    throw new Error("RFC 6187 and legacy wire framing must differ");
+  }
 });

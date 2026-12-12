@@ -304,6 +304,10 @@ function randomSerial(): string {
   return Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
 }
 
+export * from "./oids.ts";
+export * from "./pem.ts";
+export * from "./ssh_wire.ts";
+
 /** Public, parsed X.509 certificate metadata. This does not establish trust. */
 export interface CertificateInfo {
   /** Certificate subject distinguished name. */
