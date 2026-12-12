@@ -4,6 +4,8 @@ import {
   certificateToPem,
   createCertificateAuthority,
   createCertificateRequest,
+  generateSyntheticKeyPair,
+  issueCertificateFromRequest,
   inspectCertificateExtensions,
   issueCertificate,
   parseCertificate,
@@ -105,9 +107,14 @@ Deno.test("creates a constrained synthetic CA and issues a verifiable leaf", asy
     extendedKeyUsages: ["1.3.6.1.5.5.7.3.1"],
     validityMs: 60 * 60 * 1000,
   });
-  assert(await verifyCertificateSignature(leaf, authority.certificate), "Leaf signature failed");
-  assert(!await verifyCertificateSignature(leaf, leaf), "Leaf verified under wrong issuer");
-  assert(inspectCertificateExtensions(leaf).some(({ oid }) => oid === "2.5.29.17"), "SAN extension missing");
+  assert(leaf.keys?.privateKey.extractable === false, "Generated leaf key is extractable or missing");
+  assert(await verifyCertificateSignature(leaf.certificate, authority.certificate), "Leaf signature failed");
+  assert(!await verifyCertificateSignature(leaf.certificate, leaf.certificate), "Leaf verified under wrong issuer");
+  const extensions = inspectCertificateExtensions(leaf.certificate);
+  const san = extensions.find(({ oid }) => oid === "2.5.29.17");
+  assert(san?.subjectAlternativeNames?.some(({ value }) => value === "service.synthetic.test"), "SAN value missing");
+  assert(extensions.some(({ keyUsages }) => keyUsages?.includes("digitalSignature")), "Key usage value missing");
+  assert(extensions.some(({ extendedKeyUsages }) => extendedKeyUsages?.includes("1.3.6.1.5.5.7.3.1")), "EKU value missing");
 });
 
 Deno.test("creates a signed synthetic CSR with a nonextractable key", async () => {
@@ -117,6 +124,31 @@ Deno.test("creates a signed synthetic CSR with a nonextractable key", async () =
   });
   assert(keys.privateKey.extractable === false, "CSR private key is extractable");
   assert(await verifyCertificateRequest(request), "CSR proof-of-possession signature failed");
+  const authority = await createCertificateAuthority({ subject: "CN=CSR test CA", validityMs: 24 * 60 * 60 * 1000 });
+  const issued = await issueCertificateFromRequest(authority.certificate, authority.keys.privateKey, request, {
+    subject: "CN=approved.synthetic.test",
+    dnsNames: ["approved.synthetic.test"],
+    validityMs: 60 * 60 * 1000,
+  });
+  assert(issued.certificate.subject.includes("approved.synthetic.test"), "CSR subject was incorrectly trusted");
+  assert(!inspectCertificateExtensions(issued.certificate).some(({ subjectAlternativeNames }) =>
+    subjectAlternativeNames?.some(({ value }) => value === "request.synthetic.test")), "Unapproved CSR SAN was copied");
+  assert(await verifyCertificateSignature(issued.certificate, authority.certificate), "CSR-issued signature failed");
+});
+
+Deno.test("issues an intermediate CA and caps implicit validity to its issuer", async () => {
+  const root = await createCertificateAuthority({
+    subject: "CN=short-lived root",
+    pathLength: 1,
+    validityMs: 60 * 60 * 1000,
+  });
+  const intermediate = await issueCertificate(root.certificate, root.keys.privateKey, {
+    subject: "CN=intermediate",
+    isCertificateAuthority: true,
+    pathLength: 0,
+  });
+  assert(await verifyCertificateSignature(intermediate.certificate, root.certificate), "Intermediate signature failed");
+  assert(intermediate.certificate.notAfter <= root.certificate.notAfter, "Default leaf/CA validity exceeds issuer");
 });
 
 Deno.test("refuses certificate validity beyond the supported limit", async () => {
@@ -130,4 +162,20 @@ Deno.test("refuses certificate validity beyond the supported limit", async () =>
     rejected = error instanceof RangeError;
   }
   assert(rejected, "Overlong certificate validity was accepted");
+});
+
+Deno.test("supports Ed25519 issuance when the active Web Crypto provider supports it", async () => {
+  const authority = await createCertificateAuthority({
+    subject: "CN=Ed25519 synthetic CA",
+    algorithm: "Ed25519",
+    validityMs: 24 * 60 * 60 * 1000,
+  });
+  const leafKeys = await generateSyntheticKeyPair({ algorithm: "ECDSA-P384" });
+  const leaf = await issueCertificate(authority.certificate, authority.keys.privateKey, {
+    subject: "CN=Ed25519 signer and P-384 subject",
+    publicKey: leafKeys.publicKey,
+    validityMs: 60 * 60 * 1000,
+  });
+  assert(!leaf.keys, "Caller-provided public key unexpectedly returned generated keys");
+  assert(await verifyCertificateSignature(leaf.certificate, authority.certificate), "Ed25519 signature failed");
 });

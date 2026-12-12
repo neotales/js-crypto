@@ -2,6 +2,7 @@ import "reflect-metadata";
 import {
   BasicConstraintsExtension,
   ExtendedKeyUsageExtension,
+  KeyUsageFlags,
   KeyUsagesExtension,
   Pkcs10CertificateRequest,
   Pkcs10CertificateRequestGenerator,
@@ -13,7 +14,20 @@ import {
 } from "@peculiar/x509";
 
 /** Algorithms supported by the portable Web Crypto certificate helpers. */
-export type CertificateAlgorithm = "ECDSA" | "RSA";
+export type CertificateAlgorithm = "ECDSA" | "ECDSA-P384" | "ECDSA-P521" | "Ed25519" | "RSA";
+
+/** Standard X.509 key usage masks (RFC 5280). Combine with bitwise OR. */
+export const CertificateKeyUsage = Object.freeze({
+  digitalSignature: KeyUsageFlags.digitalSignature,
+  contentCommitment: KeyUsageFlags.nonRepudiation,
+  keyEncipherment: KeyUsageFlags.keyEncipherment,
+  dataEncipherment: KeyUsageFlags.dataEncipherment,
+  keyAgreement: KeyUsageFlags.keyAgreement,
+  keyCertSign: KeyUsageFlags.keyCertSign,
+  cRLSign: KeyUsageFlags.cRLSign,
+  encipherOnly: KeyUsageFlags.encipherOnly,
+  decipherOnly: KeyUsageFlags.decipherOnly,
+});
 
 /** Options shared by synthetic certificate and CSR key generation. */
 export interface SyntheticKeyOptions {
@@ -41,6 +55,12 @@ export interface CertificateOptions extends CertificateRequestOptions {
   validityMs?: number;
   /** Hex-encoded positive serial number. Randomly generated when omitted. */
   serialNumber?: string;
+  /** Caller-provided public key; when omitted, issuance returns its generated keypair. */
+  publicKey?: CryptoKey;
+  /** Issue an intermediate CA instead of an end-entity leaf. */
+  isCertificateAuthority?: boolean;
+  /** Maximum subordinate CAs, only for an intermediate CA. */
+  pathLength?: number;
 }
 
 /** Options for a certificate authority certificate. */
@@ -62,17 +82,39 @@ function validateCertificateOptions(options: CertificateOptions): number {
   if (options.serialNumber !== undefined && !/^[0-9a-f]+$/i.test(options.serialNumber.replace(/^0+/, "") || "")) {
     throw new TypeError("Serial number must be a positive hexadecimal integer");
   }
+  const normalizedSerial = options.serialNumber?.replace(/^0+/, "") ?? "";
+  if (normalizedSerial.length > 40 || (normalizedSerial.length === 40 && parseInt(normalizedSerial[0], 16) > 7)) {
+    throw new RangeError("Serial number must not exceed the RFC 5280 limit of 20 octets");
+  }
   return validityMs;
 }
 
-function algorithmParams(algorithm: CertificateAlgorithm): EcKeyGenParams | RsaHashedKeyGenParams {
+function algorithmParams(algorithm: CertificateAlgorithm): EcKeyGenParams | RsaHashedKeyGenParams | Algorithm {
   if (algorithm === "ECDSA") return SIGNING_ALGORITHM;
+  if (algorithm === "ECDSA-P384") return { name: "ECDSA", namedCurve: "P-384" };
+  if (algorithm === "ECDSA-P521") return { name: "ECDSA", namedCurve: "P-521" };
+  if (algorithm === "Ed25519") return { name: "Ed25519" };
   if (algorithm === "RSA") return { name: "RSASSA-PKCS1-v1_5", modulusLength: 2048, publicExponent: new Uint8Array([1, 0, 1]), hash: "SHA-256" };
   throw new TypeError("Unsupported certificate algorithm");
 }
 
 function signingAlgorithm(algorithm: CertificateAlgorithm): Algorithm | EcdsaParams {
-  return algorithm === "ECDSA" ? { name: "ECDSA", hash: "SHA-256" } : { name: "RSASSA-PKCS1-v1_5" };
+  if (algorithm === "ECDSA") return { name: "ECDSA", hash: "SHA-256" };
+  if (algorithm === "ECDSA-P384") return { name: "ECDSA", hash: "SHA-384" };
+  if (algorithm === "ECDSA-P521") return { name: "ECDSA", hash: "SHA-512" };
+  if (algorithm === "Ed25519") return { name: "Ed25519" };
+  return { name: "RSASSA-PKCS1-v1_5" };
+}
+
+function signingAlgorithmForKey(key: CryptoKey): Algorithm | EcdsaParams {
+  if (key.algorithm.name === "ECDSA") {
+    const curve = (key.algorithm as EcKeyAlgorithm).namedCurve;
+    const hash = curve === "P-384" ? "SHA-384" : curve === "P-521" ? "SHA-512" : "SHA-256";
+    return { name: "ECDSA", hash };
+  }
+  if (key.algorithm.name === "Ed25519") return { name: "Ed25519" };
+  if (key.algorithm.name === "RSASSA-PKCS1-v1_5") return { name: key.algorithm.name };
+  throw new TypeError("Unsupported issuer signing key algorithm");
 }
 
 async function createKeyPair(algorithm: CertificateAlgorithm): Promise<CryptoKeyPair> {
@@ -133,40 +175,56 @@ export async function issueCertificate(
   issuer: X509Certificate,
   issuerPrivateKey: CryptoKey,
   options: CertificateOptions,
-): Promise<X509Certificate> {
+): Promise<{ certificate: X509Certificate; keys?: CryptoKeyPair }> {
   const validityMs = validateCertificateOptions(options);
   const constraints = issuer.getExtension(BasicConstraintsExtension);
-  if (issuer.subject !== issuer.issuer || !constraints?.ca ||
-    !await issuer.verify({ publicKey: issuer.publicKey, signatureOnly: true })) {
-    throw new TypeError("Issuer must be a valid self-signed CA certificate");
+  const issuerUsage = issuer.getExtension(KeyUsagesExtension);
+  if (!constraints?.ca || !issuerUsage || !(issuerUsage.usages & KeyUsageFlags.keyCertSign)) {
+    throw new TypeError("Issuer must have CA basic constraints and keyCertSign usage");
+  }
+  if (options.isCertificateAuthority) {
+    if (!Number.isInteger(options.pathLength) || options.pathLength! < 0) {
+      throw new RangeError("Intermediate CA issuance requires a non-negative path length");
+    }
+    if (constraints.pathLength !== undefined && options.pathLength! >= constraints.pathLength) {
+      throw new RangeError("Intermediate CA path length must be less than the issuer path length");
+    }
+    if (((options.keyUsages ?? KeyUsageFlags.keyCertSign) & KeyUsageFlags.keyCertSign) === 0) {
+      throw new TypeError("CA key usage must include keyCertSign");
+    }
   }
   if (issuerPrivateKey.type !== "private" || issuerPrivateKey.extractable) {
     throw new TypeError("Issuer signing key must be a nonextractable private key");
   }
-  const algorithm = options.algorithm ?? (issuerPrivateKey.algorithm.name === "ECDSA" ? "ECDSA" : "RSA");
-  if ((issuerPrivateKey.algorithm.name === "ECDSA") !== (algorithm === "ECDSA")) {
-    throw new TypeError("Issuer signing key algorithm does not match the requested certificate algorithm");
-  }
+  const algorithm = options.algorithm ?? (issuerPrivateKey.algorithm.name === "Ed25519" ? "Ed25519" : "ECDSA");
   const now = new Date();
-  if (now < issuer.notBefore || now >= issuer.notAfter || now.getTime() + validityMs > issuer.notAfter.getTime()) {
+  const requestedEnd = options.validityMs === undefined
+    ? Math.min(now.getTime() + DEFAULT_VALIDITY_MS, issuer.notAfter.getTime())
+    : now.getTime() + validityMs;
+  if (now < issuer.notBefore || now >= issuer.notAfter || requestedEnd > issuer.notAfter.getTime()) {
     throw new RangeError("Issued certificate validity must be within the issuer certificate validity");
   }
-  const keys = await createKeyPair(algorithm);
+  const keys = options.publicKey ? undefined : await createKeyPair(algorithm);
   const certificate = await X509CertificateGenerator.create({
     subject: options.subject,
     issuer: issuer.subjectName,
-    publicKey: keys.publicKey,
+    publicKey: options.publicKey ?? keys!.publicKey,
     signingKey: issuerPrivateKey,
     serialNumber: options.serialNumber ?? randomSerial(),
     notBefore: now,
-    notAfter: new Date(now.getTime() + validityMs),
-    signingAlgorithm: signingAlgorithm(algorithm),
-    extensions: [new BasicConstraintsExtension(false), ...requestExtensions(options)],
+    notAfter: new Date(requestedEnd),
+    signingAlgorithm: signingAlgorithmForKey(issuerPrivateKey),
+    extensions: [
+      new BasicConstraintsExtension(options.isCertificateAuthority ?? false, options.pathLength),
+      ...(options.isCertificateAuthority
+        ? [new KeyUsagesExtension(options.keyUsages ?? KeyUsageFlags.keyCertSign, true)]
+        : requestExtensions(options)),
+    ],
   });
   if (!await verifyCertificateSignature(certificate, issuer)) {
     throw new TypeError("Issuer private key does not match issuer certificate public key");
   }
-  return certificate;
+  return { certificate, keys };
 }
 
 /** Creates a self-signed PKCS#10 CSR using a fresh nonextractable private key. */
@@ -188,15 +246,52 @@ export async function verifyCertificateRequest(request: Pkcs10CertificateRequest
   return await request.verify();
 }
 
+/** Issues from a verified CSR public key; subject and extensions come only from caller options. */
+export async function issueCertificateFromRequest(
+  issuer: X509Certificate,
+  issuerPrivateKey: CryptoKey,
+  request: Pkcs10CertificateRequest,
+  options: Omit<CertificateOptions, "publicKey">,
+): Promise<{ certificate: X509Certificate }> {
+  if (!await verifyCertificateRequest(request)) {
+    throw new TypeError("Certificate request proof-of-possession signature is invalid");
+  }
+  const result = await issueCertificate(issuer, issuerPrivateKey, {
+    ...options,
+    publicKey: await request.publicKey.export(),
+  });
+  return { certificate: result.certificate };
+}
+
 /** Verifies only a certificate's signature against the supplied issuer certificate. */
 export async function verifyCertificateSignature(certificate: X509Certificate, issuer: X509Certificate): Promise<boolean> {
   if (certificate.issuer !== issuer.subject) return false;
   return await certificate.verify({ publicKey: issuer.publicKey, signatureOnly: true });
 }
 
-/** Returns extension OIDs and criticality without interpreting extension policy. */
-export function inspectCertificateExtensions(certificate: X509Certificate): Array<{ oid: string; critical: boolean }> {
-  return certificate.extensions.map(({ type, critical }) => ({ oid: type, critical }));
+/** Reports known SAN, key usage and EKU values alongside all extension OIDs. */
+export function inspectCertificateExtensions(certificate: X509Certificate): Array<{
+  oid: string;
+  critical: boolean;
+  subjectAlternativeNames?: Array<{ type: string; value: string }>;
+  keyUsages?: string[];
+  extendedKeyUsages?: string[];
+}> {
+  return certificate.extensions.map((extension) => {
+    const result: ReturnType<typeof inspectCertificateExtensions>[number] = {
+      oid: extension.type,
+      critical: extension.critical,
+    };
+    if (extension.type === "2.5.29.17") {
+      result.subjectAlternativeNames = certificate.getExtension(SubjectAlternativeNameExtension)!.names.items.map(({ type, value }) => ({ type, value }));
+    } else if (extension.type === "2.5.29.15") {
+      const usage = certificate.getExtension(KeyUsagesExtension)!.usages;
+      result.keyUsages = Object.entries(CertificateKeyUsage).filter(([, flag]) => usage & flag).map(([name]) => name);
+    } else if (extension.type === "2.5.29.37") {
+      result.extendedKeyUsages = certificate.getExtension(ExtendedKeyUsageExtension)!.usages.map(String);
+    }
+    return result;
+  });
 }
 
 function randomSerial(): string {
