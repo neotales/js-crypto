@@ -1,0 +1,59 @@
+import { packageDependencies, parseNpmImport } from "./npm-imports.ts";
+
+function expectFailure(run: () => unknown, label: string): void {
+  try {
+    run();
+  } catch {
+    return;
+  }
+  throw new Error(`Expected rejection: ${label}`);
+}
+
+const cases: Array<[string, string, string, string]> = [
+  ["sha2", "@noble/hashes/sha2.js", "npm:@noble/hashes@1.8.0/sha2.js", "@noble/hashes"],
+  ["aes", "@noble/ciphers/aes.js", "npm:@noble/ciphers@1.0.0/aes.js", "@noble/ciphers"],
+  ["root", "lodash", "npm:lodash@4.17.21", "lodash"],
+];
+for (const [, key, target, packageName] of cases) {
+  const parsed = parseNpmImport(key, target);
+  if (parsed.packageName !== packageName) throw new Error(`Wrong package for ${target}`);
+}
+const deps = packageDependencies({
+  "@noble/hashes/sha2.js": "npm:@noble/hashes@1.8.0/sha2.js",
+  "@noble/hashes/sha3.js": "npm:@noble/hashes@1.8.0/sha3.js",
+});
+if (deps["@noble/hashes"] !== "1.8.0" || Object.keys(deps).length !== 1) {
+  throw new Error("Subpath imports must collapse to one exact root dependency");
+}
+const siblingDeps = packageDependencies(
+  { "@neotales/crypto": "npm:@neotales/crypto@0.0.0-alpha.0" },
+  { "@neotales/crypto": "0.0.0-alpha.0" },
+);
+if (siblingDeps["@neotales/crypto"] !== "0.0.0-alpha.0") {
+  throw new Error("Workspace sibling must become an exact npm dependency");
+}
+for (const [key, specifier] of [
+  ["alias", "npm:@noble/hashes@1.8.0/sha2.js"],
+  ["@noble/hashes/../escape", "npm:@noble/hashes@1.8.0/../escape"],
+  ["@noble/hashes/sha2.js", "npm:@noble/hashes@^1.8.0/sha2.js"],
+  ["lodash", "npm:lodash@1.2"],
+  ["@noble/hashes/sha2.js", "npm:@noble/hashes@1.8.0/sha3.js"],
+] as Array<[string, string]>) {
+  expectFailure(() => parseNpmImport(key, specifier), `${key} ${specifier}`);
+}
+expectFailure(
+  () => packageDependencies({
+    "@noble/hashes/sha2.js": "npm:@noble/hashes@1.8.0/sha2.js",
+    "@noble/hashes/sha3.js": "npm:@noble/hashes@1.9.0/sha3.js",
+  }),
+  "conflicting pins",
+);
+expectFailure(
+  () =>
+    packageDependencies(
+      { "@neotales/crypto": "npm:@neotales/crypto@0.0.0-alpha.1" },
+      { "@neotales/crypto": "0.0.0-alpha.0" },
+    ),
+  "mismatched local sibling version",
+);
+console.log("npm import parser regression checks passed");

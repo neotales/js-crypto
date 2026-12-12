@@ -1,24 +1,23 @@
 import { readTextFileSync } from "vael:fs";
+import { packageDependencies } from "./npm-imports.ts";
 
 const areas = ["crypto", "age", "keepass", "x509"] as const;
 const expectedVersion = "0.0.0-alpha.0";
-function npmDependencies(manifest: { imports?: Record<string, string> }): Record<string, string> {
-  const dependencies: Record<string, string> = {};
-  for (const [importName, specifier] of Object.entries(manifest.imports ?? {})) {
-    if (!specifier.startsWith("npm:")) continue;
-    const match = /^npm:(@[^/]+\/[^@/]+|[^@/]+)@(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)$/.exec(
-      specifier,
-    );
-    if (!match || match[1] !== importName) {
-      throw new Error(`Expected an exactly pinned npm import matching its name: ${specifier}`);
-    }
-    dependencies[match[1]] = match[2];
-  }
-  return dependencies;
-}
+const sources = Object.fromEntries(
+  areas.map((area) => [area, JSON.parse(readTextFileSync(`jsr/${area}/deno.json`))]),
+) as Record<(typeof areas)[number], {
+  name: string;
+  version: string;
+  imports?: Record<string, string>;
+  exports?: unknown;
+  publish?: { exclude?: string[] };
+}>;
+const localSiblings = Object.fromEntries(
+  Object.values(sources).map((source) => [source.name, source.version]),
+);
 
 for (const area of areas) {
-  const source = JSON.parse(readTextFileSync(`jsr/${area}/deno.json`));
+  const source = sources[area];
   const twin = JSON.parse(readTextFileSync(`npm/${area}/package.json`));
   if (source.name !== `@neotales/${area}` || twin.name !== source.name) {
     throw new Error(`${area}: package names do not match`);
@@ -46,9 +45,28 @@ for (const area of areas) {
   if (readTextFileSync(`npm/${area}/LICENSE.md`) !== readTextFileSync(`jsr/${area}/LICENSE.md`)) {
     throw new Error(`${area}: npm license notice does not mirror the applicable source license`);
   }
-  const expectedDependencies = npmDependencies(source);
+  const expectedDependencies = packageDependencies(source.imports, localSiblings);
   if (JSON.stringify(twin.dependencies ?? {}) !== JSON.stringify(expectedDependencies)) {
     throw new Error(`${area}: npm dependencies do not match the pinned Deno imports`);
+  }
+  const exportEntries = Object.values(twin.exports as Record<string, {
+    types?: string;
+    import?: string;
+  }>);
+  for (const entry of exportEntries) {
+    if (!entry.types || !entry.import || entry.types.replace(/\.d\.ts$/, ".js") !== entry.import) {
+      throw new Error(`${area}: JavaScript and declaration export targets do not agree`);
+    }
+    for (const target of [entry.import, entry.types]) {
+      if (!target.startsWith("./") || target.includes("..")) {
+        throw new Error(`${area}: unsafe publish export target ${target}`);
+      }
+      try {
+        readTextFileSync(`npm/${area}/${target.slice(2)}`);
+      } catch {
+        throw new Error(`${area}: publish export target is missing: ${target}`);
+      }
+    }
   }
 }
 console.log("All four package manifests, npm dependencies, and module entrypoints are consistent.");

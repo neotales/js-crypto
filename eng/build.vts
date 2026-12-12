@@ -1,24 +1,17 @@
 import { ensureDirSync, readTextFileSync, writeTextFileSync } from "vael:fs";
+import { packageDependencies } from "./npm-imports.ts";
 
-function packageDependencies(manifest: { imports?: Record<string, string> }): Record<string, string> {
-  const dependencies: Record<string, string> = {};
-  for (const [importName, specifier] of Object.entries(manifest.imports ?? {})) {
-    if (!specifier.startsWith("npm:")) continue;
-    const match = /^npm:(@[^/]+\/[^@/]+|[^@/]+)@(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)$/.exec(
-      specifier,
-    );
-    if (!match || match[1] !== importName) {
-      throw new Error(`Expected an exactly pinned npm import matching its name: ${specifier}`);
-    }
-    dependencies[match[1]] = match[2];
-  }
-  return dependencies;
-}
+const areas = ["crypto", "age", "keepass", "x509"] as const;
+const manifests = Object.fromEntries(
+  areas.map((area) => [area, JSON.parse(readTextFileSync(`jsr/${area}/deno.json`))]),
+) as Record<(typeof areas)[number], { name: string; version: string; imports?: Record<string, string> }>;
+const localSiblings = Object.fromEntries(
+  Object.values(manifests).map((manifest) => [manifest.name, manifest.version]),
+);
 
-for (const area of ["crypto", "age", "keepass", "x509"] as const) {
-  const source = readTextFileSync(`jsr/${area}/deno.json`);
-  const manifest = JSON.parse(source);
-  const dependencies = packageDependencies(manifest);
+for (const area of areas) {
+  const manifest = manifests[area];
+  const dependencies = packageDependencies(manifest.imports, localSiblings);
   const packageJson = {
     name: manifest.name,
     version: manifest.version,
