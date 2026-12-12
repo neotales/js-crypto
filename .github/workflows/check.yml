@@ -33,6 +33,7 @@ jobs:
         run: |
           vjs --version
           npm ci
+          vjs eng/npm-imports.test.vts
           vjs eng/check-packages.vts
           deno check jsr/crypto/mod.ts jsr/age/mod.ts jsr/keepass/mod.ts jsr/x509/mod.ts
           deno test jsr/
