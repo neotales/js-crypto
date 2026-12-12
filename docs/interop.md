@@ -63,6 +63,7 @@ by runtimes and callers.
 | Age tagged-v2 | Generated npm artifact and pinned Rust peer | Classic P-256 and ML-KEM-768 + P-256 tagged recipients; byte and Web Stream encryption; Rust checks TagV2 and opens wrapped file keys | Tagged-v2 decryption from JS, other tagged profiles |
 | Age seek | JS source tests and two JS/Rust interoperability cases | Rust-produced X25519 and hybrid files are read through the JS seek API; each case checks ranged access and whole-file verification. Separate JS source tests cover boundaries, limits, concurrency/disposal, cancellation, tampering/truncation, and bounded header discovery | Whole-file integrity from partial reads; sender identity or intended-source trust |
 | KeePass | Pinned Rust KeePass producer/consumer and JS model/adapter | Synthetic KDBX 4.1 and 3.1 profiles, XML semantic bridge, and title-only Rust edit cases for legacy and modern cases; peer verifies profile and preserved markers | .NET encrypted KDBX interoperability; untested ciphers/KDF combinations; password derivation by JS |
+| KeePassXC | KeePassXC CLI 2.8.0 and generated public JS npm artifact | JS-created KDBX 4.1 AES-CBC/GZip/AES-KDF opened by KeePassXC; KeePassXC-created KDBX 3.1 AES-KDF database edited through the explicit legacy JS API and reopened by KeePassXC | Other KeePassXC versions/profiles; arbitrary databases or credentials |
 | OTP | JS, pinned Rust `rs-keepass`, and pinned .NET | RFC 4226 HOTP and RFC 6238 TOTP profiles across all six writer-reader directions (12 checks); canonical URI and code agreement | Fields outside the shared profile, broader URI equivalence, real account secrets |
 | X.509 | JS, pinned Rust `rs-x509`, OpenSSL, and .NET | Synthetic certificates/CSRs, signatures, selected extensions, explicitly rooted chain checks, and negative controls | Broad PKIX policy, system trust, revocation, or production certificate compatibility |
 | SSH certificates | JS and pinned Rust verifier | Listed Ed25519, RSA/SHA-2, ECDSA, ML-DSA, and two hybrid profiles; signature and policy negatives | DSA, security-key certificates, unlisted composites, SSH authentication |
@@ -158,6 +159,27 @@ operations are separately documented in its
 establish .NET encrypted KDBX interoperability. The peer README describes its
 producer, framing, profiles, integrity limits, and synthetic edits:
 [`test/interop/keepass/README.md`](../test/interop/keepass/README.md).
+
+The separate KeePassXC comparison uses the installed `keepassxc-cli` 2.8.0
+with synthetic databases only. One case has KeePassXC open and list markers in
+a JS-created KDBX 4.1 AES-CBC/GZip/AES-KDF database. The other creates a default
+KDBX 3.1 database with KeePassXC, edits it through the public JS legacy API,
+then has KeePassXC reopen and list the markers. Both cases use isolated
+temporary home/config/data/cache directories and the documented fixed
+test-only passphrase. See
+[`test/interop/keepassxc/README.md`](../test/interop/keepassxc/README.md).
+
+The seven-case public npm Rust edit adapter also preserves the exact settings
+returned by each reader: it snapshots those settings before the title-only edit,
+passes the snapshot to the writer, and reopens the result to check settings and
+remaining model semantics. From the repository root, install and build the
+current npm artifact before running it:
+
+```sh
+npm ci
+npm run build
+node test/interop/keepass/npm-edit.mjs
+```
 
 For OTP comparison, both exact-pinned Rust and .NET source checkouts must be
 available in the `RUST_KEEPASS_SOURCE` and `DN_LIB_SOURCE` environment

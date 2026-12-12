@@ -116,7 +116,8 @@ deno check jsr/crypto/mod.ts jsr/age/mod.ts jsr/keepass/mod.ts jsr/x509/mod.ts
 deno test jsr/
 ```
 
-The npm adapter exercises all six modern KDBX 4.1 cipher/KDF combinations:
-AES-CBC and ChaCha20, each with AES-KDF, Argon2d, and Argon2id. It also exercises
-legacy KDBX 3.1 AES-CBC/AES-KDF. Every case edits only the title, verifies
-remaining model data, and requires Rust to reopen the changed ciphertext.
+The edit pipe covers all six KDBX 4.1 combinations of AES-CBC/ChaCha20 with
+AES-KDF/Argon2d/Argon2id, plus KDBX 3.1 AES-CBC/AES-KDF. The fixtures use no
+compression; AES-KDF uses eight rounds and Argon2 uses 32 KiB, one pass, and one
+lane. These reduced parameters are for synthetic tests only. Rust reads use the
+library's default limits, and invalid credentials fail with an error.

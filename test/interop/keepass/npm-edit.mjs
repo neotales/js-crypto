@@ -104,7 +104,7 @@ async function readKdbxFrame(read) {
   return new Uint8Array(await read(length));
 }
 
-function assertCommonModel(database) {
+function assertCommonModel(database, expectedTitle = "synthetic-entry") {
   assert.equal(database.canSaveLosslessly, true);
   assert.equal(database.meta.name, "synthetic-kdbx-interop");
   assert.equal(database.meta.historyMaxItems, -1);
@@ -113,7 +113,7 @@ function assertCommonModel(database) {
   assert.equal(group.name, "synthetic-nested-group");
   assert.equal(group.entries.length, 1);
   const entry = group.entries[0];
-  assert.equal(entry.title, "synthetic-entry");
+  assert.equal(entry.title, expectedTitle);
   assert.equal(entry.username, "synthetic-user");
   assert.equal(entry.url, "https://synthetic.invalid/marker");
   assert.equal(entry.notes, "Synthetic-only integration fixture.");
@@ -155,6 +155,7 @@ function assertLegacySettings(settings) {
 async function editFrame(caseId, original, compositeKey) {
   let database;
   let output;
+  let openedSettings;
   try {
     if (caseId === 6) {
       const opened = await readLegacyDatabase(original, compositeKey, {
@@ -162,11 +163,14 @@ async function editFrame(caseId, original, compositeKey) {
       });
       database = opened.database;
       assertLegacySettings(opened.settings);
+      openedSettings = opened.settings;
     } else {
       const opened = await openDatabase(original, compositeKey);
       database = opened.database;
       assertKdbx4Settings(opened.settings, CASES[caseId]);
+      openedSettings = opened.settings;
     }
+    const originalSettings = structuredClone(openedSettings);
 
     assertCommonModel(database);
     const entry = database.root.groups[0].entries[0];
@@ -180,26 +184,31 @@ async function editFrame(caseId, original, compositeKey) {
     output = caseId === 6
       ? await writeLegacyDatabase(database, compositeKey, {
         allowLegacyKdbx3: true,
-        settings: {
-          version: "3.1",
-          cipher: "aes-256-cbc",
-          compression: 0,
-          transformRounds: 8,
-          blockBytes: 1024,
-          innerStreamId: 2,
-        },
+        settings: openedSettings,
       })
-      : await saveDatabase(database, compositeKey, {
-        version: 1,
-        formatVersion: "4.1",
-        cipher: CASES[caseId].cipher,
-        compression: "none",
-        streamId: 2,
-        kdf: CASES[caseId].kdf,
-      });
+      : await saveDatabase(database, compositeKey, openedSettings);
+    assert.deepEqual(openedSettings, originalSettings);
     if (!(output instanceof Uint8Array) || output.length === 0 ||
       output.length > MAX_FRAME_BYTES) {
       throw new Error("public writer returned an invalid bounded KDBX document");
+    }
+
+    let reopenedDatabase;
+    try {
+      if (caseId === 6) {
+        const reopened = await readLegacyDatabase(output, compositeKey, {
+          allowLegacyKdbx3: true,
+        });
+        reopenedDatabase = reopened.database;
+        assert.deepEqual(reopened.settings, originalSettings);
+      } else {
+        const reopened = await openDatabase(output, compositeKey);
+        reopenedDatabase = reopened.database;
+        assert.deepEqual(reopened.settings, originalSettings);
+      }
+      assertCommonModel(reopenedDatabase, EDITED_TITLE);
+    } finally {
+      reopenedDatabase?.dispose();
     }
     return output;
   } finally {
