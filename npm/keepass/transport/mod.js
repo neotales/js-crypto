@@ -1,5 +1,6 @@
 import { aesCbcDecrypt, aesCbcEncrypt, aesKdf, argon2Async, chacha20, sha256Sync, sha512Sync, wipeBytes, } from "@neotales/crypto";
 import { VariantDictionary } from "../variant_dictionary.js";
+import { KdbxHeaderError } from "../mod.js";
 import { authenticateHeader, compressPayload, decompressPayload, FramingError, extractOuterHeaderFields, parseInnerHeader, readHmacBlocks, serializeInnerHeader, serializeOuterHeader, verifyAuthenticatedHeader, writeHmacBlocks, } from "../framing/mod.js";
 import { KeePassError } from "../errors.js";
 import { createInnerStream } from "../inner_stream.js";
@@ -262,7 +263,7 @@ async function sealKdbx4Owned(xml, options) {
         }
         const payload = cat(inner, xml);
         scratch.push(payload);
-        const compressed = await compressPayload(payload, options.compression ?? "none");
+        const compressed = await compressPayload(payload, options.compression ?? "none", LIMIT, options.signal);
         scratch.push(compressed);
         checkpoint(options.signal);
         let encrypted;
@@ -325,8 +326,37 @@ export async function openKdbx4(input, options) {
     }
 }
 function publicTransportError(error) {
-    if (error instanceof FramingError && error.code === "LIMIT") {
-        return new KeePassError("resource_limit", "KDBX transport resource limit exceeded.", { cause: error });
+    if (error instanceof KeePassError)
+        return error;
+    let kind;
+    if (error instanceof FramingError) {
+        kind = error.code === "MALFORMED"
+            ? "malformed"
+            : error.code === "TRUNCATED"
+                ? "truncated"
+                : error.code === "LIMIT"
+                    ? "resource_limit"
+                    : error.code === "AUTHENTICATION"
+                        ? "authentication"
+                        : error.code === "UNSUPPORTED"
+                            ? "unsupported"
+                            : error.code === "CANCELLED"
+                                ? "cancelled"
+                                : "runtime";
+    }
+    else if (error instanceof KdbxHeaderError) {
+        kind = error.code === "TRUNCATED_HEADER"
+            ? "truncated"
+            : error.code === "HEADER_LIMIT"
+                ? "resource_limit"
+                : error.code === "UNSUPPORTED_HEADER"
+                    ? "unsupported"
+                    : "malformed";
+    }
+    if (kind !== undefined) {
+        return new KeePassError(kind, kind === "runtime"
+            ? "KDBX transport runtime failure."
+            : "KDBX transport operation failed.", { cause: error });
     }
     return error;
 }
@@ -428,7 +458,7 @@ async function openKdbx4Owned(input, options) {
         checkpoint(options.signal);
     }
     catch (error) {
-        wipeBytes(transformed, cipherKey, hmacBase);
+        wipeBytes(transformed, cipherKey, hmacBase, ciphertext);
         throw error;
     }
     let plain;
@@ -443,7 +473,7 @@ async function openKdbx4Owned(input, options) {
             plain = chacha20(cipherKey, iv, ciphertext);
         }
         checkpoint(options.signal);
-        unpacked = await decompressPayload(plain, parsed.compression, maximum);
+        unpacked = await decompressPayload(plain, parsed.compression, maximum, LIMIT, options.signal);
         checkpoint(options.signal);
         inner = parseInnerHeader(unpacked, maximum);
     }

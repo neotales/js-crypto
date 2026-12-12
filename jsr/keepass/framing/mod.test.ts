@@ -156,6 +156,46 @@ Deno.test("inner binary records and bounded gzip round-trip", async () => {
   await assertRejects(() => decompressPayload(zipped, "gzip", 3));
 });
 
+Deno.test("gzip helpers cancel an active reader and preserve caller bytes", async () => {
+  const input = new Uint8Array(1024 * 1024).fill(0x5a);
+  const original = input.slice();
+  const compressionController = new AbortController();
+  const compression = compressPayload(
+    input,
+    "gzip",
+    input.length + 1024,
+    compressionController.signal,
+  );
+  compressionController.abort();
+  await assertCancelled(compression);
+  assertEquals(input, original);
+
+  const zipped = await compressPayload(input, "gzip");
+  const zippedBefore = zipped.slice();
+  const decompressionController = new AbortController();
+  const decompression = decompressPayload(
+    zipped,
+    "gzip",
+    input.length + 1024,
+    zipped.length,
+    decompressionController.signal,
+  );
+  decompressionController.abort();
+  await assertCancelled(decompression);
+  assertEquals(input, original);
+  assertEquals(zipped, zippedBefore);
+});
+
+async function assertCancelled(promise: Promise<unknown>): Promise<void> {
+  try {
+    await promise;
+  } catch (error) {
+    if (error instanceof FramingError && error.code === "CANCELLED") return;
+    throw error;
+  }
+  throw new Error("Expected framing cancellation.");
+}
+
 Deno.test("matches an independent Rust-compatible KDBX HMAC block vector", async () => {
   const base = Uint8Array.from({ length: 64 }, (_, i) => i);
   const dataBlockTag = Uint8Array.from(

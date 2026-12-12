@@ -5,7 +5,8 @@ export type KeePassFailureKind =
   | "resource_limit"
   | "authentication"
   | "invalid_argument"
-  | "cancelled";
+  | "cancelled"
+  | "runtime";
 
 export class KeePassError extends Error {
   public readonly kind: KeePassFailureKind;

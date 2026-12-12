@@ -41,8 +41,10 @@ function check(signal?: AbortSignal): void {
  * the transport. `compositeKey` is already-derived 32-byte material; passwords
  * are not handled. Caller input and key are snapshotted; neither is modified.
  * The returned database is caller-owned and must be disposed. Failures throw
- * `KeePassError` with a stable `kind` (including malformed, unsupported,
- * resource_limit and cancelled). Cancellation is checked during XML parsing
+ * `KeePassError` with stable `kind` values for expected failures (truncated,
+ * malformed, unsupported, resource_limit, authentication, cancelled or runtime).
+ * Unexpected non-library exceptions from the host runtime propagate unchanged.
+ * Cancellation is checked during XML parsing
  * and between transport KDF, cipher, compression, header authentication and
  * payload-block operations. An active crypto primitive cannot be interrupted;
  * abort is observed when it completes.
@@ -92,7 +94,8 @@ export async function openDatabase(
  * Serializes and seals a model using settings returned by {@link openDatabase}.
  * A fresh protected-value stream key and stream are created per save. The database is not
  * mutated, but callers must not mutate it concurrently with a save. The key and
- * settings are snapshotted. Failures throw `KeePassError` with a stable `kind`;
+ * settings are snapshotted. Expected failures throw `KeePassError` with a
+ * stable `kind`; unexpected non-library host exceptions propagate unchanged.
  * no partial output is returned. Cancellation is checked between serialization
  * and transport stages and between payload blocks. An active crypto primitive
  * cannot be interrupted.

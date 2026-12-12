@@ -8,6 +8,11 @@ export class FramingError extends Error {
         this.name = "FramingError";
     }
 }
+function checkSignal(signal) {
+    if (signal?.aborted) {
+        throw new FramingError("CANCELLED", "KDBX framing operation cancelled.");
+    }
+}
 const DEFAULT_MAX = 64 * 1024 * 1024;
 const DEFAULT_HEADER_MAX = 1024 * 1024;
 function copyBytes(bytes) {
@@ -553,7 +558,7 @@ function byteStream(data) {
     });
 }
 /** Compress using platform gzip streams; none returns an independent copy. */
-export async function compressPayload(data, compression, maximum = DEFAULT_MAX) {
+export async function compressPayload(data, compression, maximum = DEFAULT_MAX, signal) {
     if (!(data instanceof Uint8Array)) {
         throw new FramingError("MALFORMED", "Expected payload bytes.");
     }
@@ -563,18 +568,32 @@ export async function compressPayload(data, compression, maximum = DEFAULT_MAX) 
     if (compression !== "none" && compression !== "gzip") {
         throw new FramingError("UNSUPPORTED", "Unsupported compression mode.");
     }
+    checkSignal(signal);
     data = copyBytes(data);
-    if (compression === "none")
-        return copyBytes(data);
+    if (compression === "none") {
+        try {
+            checkSignal(signal);
+            return copyBytes(data);
+        }
+        finally {
+            wipe(data);
+        }
+    }
     if (typeof CompressionStream === "undefined") {
+        wipe(data);
         throw new FramingError("UNSUPPORTED", "Gzip compression is unavailable.");
     }
     const parts = [];
     let total = 0;
+    let reader;
+    let output;
+    let complete = false;
     try {
-        const reader = byteStream(data).pipeThrough(new CompressionStream("gzip")).getReader();
+        reader = byteStream(data).pipeThrough(new CompressionStream("gzip"), { signal }).getReader();
         while (true) {
+            checkSignal(signal);
             const r = await reader.read();
+            checkSignal(signal);
             if (r.done)
                 break;
             if (r.value.length > maximum - total) {
@@ -584,16 +603,39 @@ export async function compressPayload(data, compression, maximum = DEFAULT_MAX) 
             total += r.value.length;
             parts.push(r.value);
         }
-        return concatParts(parts);
+        output = concatParts(parts);
+        complete = true;
+        return output;
     }
     catch (cause) {
+        if (signal?.aborted) {
+            throw new FramingError("CANCELLED", "KDBX framing operation cancelled.", { cause });
+        }
         if (cause instanceof FramingError)
             throw cause;
         throw new FramingError("RUNTIME", "Gzip compression failed.", { cause });
     }
+    finally {
+        if (reader !== undefined) {
+            if (!complete) {
+                try {
+                    await reader.cancel();
+                }
+                catch {
+                    // Preserve the operation's original failure.
+                }
+            }
+            reader.releaseLock();
+        }
+        wipe(data);
+        for (const part of parts)
+            wipe(part);
+        if (!complete && output !== undefined)
+            wipe(output);
+    }
 }
 /** Decompress gzip with an output ceiling; none validates and copies input. */
-export async function decompressPayload(data, compression, maximum = DEFAULT_MAX, maxInput = DEFAULT_MAX) {
+export async function decompressPayload(data, compression, maximum = DEFAULT_MAX, maxInput = DEFAULT_MAX, signal) {
     if (!(data instanceof Uint8Array)) {
         throw new FramingError("MALFORMED", "Expected payload bytes.");
     }
@@ -607,22 +649,35 @@ export async function decompressPayload(data, compression, maximum = DEFAULT_MAX
     if (compression !== "none" && compression !== "gzip") {
         throw new FramingError("UNSUPPORTED", "Unsupported compression mode.");
     }
+    checkSignal(signal);
     data = copyBytes(data);
     if (compression === "none") {
-        if (data.length > maximum) {
-            throw new FramingError("LIMIT", "Payload exceeds limit.");
+        try {
+            if (data.length > maximum) {
+                throw new FramingError("LIMIT", "Payload exceeds limit.");
+            }
+            checkSignal(signal);
+            return copyBytes(data);
         }
-        return copyBytes(data);
+        finally {
+            wipe(data);
+        }
     }
     if (typeof DecompressionStream === "undefined") {
+        wipe(data);
         throw new FramingError("UNSUPPORTED", "Gzip decompression is unavailable.");
     }
     const parts = [];
     let total = 0;
+    let reader;
+    let output;
+    let complete = false;
     try {
-        const reader = byteStream(data).pipeThrough(new DecompressionStream("gzip")).getReader();
+        reader = byteStream(data).pipeThrough(new DecompressionStream("gzip"), { signal }).getReader();
         while (true) {
+            checkSignal(signal);
             const r = await reader.read();
+            checkSignal(signal);
             if (r.done)
                 break;
             if (r.value.length > maximum - total) {
@@ -632,9 +687,14 @@ export async function decompressPayload(data, compression, maximum = DEFAULT_MAX
             total += r.value.length;
             parts.push(r.value);
         }
-        return concatParts(parts);
+        output = concatParts(parts);
+        complete = true;
+        return output;
     }
     catch (e) {
+        if (signal?.aborted) {
+            throw new FramingError("CANCELLED", "KDBX framing operation cancelled.", { cause: e });
+        }
         if (e instanceof FramingError)
             throw e;
         if (e instanceof TypeError) {
@@ -645,5 +705,23 @@ export async function decompressPayload(data, compression, maximum = DEFAULT_MAX
         throw new FramingError("RUNTIME", "Gzip decompression failed.", {
             cause: e,
         });
+    }
+    finally {
+        if (reader !== undefined) {
+            if (!complete) {
+                try {
+                    await reader.cancel();
+                }
+                catch {
+                    // Preserve the operation's original failure.
+                }
+            }
+            reader.releaseLock();
+        }
+        wipe(data);
+        for (const part of parts)
+            wipe(part);
+        if (!complete && output !== undefined)
+            wipe(output);
     }
 }

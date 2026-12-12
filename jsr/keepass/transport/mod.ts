@@ -10,6 +10,7 @@ import {
   wipeBytes,
 } from "@neotales/crypto";
 import { VariantDictionary } from "../variant_dictionary.ts";
+import { KdbxHeaderError } from "../mod.ts";
 import {
   authenticateHeader,
   compressPayload,
@@ -443,6 +444,8 @@ async function sealKdbx4Owned(
   const compressed = await compressPayload(
     payload,
     options.compression ?? "none",
+    LIMIT,
+    options.signal,
   );
   scratch.push(compressed);
   checkpoint(options.signal);
@@ -511,10 +514,37 @@ export async function openKdbx4(
 }
 
 function publicTransportError(error: unknown): unknown {
-  if (error instanceof FramingError && error.code === "LIMIT") {
+  if (error instanceof KeePassError) return error;
+  let kind: KeePassError["kind"] | undefined;
+  if (error instanceof FramingError) {
+    kind = error.code === "MALFORMED"
+      ? "malformed"
+      : error.code === "TRUNCATED"
+      ? "truncated"
+      : error.code === "LIMIT"
+      ? "resource_limit"
+      : error.code === "AUTHENTICATION"
+      ? "authentication"
+      : error.code === "UNSUPPORTED"
+      ? "unsupported"
+      : error.code === "CANCELLED"
+      ? "cancelled"
+      : "runtime";
+  } else if (error instanceof KdbxHeaderError) {
+    kind = error.code === "TRUNCATED_HEADER"
+      ? "truncated"
+      : error.code === "HEADER_LIMIT"
+      ? "resource_limit"
+      : error.code === "UNSUPPORTED_HEADER"
+      ? "unsupported"
+      : "malformed";
+  }
+  if (kind !== undefined) {
     return new KeePassError(
-      "resource_limit",
-      "KDBX transport resource limit exceeded.",
+      kind,
+      kind === "runtime"
+        ? "KDBX transport runtime failure."
+        : "KDBX transport operation failed.",
       { cause: error },
     );
   }
@@ -644,7 +674,7 @@ async function openKdbx4Owned(
   const master = extracted.masterSeed, iv = extracted.encryptionIv;
   const cipherKey = sha256Sync(cat(master, transformed)),
     hmacBase = sha512Sync(cat(master, transformed, Uint8Array.of(1)));
-  let ciphertext: Uint8Array;
+  let ciphertext: Uint8Array | undefined;
   try {
     checkpoint(options.signal);
     await verifyAuthenticatedHeader(
@@ -663,6 +693,7 @@ async function openKdbx4Owned(
       transformed as Bytes,
       cipherKey as Bytes,
       hmacBase as Bytes,
+      ciphertext as Bytes | undefined,
     );
     throw error;
   }
@@ -681,7 +712,13 @@ async function openKdbx4Owned(
       plain = chacha20(cipherKey as Bytes, iv as Bytes, ciphertext as Bytes);
     }
     checkpoint(options.signal);
-    unpacked = await decompressPayload(plain as Bytes, parsed.compression, maximum);
+    unpacked = await decompressPayload(
+      plain as Bytes,
+      parsed.compression,
+      maximum,
+      LIMIT,
+      options.signal,
+    );
     checkpoint(options.signal);
     inner = parseInnerHeader(unpacked, maximum);
   } catch (error) {

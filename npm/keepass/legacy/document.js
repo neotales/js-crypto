@@ -1,10 +1,10 @@
 import { aesCbcDecrypt, aesCbcEncrypt, aesKdf } from "@neotales/crypto";
 import { DEFAULT_LEGACY_LIMITS, LegacyCodecError, readHashedBlocks, readKdbx3Header, readStreamStart, writeHashedBlocks, writeKdbx3Header, } from "./codec.js";
-export const DEFAULT_LEGACY_DOCUMENT_LIMITS = {
+export const DEFAULT_LEGACY_DOCUMENT_LIMITS = Object.freeze({
     ...DEFAULT_LEGACY_LIMITS,
     maxAesKdfRounds: 1_000_000,
     maxGzipBytes: 64 * 1024 * 1024,
-};
+});
 /** Reads KDBX 3.0/3.1 documents using caller-supplied composite bytes.
  * It verifies the stream-start marker, hashed blocks, bounded decompression,
  * and XML `HeaderHash` binding; these format checks do not authenticate the

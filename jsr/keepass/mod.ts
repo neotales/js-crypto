@@ -300,6 +300,8 @@ export type {
   LegacyKdbx3OptIn,
 } from "./file/legacy.ts";
 export type { LegacySaveSettings } from "./legacy/document.ts";
+export { DEFAULT_LEGACY_DOCUMENT_LIMITS } from "./legacy/document.ts";
+export type { LegacyDocumentLimits } from "./legacy/document.ts";
 
 function readKdf(bytes: Uint8Array): KdfKind {
   // KDBX VariantDictionary v1: version bytes, typed key/value pairs, terminator.

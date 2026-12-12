@@ -168,6 +168,28 @@ Deno.test("transport observes real aborts after an active KDF and preserves call
   assert.deepEqual(sealed, inputBefore);
 });
 
+Deno.test("open checks cancellation immediately after authenticated block output", async () => {
+  const compositeKey = new Uint8Array(32).fill(0x24);
+  const input = await sealKdbx4(new TextEncoder().encode("<synthetic/>"), {
+    compositeKey,
+    kdf: { kind: "aes-kdf", rounds: 1 },
+  });
+  const original = input.slice();
+  let checks = 0;
+  const signal = Object.defineProperty({}, "aborted", {
+    get() {
+      checks++;
+      return checks >= 9;
+    },
+  }) as AbortSignal;
+  await assert.rejects(openKdbx4(input, { compositeKey, signal }), {
+    kind: "cancelled",
+  });
+  assert.equal(checks, 9);
+  assert.deepEqual(input, original);
+  assert.deepEqual(compositeKey, new Uint8Array(32).fill(0x24));
+});
+
 Deno.test("inner attachment field cap includes its protection flag and exposes resource_limit", async () => {
   const compositeKey = new Uint8Array(32).fill(0x37);
   const xml = new TextEncoder().encode("<synthetic/>");

@@ -5,6 +5,7 @@ import { semanticToDatabase } from "../xml/model_codec.ts";
 import { importXml } from "../xml.ts";
 import { writeEncryptedDatabaseXml } from "../xml/encrypted_writer.ts";
 import {
+  DEFAULT_LEGACY_DOCUMENT_LIMITS,
   type LegacyDocumentLimits,
   type LegacySaveSettings,
   type LegacySaveOptions,
@@ -18,7 +19,7 @@ export interface LegacyKdbx3OptIn {
 }
 
 export interface LegacyDatabaseReadOptions extends LegacyKdbx3OptIn {
-  /** Per-limit overrides; unspecified limits use `DEFAULT_LIMITS` (64 MiB input/decompressed/XML/binaries, 1 MiB header). */
+  /** Per-limit overrides; unspecified values use {@link DEFAULT_LEGACY_DOCUMENT_LIMITS}. */
   readonly limits?: Partial<LegacyDocumentLimits>;
   /** Cooperative cancellation; active WebCrypto operations cannot be interrupted. */
   readonly signal?: AbortSignal;
@@ -27,7 +28,7 @@ export interface LegacyDatabaseReadOptions extends LegacyKdbx3OptIn {
 export interface LegacyDatabaseWriteOptions extends LegacyKdbx3OptIn {
   /** Previously returned settings; individual options below override corresponding settings. */
   readonly settings?: LegacySaveSettings;
-  /** Required unless supplied through settings; supported range is bounded by limits (default max 10,000,000). */
+  /** Required unless supplied through settings; default maximum is `DEFAULT_LEGACY_DOCUMENT_LIMITS.maxAesKdfRounds` (1,000,000). */
   readonly transformRounds?: number;
   /** Overrides settings, otherwise settings or default 0 (no compression). */
   readonly compression?: 0 | 1;
@@ -35,7 +36,7 @@ export interface LegacyDatabaseWriteOptions extends LegacyKdbx3OptIn {
   readonly innerStreamId?: 2 | 3;
   /** Overrides settings, otherwise settings or default 1024 bytes. */
   readonly blockBytes?: number;
-  /** Per-limit overrides; unspecified limits use the documented defaults. */
+  /** Per-limit overrides; unspecified values use {@link DEFAULT_LEGACY_DOCUMENT_LIMITS}. */
   readonly limits?: Partial<LegacyDocumentLimits>;
   /** Cooperative cancellation between stages and within cancellable document/WebCrypto operations. */
   readonly signal?: AbortSignal;

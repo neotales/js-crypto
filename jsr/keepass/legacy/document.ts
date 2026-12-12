@@ -16,11 +16,11 @@ export interface LegacyDocumentLimits extends LegacyLimits {
   readonly maxGzipBytes: number;
 }
 
-export const DEFAULT_LEGACY_DOCUMENT_LIMITS: LegacyDocumentLimits = {
+export const DEFAULT_LEGACY_DOCUMENT_LIMITS: Readonly<LegacyDocumentLimits> = Object.freeze({
   ...DEFAULT_LEGACY_LIMITS,
   maxAesKdfRounds: 1_000_000,
   maxGzipBytes: 64 * 1024 * 1024,
-};
+});
 
 export interface LegacyDocument {
   readonly version: "3.0" | "3.1";

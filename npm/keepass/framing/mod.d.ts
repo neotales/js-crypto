@@ -1,6 +1,6 @@
 /** Bounded KDBX4 framing primitives; no key derivation or cipher implementation. */
 import { type Kdbx4Header } from "../mod.ts";
-export type FramingErrorCode = "MALFORMED" | "TRUNCATED" | "LIMIT" | "AUTHENTICATION" | "UNSUPPORTED" | "RUNTIME";
+export type FramingErrorCode = "MALFORMED" | "TRUNCATED" | "LIMIT" | "AUTHENTICATION" | "UNSUPPORTED" | "RUNTIME" | "CANCELLED";
 export declare class FramingError extends Error {
     readonly code: FramingErrorCode;
     constructor(code: FramingErrorCode, message: string, options?: {
@@ -83,6 +83,6 @@ export declare function parseInnerHeader(data: Uint8Array, maximum?: number, max
     bytesRead: number;
 };
 /** Compress using platform gzip streams; none returns an independent copy. */
-export declare function compressPayload(data: Uint8Array, compression: "none" | "gzip", maximum?: number): Promise<Uint8Array>;
+export declare function compressPayload(data: Uint8Array, compression: "none" | "gzip", maximum?: number, signal?: AbortSignal): Promise<Uint8Array>;
 /** Decompress gzip with an output ceiling; none validates and copies input. */
-export declare function decompressPayload(data: Uint8Array, compression: "none" | "gzip", maximum?: number, maxInput?: number): Promise<Uint8Array>;
+export declare function decompressPayload(data: Uint8Array, compression: "none" | "gzip", maximum?: number, maxInput?: number, signal?: AbortSignal): Promise<Uint8Array>;

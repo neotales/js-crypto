@@ -127,6 +127,7 @@ export { decodeOtpSecret, encodeOtpSecret, formatOtpUri, hotp, OtpError, parseOt
 export { exportSemanticXml, exportXml, importXml, parseSemanticDocument, parseSemanticXml, } from "./xml.js";
 export { openDatabase, saveDatabase, } from "./file/kdbx4.js";
 export { readLegacyDatabase, writeLegacyDatabase, } from "./file/legacy.js";
+export { DEFAULT_LEGACY_DOCUMENT_LIMITS } from "./legacy/document.js";
 function readKdf(bytes) {
     // KDBX VariantDictionary v1: version bytes, typed key/value pairs, terminator.
     if (bytes.length < 3 || bytes[0] !== 0 || bytes[1] !== 1) {

@@ -11,6 +11,8 @@ import {
   type Kdbx4Profile,
 } from "./kdbx4.ts";
 import { readLegacyDatabase } from "./legacy.ts";
+import { KeePassError } from "../errors.ts";
+import { FramingError } from "../framing/mod.ts";
 
 const profile: Kdbx4Profile = {
   version: 1,
@@ -116,6 +118,42 @@ test("legacy read retains explicit opt-in and caller-owned input on early failur
   );
   assert.deepEqual(bytes, originalBytes);
   assert.deepEqual(callerKey, key);
+});
+
+test("openDatabase maps expected framing failures to KeePassError with causes and preserves input", async () => {
+  const input = new Uint8Array(21);
+  input[12] = 0;
+  new DataView(input.buffer).setInt32(13, 4, true);
+  const original = input.slice();
+  const compositeKey = key.slice();
+  await assert.rejects(openDatabase(new Uint8Array(0), compositeKey), (error) => {
+    assert.ok(error instanceof KeePassError);
+    assert.equal(error.kind, "truncated");
+    assert.ok(error.cause instanceof FramingError);
+    return true;
+  });
+  await assert.rejects(openDatabase(input, compositeKey), (error) => {
+    assert.ok(error instanceof KeePassError);
+    assert.equal(error.kind, "malformed");
+    assert.ok(error.cause instanceof FramingError);
+    return true;
+  });
+  const source = new Database();
+  const valid = await saveDatabase(source, compositeKey, profile);
+  source.dispose();
+  const tampered = valid.slice();
+  tampered[tampered.length - 37] ^= 1;
+  const tamperedBefore = tampered.slice();
+  await assert.rejects(openDatabase(tampered, compositeKey), (error) => {
+    assert.ok(error instanceof KeePassError);
+    assert.equal(error.kind, "authentication");
+    assert.ok(error.cause instanceof FramingError);
+    assert.equal(error.cause.code, "AUTHENTICATION");
+    return true;
+  });
+  assert.deepEqual(tampered, tamperedBefore);
+  assert.deepEqual(input, original);
+  assert.deepEqual(compositeKey, key);
 });
 
 test("openDatabase reports cooperative cancellation after authenticated open", async () => {

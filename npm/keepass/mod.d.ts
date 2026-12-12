@@ -48,3 +48,5 @@ export { openDatabase, saveDatabase, type Kdbx4Options, type Kdbx4Profile, } fro
 export { readLegacyDatabase, writeLegacyDatabase, } from "./file/legacy.ts";
 export type { LegacyDatabaseReadOptions, LegacyDatabaseWriteOptions, LegacyKdbx3OptIn, } from "./file/legacy.ts";
 export type { LegacySaveSettings } from "./legacy/document.ts";
+export { DEFAULT_LEGACY_DOCUMENT_LIMITS } from "./legacy/document.ts";
+export type { LegacyDocumentLimits } from "./legacy/document.ts";

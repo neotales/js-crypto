@@ -220,3 +220,27 @@ Deno.test("writer refuses XML without a HeaderHash and reads only with matching 
     );
   }
 });
+
+Deno.test("legacy document default AES-KDF limit accepts one million and refuses the next round", async () => {
+  const xml = new TextEncoder().encode(
+    "<KeePassFile><Meta><HeaderHash></HeaderHash></Meta><Root><Group /></Root></KeePassFile>",
+  );
+  const atDefault = await writeLegacyDocument(xml, {
+    ...options,
+    transformRounds: 1_000_000,
+  });
+  if (atDefault.length === 0) {
+    throw new Error("KDBX3 document at the default AES-KDF limit was empty.");
+  }
+  try {
+    await writeLegacyDocument(xml, {
+      ...options,
+      transformRounds: 1_000_001,
+    });
+    throw new Error("Expected AES-KDF rounds above the default limit to fail.");
+  } catch (error) {
+    if (!(error instanceof LegacyCodecError) || error.code !== "LIMIT") {
+      throw error;
+    }
+  }
+});

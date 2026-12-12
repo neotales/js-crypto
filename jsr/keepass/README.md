@@ -53,8 +53,12 @@ remain caller-owned. Do not mutate the model during save. Cancellation is
 checked during XML parsing and between KDF, compression/decompression, cipher,
 header-authentication and authenticated payload-block operations. A single
 active crypto primitive cannot be interrupted; abort is observed when it
-completes. Failures throw `KeePassError` with stable `kind` values and return no
-partial output.
+completes. Expected input/profile/limit/authentication/cancellation failures throw
+`KeePassError` with stable `kind` values: `truncated`, `malformed`,
+`unsupported`, `resource_limit`, `authentication`, `invalid_argument`,
+`cancelled`, or `runtime`. Wrapped framing/header errors are available as
+`cause`. Unexpected host/runtime exceptions not classified by the transport
+may propagate unchanged. Save failures return no partial output.
 
 KDBX4 inner-header attachment fields have a 1 MiB encoded-field limit including
 the one-byte protected flag, so an individual attachment's data is limited to
@@ -70,14 +74,16 @@ hashed-block checks are not cryptographic authentication; successful parsing
 does not establish file integrity or password validity. Unknown state is
 rejected rather than silently discarded.
 
-Legacy limits default to 64 MiB for input, decompressed/XML/binary content and
-1 MiB for headers; `DEFAULT_LIMITS` lists the complete set. Writes require
-AES-KDF rounds explicitly or from settings. Explicit write options override
-settings, which override defaults (compression 0, stream ID 2, block size 1024);
-rounds have no implicit default. The caller owns and must dispose returned
-models. Legacy cancellation is cooperative between stages and within
-cancellable document operations; synchronous XML/model conversion cannot be
-preempted.
+The immutable `DEFAULT_LEGACY_DOCUMENT_LIMITS` is exported for legacy read and
+write overrides. It defaults to 64 MiB input/payload/GZip bytes, a 1 MiB header,
+1,048,576 blocks of at most 1 MiB each, and 1,000,000 AES-KDF rounds. Each
+`limits` field overrides only its corresponding default; it does not implicitly
+raise any other bound. Writes require AES-KDF rounds explicitly or from
+settings. Explicit write options override settings, which override defaults
+(compression 0, stream ID 2, block size 1024); rounds have no implicit default.
+The caller owns and must dispose returned models. Legacy cancellation is
+cooperative between stages and within cancellable document operations;
+synchronous XML/model conversion cannot be preempted.
 
 ### Editing the in-memory model
 

@@ -3,7 +3,7 @@ export interface LegacyDocumentLimits extends LegacyLimits {
     readonly maxAesKdfRounds: number;
     readonly maxGzipBytes: number;
 }
-export declare const DEFAULT_LEGACY_DOCUMENT_LIMITS: LegacyDocumentLimits;
+export declare const DEFAULT_LEGACY_DOCUMENT_LIMITS: Readonly<LegacyDocumentLimits>;
 export interface LegacyDocument {
     readonly version: "3.0" | "3.1";
     /** XML bytes after decompression; returned as an owned copy. */
