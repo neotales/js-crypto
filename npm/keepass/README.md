@@ -2,7 +2,9 @@
 
 This package reads only public outer-header metadata from KDBX4.0/4.1 bytes:
 version, outer cipher, compression, and KDF identifier. Header parsing is capped
-at 1 MiB and has no cryptographic dependency.
+at 1 MiB (including the signature and version); this limit applies to the header
+bytes consumed, not the total file size. The parser leaves any larger payload
+after the header untouched and has no cryptographic dependency.
 
 It does **not** create, save, authenticate, decrypt, validate payload blocks, or
 round-trip KeePass databases. Parsed values are untrusted metadata and do not
@@ -21,7 +23,7 @@ const inputPath = Deno.args[0];
 if (!inputPath) {
   throw new Error("Usage: deno run --allow-read inspect-kdbx.ts <database.kdbx>");
 }
-const inputBytes = await Deno.readFile(inputPath);
+const inputBytes: Uint8Array = await Deno.readFile(inputPath);
 const header = readKdbx4Header(inputBytes);
 console.log(header.version, header.cipher, header.compression, header.kdf);
 ```

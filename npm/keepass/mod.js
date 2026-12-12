@@ -21,15 +21,15 @@ const MAX_HEADER_BYTES = 1024 * 1024;
  *
  * This does not authenticate, decrypt, or validate the encrypted payload and
  * must not be used as evidence that a file is safe or that a password is valid.
- * Inputs over 1 MiB and malformed/unsupported headers fail with
+ * At most 1 MiB of header bytes (including the signature and version) and 64
+ * fields are parsed. This is not a limit on the total input/file size; bytes
+ * after the header are not inspected or copied. Malformed/unsupported headers
+ * fail with
  * {@link KdbxHeaderError}.
  */
 export function readKdbx4Header(input) {
     if (!(input instanceof Uint8Array)) {
         throw new KdbxHeaderError("MALFORMED_HEADER", "Expected KDBX bytes.");
-    }
-    if (input.length > MAX_HEADER_BYTES) {
-        throw new KdbxHeaderError("HEADER_LIMIT", "KDBX header exceeds the 1 MiB limit.");
     }
     if (input.length < 12)
         throw truncated();
@@ -48,6 +48,9 @@ export function readKdbx4Header(input) {
     const fields = new Map();
     let terminated = false;
     while (offset < input.length) {
+        if (offset > MAX_HEADER_BYTES - 5) {
+            throw new KdbxHeaderError("HEADER_LIMIT", "KDBX header exceeds the 1 MiB limit.");
+        }
         const id = input[offset++];
         if (offset + 4 > input.length)
             throw truncated();
@@ -63,6 +66,9 @@ export function readKdbx4Header(input) {
         }
         const value = input.subarray(offset, offset + length);
         offset += length;
+        if (offset > MAX_HEADER_BYTES) {
+            throw new KdbxHeaderError("HEADER_LIMIT", "KDBX header exceeds the 1 MiB limit.");
+        }
         if (id === 0) {
             if (!equal(value, Uint8Array.of(13, 10, 13, 10))) {
                 throw malformed("Invalid KDBX4 header terminator.");
@@ -72,6 +78,9 @@ export function readKdbx4Header(input) {
         }
         if (fields.has(id))
             throw malformed("Duplicate KDBX header field.");
+        if (fields.size >= 64) {
+            throw new KdbxHeaderError("HEADER_LIMIT", "KDBX header has too many fields.");
+        }
         fields.set(id, value);
     }
     if (!terminated)
@@ -131,9 +140,18 @@ function readKdf(bytes) {
                 return "argon2id";
             throw unsupported("Unsupported KDBX KDF.");
         }
+        if (seen.size >= 64) {
+            throw new KdbxHeaderError("HEADER_LIMIT", "KDF dictionary has too many entries.");
+        }
         const key = readVariantBytes(bytes, offset);
         offset = key.offset;
-        const keyName = new TextDecoder("utf-8", { fatal: true }).decode(key.value);
+        let keyName;
+        try {
+            keyName = new TextDecoder("utf-8", { fatal: true }).decode(key.value);
+        }
+        catch {
+            throw new KdbxHeaderError("INVALID_UTF8", "KDF dictionary key is not valid UTF-8.");
+        }
         if (seen.has(keyName))
             throw malformed("Duplicate KDF dictionary key.");
         seen.add(keyName);

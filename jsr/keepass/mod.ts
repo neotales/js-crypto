@@ -131,8 +131,10 @@ const MAX_HEADER_BYTES = 1024 * 1024;
  *
  * This does not authenticate, decrypt, or validate the encrypted payload and
  * must not be used as evidence that a file is safe or that a password is valid.
- * The header is limited to 1 MiB and 64 fields; the rest of a larger file is
- * not read or copied. Malformed/unsupported headers fail with
+ * At most 1 MiB of header bytes (including the signature and version) and 64
+ * fields are parsed. This is not a limit on the total input/file size; bytes
+ * after the header are not inspected or copied. Malformed/unsupported headers
+ * fail with
  * {@link KdbxHeaderError}.
  */
 export function readKdbx4Header(input: Uint8Array): Kdbx4Header {

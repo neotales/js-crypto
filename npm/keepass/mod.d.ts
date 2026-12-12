@@ -11,7 +11,7 @@ export interface Kdbx4Header {
     readonly bytesRead: number;
 }
 /** Stable error code exposed by {@link KdbxHeaderError}. */
-export type KdbxHeaderErrorCode = "MALFORMED_HEADER" | "TRUNCATED_HEADER" | "UNSUPPORTED_HEADER" | "HEADER_LIMIT";
+export type KdbxHeaderErrorCode = "MALFORMED_HEADER" | "TRUNCATED_HEADER" | "UNSUPPORTED_HEADER" | "HEADER_LIMIT" | "INVALID_UTF8";
 /** Error parsing an untrusted KDBX header. */
 export declare class KdbxHeaderError extends Error {
     readonly code: KdbxHeaderErrorCode;
@@ -23,7 +23,10 @@ export declare class KdbxHeaderError extends Error {
  *
  * This does not authenticate, decrypt, or validate the encrypted payload and
  * must not be used as evidence that a file is safe or that a password is valid.
- * Inputs over 1 MiB and malformed/unsupported headers fail with
+ * At most 1 MiB of header bytes (including the signature and version) and 64
+ * fields are parsed. This is not a limit on the total input/file size; bytes
+ * after the header are not inspected or copied. Malformed/unsupported headers
+ * fail with
  * {@link KdbxHeaderError}.
  */
 export declare function readKdbx4Header(input: Uint8Array): Kdbx4Header;
