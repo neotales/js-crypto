@@ -1,6 +1,23 @@
-import test from "node:test";
-import assert from "node:assert/strict";
 import { KdbxHeaderError, readKdbx4Header } from "./mod.ts";
+
+function assertEquals(actual: unknown, expected: unknown): void {
+  if (actual !== expected) {
+    throw new Error(`Expected ${String(expected)}, got ${String(actual)}`);
+  }
+}
+
+function assertThrows(
+  action: () => unknown,
+  code: KdbxHeaderError["code"],
+): void {
+  try {
+    action();
+  } catch (error) {
+    if (error instanceof KdbxHeaderError && error.code === code) return;
+    throw new Error("Unexpected error while parsing synthetic KDBX header");
+  }
+  throw new Error("Expected synthetic KDBX header to be rejected");
+}
 
 function u32(value: number): Uint8Array {
   const bytes = new Uint8Array(4);
@@ -52,33 +69,28 @@ function header(key = new TextEncoder().encode("$UUID")): Uint8Array {
   );
 }
 
-test("header reader accepts large payloads without including them in header bounds", () => {
+Deno.test("header reader accepts large payloads without including them in header bounds", () => {
   const headerBytes = header();
   const fileBytes = new Uint8Array(headerBytes.length + 2 * 1024 * 1024);
   fileBytes.set(headerBytes);
   const parsed = readKdbx4Header(fileBytes);
-  assert.equal(parsed.bytesRead, headerBytes.length);
-  assert.equal(parsed.kdf, "aes-kdf");
+  assertEquals(parsed.bytesRead, headerBytes.length);
+  assertEquals(parsed.kdf, "aes-kdf");
 });
 
-test("header reader reports malformed UTF-8 with a stable typed error", () => {
-  assert.throws(
-    () => readKdbx4Header(header(Uint8Array.of(0xff))),
-    (error: unknown) =>
-      error instanceof KdbxHeaderError && error.code === "INVALID_UTF8",
-  );
+Deno.test("header reader reports malformed UTF-8 with a stable typed error", () => {
+  assertThrows(() => readKdbx4Header(header(Uint8Array.of(0xff))), "INVALID_UTF8");
 });
 
-test("header reader rejects header structures beyond the field bound", () => {
+Deno.test("header reader rejects header structures beyond the field bound", () => {
   const base = header();
   const terminator = field(0, Uint8Array.of(13, 10, 13, 10));
   const prefix = base.subarray(0, base.length - terminator.length);
   const extra = Array.from({ length: 60 }, (_, index) =>
     field(20 + index, new Uint8Array())
   );
-  assert.throws(
+  assertThrows(
     () => readKdbx4Header(concat(prefix, ...extra, terminator)),
-    (error: unknown) =>
-      error instanceof KdbxHeaderError && error.code === "HEADER_LIMIT",
+    "HEADER_LIMIT",
   );
 });
