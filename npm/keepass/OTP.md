@@ -1,9 +1,9 @@
 # Portable HOTP and TOTP
 
 `otp.ts` is a standalone in-memory implementation of HOTP (RFC 4226) and TOTP
-(RFC 6238). It uses only WebCrypto HMAC and has no clock, network, storage,
-account-login, or KeePass integration. Supply the secret bytes and time/counter
-explicitly. Codes are short-lived authenticators, not encryption keys.
+(RFC 6238). It has no clock, network, storage, account-login, or KeePass
+integration. Supply the secret bytes and time/counter explicitly. Codes are
+short-lived authenticators, not encryption keys.
 
 ```ts
 import { hotp, totp } from "./otp.ts";
@@ -20,6 +20,13 @@ TOTP defaults to a 30-second period. The timestamp is Unix milliseconds and is
 never read from a system clock. HOTP counters are `bigint` values in the
 unsigned 64-bit range. TOTP also supports the portable Steam Guard five-letter
 alphabet via `{ encoder: "steam" }`.
+
+Under Vael, SHA256 and SHA512 HMAC use `vael:crypto.hmacAsync` when available.
+If that capability is absent, a Node crypto module is considered only through
+`Vael.getBuiltInModule("node:crypto")`; otherwise existing WebCrypto remains
+available. SHA1 is not currently declared by Vael's native HMAC API and uses
+the compatible fallback. A selected backend's operation failure is reported as
+`OtpError` (`CRYPTO_UNAVAILABLE`); it is not retried on another backend.
 
 `encodeOtpSecret` and `decodeOtpSecret` implement case-insensitive RFC 4648
 Base32 conversion with optional exact padding and ASCII whitespace. URI labels

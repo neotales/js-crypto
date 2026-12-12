@@ -10,7 +10,7 @@ export class OtpError extends Error {
 const MAX_COUNTER = (1n << 64n) - 1n;
 const BASE32 = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
 /**
- * Computes an RFC 4226 HOTP value using WebCrypto HMAC.
+ * Computes an RFC 4226 HOTP value using the available HMAC backend.
  * Counter must be an unsigned 64-bit integer. Digits defaults to 6; supported
  * digests are SHA1, SHA256, and SHA512. The secret is raw key bytes.
  */
@@ -33,25 +33,51 @@ async function generateHotp(secret, counter, options, allowSteam) {
     }
     if (encoder === "standard")
         checkDigits(digits);
-    const cryptoApi = globalThis.crypto;
-    if (!cryptoApi?.subtle) {
-        throw new OtpError("CRYPTO_UNAVAILABLE", "WebCrypto is unavailable.");
-    }
     try {
-        const key = await cryptoApi.subtle.importKey("raw", new Uint8Array(secret), { name: "HMAC", hash: { name: webCryptoHash(algorithm) } }, false, ["sign"]);
-        const message = new Uint8Array(8);
-        new DataView(message.buffer).setBigUint64(0, counter, false);
+        const vael = globalThis.Vael;
+        if (typeof vael?.getBuiltInModule === "function") {
+            const native = vael.getBuiltInModule("vael:crypto");
+            const name = algorithm.toLowerCase();
+            if ((name === "sha256" || name === "sha512") &&
+                typeof native?.hmacAsync === "function") {
+                const message = counterBytes(counter);
+                const mac = await native.hmacAsync(name, new Uint8Array(secret), message);
+                return formatMac(mac, digits, encoder);
+            }
+            const nodeCrypto = vael.getBuiltInModule("node:crypto");
+            if (typeof nodeCrypto?.createHmac === "function") {
+                const mac = nodeCrypto.createHmac(algorithm, new Uint8Array(secret));
+                mac.update(counterBytes(counter));
+                return formatMac(mac.digest(), digits, encoder);
+            }
+        }
+        const cryptoApi = globalThis.crypto;
+        if (!cryptoApi?.subtle) {
+            throw new OtpError("CRYPTO_UNAVAILABLE", "WebCrypto is unavailable.");
+        }
+        const key = await cryptoApi.subtle.importKey("raw", Uint8Array.from(secret), { name: "HMAC", hash: { name: webCryptoHash(algorithm) } }, false, ["sign"]);
+        const message = counterBytes(counter);
         const mac = new Uint8Array(await cryptoApi.subtle.sign({ name: "HMAC" }, key, message));
-        const offset = mac[mac.length - 1] & 0x0f;
-        const binary = ((mac[offset] & 0x7f) << 24) |
-            ((mac[offset + 1] & 0xff) << 16) |
-            ((mac[offset + 2] & 0xff) << 8) |
-            (mac[offset + 3] & 0xff);
-        return formatCode(binary, digits, encoder);
+        return formatMac(mac, digits, encoder);
     }
-    catch {
-        throw new OtpError("CRYPTO_UNAVAILABLE", "WebCrypto HMAC operation failed.");
+    catch (error) {
+        if (error instanceof OtpError)
+            throw error;
+        throw new OtpError("CRYPTO_UNAVAILABLE", "HMAC operation failed.");
     }
+}
+function counterBytes(counter) {
+    const message = new Uint8Array(8);
+    new DataView(message.buffer).setBigUint64(0, counter, false);
+    return message;
+}
+function formatMac(mac, digits, encoder) {
+    const offset = mac[mac.length - 1] & 0x0f;
+    const binary = ((mac[offset] & 0x7f) << 24) |
+        ((mac[offset + 1] & 0xff) << 16) |
+        ((mac[offset + 2] & 0xff) << 8) |
+        (mac[offset + 3] & 0xff);
+    return formatCode(binary, digits, encoder);
 }
 /**
  * Computes an RFC 6238 TOTP value at the supplied Unix time in milliseconds.

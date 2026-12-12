@@ -31,7 +31,7 @@ export declare class OtpError extends Error {
     constructor(code: OtpError["code"], message: string);
 }
 /**
- * Computes an RFC 4226 HOTP value using WebCrypto HMAC.
+ * Computes an RFC 4226 HOTP value using the available HMAC backend.
  * Counter must be an unsigned 64-bit integer. Digits defaults to 6; supported
  * digests are SHA1, SHA256, and SHA512. The secret is raw key bytes.
  */

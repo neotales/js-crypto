@@ -27,6 +27,65 @@ Deno.test("HOTP matches RFC 4226 Appendix D vectors", async () => {
   }
 });
 
+Deno.test("Vael native HMAC takes precedence and preserves the accessor receiver", async () => {
+  const target = globalThis as typeof globalThis & { Vael?: unknown };
+  const previous = target.Vael;
+  let nativeCalls = 0;
+  let receiver: unknown;
+  let args: unknown;
+  const accessor = {
+    getBuiltInModule(this: unknown, name: string) {
+      receiver = this;
+      if (name !== "vael:crypto") throw new Error("Unexpected lookup");
+      return {
+        async hmacAsync(algorithm: string, key: Uint8Array, message: Uint8Array) {
+          nativeCalls++;
+          args = [algorithm, key.length, [...message]];
+          return new Uint8Array(20);
+        },
+      };
+    },
+  };
+  try {
+    target.Vael = accessor;
+    assertEquals(
+      await hotp(new Uint8Array([7]), 0n, { algorithm: "SHA256" }),
+      "000000",
+    );
+    assertEquals(nativeCalls, 1);
+    assertEquals(receiver, accessor);
+    assertEquals(JSON.stringify(args), JSON.stringify(["sha256", 1, [0, 0, 0, 0, 0, 0, 0, 0]]));
+  } finally {
+    if (previous === undefined) delete target.Vael;
+    else target.Vael = previous;
+  }
+});
+
+Deno.test("Vael native HMAC operation errors do not retry through another backend", async () => {
+  const target = globalThis as typeof globalThis & { Vael?: unknown };
+  const previous = target.Vael;
+  let nodeLookup = false;
+  try {
+    target.Vael = {
+      getBuiltInModule(name: string) {
+        if (name === "vael:crypto") {
+          return { hmacAsync: async () => { throw new Error("synthetic failure"); } };
+        }
+        if (name === "node:crypto") nodeLookup = true;
+        return undefined;
+      },
+    };
+    await assertRejects(
+      hotp(new Uint8Array([7]), 0n, { algorithm: "SHA256" }),
+      "CRYPTO_UNAVAILABLE",
+    );
+    assertEquals(nodeLookup, false);
+  } finally {
+    if (previous === undefined) delete target.Vael;
+    else target.Vael = previous;
+  }
+});
+
 Deno.test("TOTP matches RFC 6238 Appendix B SHA-1, SHA-256, and SHA-512 vectors", async () => {
   const vectors = [
     { time: 59, sha1: "94287082", sha256: "46119246", sha512: "90693936" },
