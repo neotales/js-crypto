@@ -37,8 +37,10 @@ const restored = await decryptWithPassphrase(
 );
 ```
 
-SSH encryption accepts an `authorized_keys` public-key line; no private key is
-read:
+SSH encryption accepts an unadorned OpenSSH public-key line (`ssh-ed25519` or
+`ssh-rsa`, base64 wire key, and optional comment). `authorized_keys` option
+prefixes (for example, `from=` or `command=`) are rejected, not interpreted. No
+private key is read:
 
 ```ts
 import { encryptForSshRecipient } from "@neotales/age";

@@ -112,6 +112,14 @@ Deno.test("SSH recipient rejects unsupported and malformed public lines", async 
     () => encryptForSshRecipient(new Uint8Array([1]), "ssh-ed448 AAAA"),
     "unsupported SSH algorithm unexpectedly accepted",
   );
+  await assertRejects(
+    () =>
+      encryptForSshRecipient(
+        new Uint8Array([1]),
+        'from="127.0.0.1" ssh-ed25519 AAAA comment',
+      ),
+    "authorized_keys option prefix unexpectedly accepted",
+  );
 });
 
 Deno.test("age decryption rejects wrong credentials and invalid ciphertext", async () => {
