@@ -50,6 +50,23 @@ Deno.test("decodePem: rejects mismatched labels, malformed padding, and trailing
   throws(() => decodePem(pem.replace("MAMCAQE=", "MAMCAQ=")));
   throws(() => decodePem(`${pem}\n${pem}`));
   throws(() => decodePem(pem.replace("\nMAMCAQE=", " MAMCAQE=")));
+  for (const payload of ["MAMCAQF=", "MAMCAQ==", "MAMCAQ=A", "MAMCAQ-_"]) {
+    throws(() => decodePem(pem.replace("MAMCAQE=", payload)), "TypeError");
+  }
+});
+
+Deno.test("decodePem: accepts every padding length and encodePem handles views", () => {
+  for (const value of [
+    Uint8Array.from([0x05, 0x00]),
+    Uint8Array.from([0x02, 0x01, 0x01]),
+    Uint8Array.from([0x30, 0x03, 0x02, 0x01, 0x01]),
+  ]) {
+    const encoded = encodePem("PUBLIC DATA", value);
+    bytesEqual(decodePem(encoded).der, value);
+    const wrapped = new Uint8Array(value.length + 2);
+    wrapped.set(value, 1);
+    bytesEqual(decodePem(encodePem("PUBLIC DATA", wrapped.subarray(1, -1))).der, value);
+  }
 });
 
 Deno.test("decodePem: enforces decoded byte bound including exact boundary", () => {

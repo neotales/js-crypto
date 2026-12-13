@@ -2,6 +2,28 @@
 export const DEFAULT_MAX_PEM_BYTES = 1_048_576;
 const MAX_DER_DEPTH = 64;
 const LABEL = "[A-Z0-9](?:[A-Z0-9 -]*[A-Z0-9])?";
+function decodeBase64(encoded) {
+    const fromBase64 = Uint8Array.fromBase64;
+    if (fromBase64) {
+        const bytes = fromBase64.call(Uint8Array, encoded);
+        if (bytes.toBase64?.() !== encoded)
+            throw new TypeError("PEM payload is not canonical base64");
+        return bytes;
+    }
+    const binary = atob(encoded);
+    if (btoa(binary) !== encoded)
+        throw new TypeError("PEM payload is not canonical base64");
+    return Uint8Array.from(binary, (char) => char.charCodeAt(0));
+}
+function encodeBase64(bytes) {
+    const toBase64 = bytes.toBase64;
+    if (toBase64)
+        return toBase64.call(bytes);
+    let binary = "";
+    for (const byte of bytes)
+        binary += String.fromCharCode(byte);
+    return btoa(binary);
+}
 function maxBytesOption(maxBytes) {
     const resolved = maxBytes ?? DEFAULT_MAX_PEM_BYTES;
     if (!Number.isSafeInteger(resolved) || resolved < 0)
@@ -46,10 +68,7 @@ export function decodePem(input, options = {}) {
     const decodedLength = encoded.length / 4 * 3 - (encoded.endsWith("==") ? 2 : encoded.endsWith("=") ? 1 : 0);
     if (decodedLength > maxBytes)
         throw new RangeError("PEM payload exceeds maxBytes");
-    const binary = atob(encoded);
-    if (btoa(binary) !== encoded)
-        throw new TypeError("PEM payload is not canonical base64");
-    const der = Uint8Array.from(binary, (char) => char.charCodeAt(0));
+    const der = decodeBase64(encoded);
     validateDer(der, { maxBytes });
     const lineOffsets = [];
     let sourceOffset = 0;
@@ -70,10 +89,7 @@ export function encodePem(label, input) {
     if (!new RegExp(`^${LABEL}$`).test(label))
         throw new TypeError("PEM label must be uppercase words");
     const der = validateDer(input);
-    let binary = "";
-    for (const byte of der)
-        binary += String.fromCharCode(byte);
-    const encoded = btoa(binary);
+    const encoded = encodeBase64(der);
     const lines = encoded.match(/.{1,64}/g) ?? [];
     return `-----BEGIN ${label}-----\n${lines.join("\n")}\n-----END ${label}-----`;
 }

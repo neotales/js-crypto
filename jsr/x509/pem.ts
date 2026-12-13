@@ -2,6 +2,32 @@
 export const DEFAULT_MAX_PEM_BYTES = 1_048_576;
 const MAX_DER_DEPTH = 64;
 const LABEL = "[A-Z0-9](?:[A-Z0-9 -]*[A-Z0-9])?";
+type Base64Uint8Array = Uint8Array & {
+  toBase64?: () => string;
+};
+type Base64Uint8ArrayConstructor = Uint8ArrayConstructor & {
+  fromBase64?: (input: string) => Uint8Array;
+};
+
+function decodeBase64(encoded: string): Uint8Array {
+  const fromBase64 = (Uint8Array as Base64Uint8ArrayConstructor).fromBase64;
+  if (fromBase64) {
+    const bytes = fromBase64.call(Uint8Array, encoded);
+    if ((bytes as Base64Uint8Array).toBase64?.() !== encoded) throw new TypeError("PEM payload is not canonical base64");
+    return bytes;
+  }
+  const binary = atob(encoded);
+  if (btoa(binary) !== encoded) throw new TypeError("PEM payload is not canonical base64");
+  return Uint8Array.from(binary, (char) => char.charCodeAt(0));
+}
+
+function encodeBase64(bytes: Uint8Array): string {
+  const toBase64 = (bytes as Base64Uint8Array).toBase64;
+  if (toBase64) return toBase64.call(bytes);
+  let binary = "";
+  for (const byte of bytes) binary += String.fromCharCode(byte);
+  return btoa(binary);
+}
 
 /** A decoded, single PEM block and the source offsets of its label and payload. */
 export interface PemBlock {
@@ -50,9 +76,7 @@ export function decodePem(input: string, options: { maxBytes?: number } = {}): P
   }
   const decodedLength = encoded.length / 4 * 3 - (encoded.endsWith("==") ? 2 : encoded.endsWith("=") ? 1 : 0);
   if (decodedLength > maxBytes) throw new RangeError("PEM payload exceeds maxBytes");
-  const binary = atob(encoded);
-  if (btoa(binary) !== encoded) throw new TypeError("PEM payload is not canonical base64");
-  const der = Uint8Array.from(binary, (char) => char.charCodeAt(0));
+  const der = decodeBase64(encoded);
   validateDer(der, { maxBytes });
   const lineOffsets: number[] = [];
   let sourceOffset = 0;
@@ -73,9 +97,7 @@ export function decodePem(input: string, options: { maxBytes?: number } = {}): P
 export function encodePem(label: string, input: Uint8Array): string {
   if (!new RegExp(`^${LABEL}$`).test(label)) throw new TypeError("PEM label must be uppercase words");
   const der = validateDer(input);
-  let binary = "";
-  for (const byte of der) binary += String.fromCharCode(byte);
-  const encoded = btoa(binary);
+  const encoded = encodeBase64(der);
   const lines = encoded.match(/.{1,64}/g) ?? [];
   return `-----BEGIN ${label}-----\n${lines.join("\n")}\n-----END ${label}-----`;
 }
