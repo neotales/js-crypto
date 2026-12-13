@@ -50,6 +50,10 @@ regressions against generated npm output. `npm run build` compiles JSR sources
 into the npm twins. Do not hand-edit generated `npm/*/mod.js` or `mod.d.ts`.
 Runtime compatibility smoke-test lanes, supported scopes, and selection
 commands are documented in [docs/runtime-testing.md](docs/runtime-testing.md).
+VaelJS alpha.16 passed the compatibility-mode runtime matrix and native
+crypto/HOTP checks; native OTP URI formatting remains limited by missing URL
+globals. These are measured smoke-test results, not blanket runtime support
+claims.
 Commands for opt-in Rust/.NET/OpenSSL/CLI interoperability profiles and their
 prerequisites are in [docs/interop.md](docs/interop.md). Encrypted KDBX
 cross-language coverage is not equivalent across peers: Rust edit cases are

@@ -25,11 +25,20 @@ Under Vael, HMAC uses `vael:crypto.hmacAsync` first when available. If the
 native module or method is absent, the library checks
 `Vael.getBuiltInModule("node:crypto")`. Only when that lookup returns
 `undefined` may it check `process.getBuiltinModule("node:crypto")`; profiles
-without `process` simply have no process fallback. SHA1 is rejected by the
-native HMAC APIs in both Vael engines, and that failure is preserved rather
-than retried through Node or WebCrypto. In other runtimes, the existing
-WebCrypto path remains. An operation failure in any selected backend is
-reported as `OtpError` (`CRYPTO_UNAVAILABLE`) and is never retried.
+without `process` simply have no process fallback. VaelJS and VaelJS Lite
+alpha.16 passed synthetic HOTP SHA1, SHA256, and SHA512 RFC vectors in both
+compatibility and native profiles. This is a narrow observation, not a general
+claim of Vael crypto support.
+
+The native profiles do not provide `URL` / `URLSearchParams`; consequently
+the KeePass runtime smoke suite's OTP URI formatting case fails there with
+`OTP URI fields are invalid`. That failure is separate from HMAC and code
+generation. The compatibility profiles pass the complete KeePass suite.
+An independent public-package consumer also passed four synthetic RFC HOTP /
+TOTP vectors in all four VaelJS alpha.16 profiles. No real credentials are
+used. In other runtimes, the existing WebCrypto path remains. An operation
+failure in any selected backend is reported as `OtpError`
+(`CRYPTO_UNAVAILABLE`) and is never retried.
 
 `encodeOtpSecret` and `decodeOtpSecret` implement case-insensitive RFC 4648
 Base32 conversion with optional exact padding and ASCII whitespace. URI labels

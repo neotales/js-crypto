@@ -4,9 +4,9 @@
 writes the full report to `.build/test-matrix.json`. It exits non-zero if a
 selected runtime fails or omits its completion marker. The default selection
 is all four packages (`crypto`, `age`, `keepass`, `x509`) and all 17 lanes.
-CI requires Bun, Node, and Deno across all four packages; VaelJS compatibility
-and VaelJS Lite compatibility modes are checked against `crypto`, `age`, and
-`x509`, while their native modes are checked against `crypto`.
+CI requires Bun, Node, and Deno across all four packages; VaelJS and VaelJS
+Lite compatibility modes are checked against all four packages, while native
+modes check `crypto`, `age`, and `x509`.
 
 The Bun/Node/Deno rows are the required portable baseline. Other rows are
 narrow compatibility smoke tests, not a claim that every package supports
@@ -43,16 +43,22 @@ failed with a `ReferenceError` in age and keepass and a `SyntaxError` in x509.
 VaelJS keepass's HMAC operation was unavailable. WebKit's Playwright host
 reported missing system browser libraries and was classified unavailable.
 
-The four VaelJS profiles were also measured together against all four crypto
-packages: 8 passed and 8 failed. Compatibility mode counts were 4 assertions
-for age, 5 for crypto, and 4 for x509 on both runtimes; keepass failed in both
-with `CRYPTO_UNAVAILABLE` / `HMAC operation failed`. Native mode passed crypto
-with 5 assertions. Age and keepass failed with `TextEncoder is not defined`;
-x509 failed with `TextDecoder is not defined`. Each native profile's positive
-probe passed and its negative probe confirmed rejection of `node:assert`;
-compatibility probes confirmed `process`, `Buffer`, and `vael:env` were present.
-The run used VaelJS and VaelJS Lite `v0.0.0-alpha.15`. These are measured
-results, not grounds to alter product behavior or claim package support.
+The four VaelJS alpha.16 profiles were measured together against all four
+crypto packages: 14 passed and 2 failed. Both failures are the native
+VaelJS/VaelJS Lite KeePass suite's OTP URI formatting case: native profiles do
+not expose `URL` / `URLSearchParams`, so formatting returns
+`OTP URI fields are invalid`. Compatibility profiles passed all four packages;
+native profiles passed `crypto`, `age`, and `x509`. Native SHA1 HOTP now works
+alongside SHA256 and SHA512 in all four profiles, verified separately by an
+independent public-package consumer using four public synthetic RFC vectors
+(16/16 assertions across the four profiles). That probe does not establish
+general crypto or URI support. These are measured results, not blanket support
+claims.
+
+Each native profile's positive probe passed and its negative probe confirmed
+rejection of `node:assert`; compatibility probes confirmed `process`, `Buffer`,
+and `vael:env` were present. This report reflects VaelJS and VaelJS Lite
+`v0.0.0-alpha.16`.
 
 These results are an observed smoke-test snapshot, not permanent support
 guarantees. Review `.build/test-matrix.json` for exact command output and
@@ -62,9 +68,8 @@ Selections are comma-separated, reject duplicates and unknown names:
 
 ```sh
 TEST_LANES=bun,node,deno bun run test:matrix
-TEST_LANES=vaeljs TEST_PACKAGES=crypto bun run test:matrix
-TEST_LANES=vaeljs-native TEST_PACKAGES=crypto bun run test:matrix
-TEST_LANES=vaeljs-lite,vaeljs-lite-native TEST_PACKAGES=crypto bun run test:matrix
+TEST_LANES=vaeljs,vaeljs-lite bun run test:matrix
+TEST_LANES=vaeljs-native,vaeljs-lite-native TEST_PACKAGES=crypto,age,x509 bun run test:matrix
 TEST_PACKAGES=crypto,keepass bun run test:matrix
 ```
 

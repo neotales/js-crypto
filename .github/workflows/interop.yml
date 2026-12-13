@@ -73,7 +73,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          version=v0.0.0-alpha.15
+          version=v0.0.0-alpha.16
           archive="vjs-${version}-linux-amd64.tar.gz"
           base="https://github.com/neotales/vaeljs/releases/download/${version}"
           curl --fail --location --silent --show-error "${base}/${archive}" -o "$RUNNER_TEMP/${archive}"

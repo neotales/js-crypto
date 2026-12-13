@@ -20,13 +20,13 @@ jobs:
           - lane: deno
             packages: crypto,age,keepass,x509
           - lane: vaeljs
-            packages: crypto,age,x509
+            packages: crypto,age,keepass,x509
           - lane: vaeljs-native
-            packages: crypto
-          - lane: vaeljs-lite
             packages: crypto,age,x509
+          - lane: vaeljs-lite
+            packages: crypto,age,keepass,x509
           - lane: vaeljs-lite-native
-            packages: crypto
+            packages: crypto,age,x509
     env:
       TEST_LANES: ${{ matrix.lane }}
       TEST_PACKAGES: ${{ matrix.packages }}
@@ -45,7 +45,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          version=v0.0.0-alpha.15
+          version=v0.0.0-alpha.16
           archive="vjs-${version}-linux-amd64.tar.gz"
           base="https://github.com/neotales/vaeljs/releases/download/${version}"
           curl --fail --location --silent --show-error "${base}/${archive}" -o "$RUNNER_TEMP/${archive}"
@@ -58,7 +58,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          version=v0.0.0-alpha.15
+          version=v0.0.0-alpha.16
           archive="vjs-lite-${version}-linux-amd64.tar.gz"
           base="https://github.com/neotales/vaeljs/releases/download/${version}"
           curl --fail --location --silent --show-error "${base}/${archive}" -o "$RUNNER_TEMP/${archive}"
@@ -90,7 +90,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          version=v0.0.0-alpha.15
+          version=v0.0.0-alpha.16
           archive="vjs-${version}-linux-amd64.tar.gz"
           base="https://github.com/neotales/vaeljs/releases/download/${version}"
           curl --fail --location --silent --show-error "${base}/${archive}" -o "$RUNNER_TEMP/${archive}"
