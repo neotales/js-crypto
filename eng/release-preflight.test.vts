@@ -1,0 +1,107 @@
+import assert from "vael:assert";
+import test, { run } from "vael:test";
+import {
+  decideRegistry,
+  discoverPackages,
+  distTagFor,
+  isBareSemVerTag,
+  missingExcludes,
+  parseArgs,
+  parseTag,
+  sha512Integrity,
+  topoOrder,
+} from "./release-preflight.vts";
+import { groupCommits, nearestPreviousBareTag, parseConventional, sanitizeSubject } from "./release-notes.vts";
+
+function deepEq(a: unknown, b: unknown): void {
+  assert.strictEquals(JSON.stringify(a), JSON.stringify(b));
+}
+
+test("strict bare SemVer tags only", () => {
+  assert.strictEquals(isBareSemVerTag("v0.0.0-alpha.0"), true);
+  assert.strictEquals(isBareSemVerTag("v1.2.3"), true);
+  assert.strictEquals(isBareSemVerTag("v1.2.3-rc.12"), true);
+  for (const bad of ["v2026.08.14-r1", "std/v1.2.3", "v1.2", "v1.2.3-next.1", "v1.2.3-alpha.0.1", "v01.2.3", "1.2.3"]) {
+    assert.strictEquals(isBareSemVerTag(bad), false, bad);
+  }
+  deepEq(parseTag("v0.1.0-beta.2"), { tag: "v0.1.0-beta.2", version: "0.1.0-beta.2", prerelease: "beta.2" });
+  assert.throws(() => parseTag("v2026.01.01"));
+});
+
+test("dist-tag follows prerelease channel", () => {
+  assert.strictEquals(distTagFor("0.0.0-alpha.0"), "alpha");
+  assert.strictEquals(distTagFor("1.2.3-rc.1"), "rc");
+  assert.strictEquals(distTagFor("1.2.3"), "latest");
+});
+
+test("topo order publishes crypto before keepass, independents kept", () => {
+  const order = topoOrder(["x509", "keepass", "age", "crypto"], { keepass: ["crypto"] });
+  assert.strictEquals(order.indexOf("crypto") < order.indexOf("keepass"), true);
+  deepEq([...order].sort(), ["age", "crypto", "keepass", "x509"]);
+  assert.throws(() => topoOrder(["a", "b"], { a: ["b"], b: ["a"] }));
+});
+
+test("publish.exclude completeness", () => {
+  deepEq(missingExcludes(["deno.lock"]), [
+    "*.test.ts", "*_test.ts", "**/*.test.ts", "**/*_test.ts", "*.spec.ts", "**/*.spec.ts", "ende.json", "ende.jsonc",
+  ]);
+  deepEq(missingExcludes([
+    "*.test.ts", "*_test.ts", "**/*.test.ts", "**/*_test.ts", "*.spec.ts", "**/*.spec.ts", "deno.lock", "ende.json", "ende.jsonc",
+  ]), []);
+});
+
+test("registry decisions fail closed", () => {
+  deepEq(decideRegistry({ jsr: "missing", npm: "missing" }), { jsrAction: "publish", npmAction: "publish" });
+  deepEq(
+    decideRegistry({ jsr: "present", versionOnJsr: true, npm: "present", npmIntegrity: "sha512-x", localIntegrity: "sha512-x" }),
+    { jsrAction: "skip-existing", npmAction: "verified-skip" },
+  );
+  assert.throws(() => decideRegistry({ jsr: "missing", npm: "present", npmIntegrity: "sha512-y", localIntegrity: "sha512-x" }));
+  assert.throws(() => decideRegistry({ jsr: "error", npm: "missing" }));
+  assert.throws(() => decideRegistry({ jsr: "missing", npm: "malformed" }));
+});
+
+test("parseArgs modes, flags and publish guard", () => {
+  const noEnv = () => undefined;
+  deepEq(parseArgs(["--preflight", "--skip-registry"], noEnv), {
+    mode: "preflight", skipRegistry: true, planOut: undefined, expectPlan: undefined, tag: undefined,
+  });
+  assert.strictEquals(parseArgs(["--check-ref"], noEnv).mode, "check-ref");
+  assert.strictEquals(parseArgs(["--publish", "--tag=v1.0.0"], noEnv).tag, "v1.0.0");
+  assert.throws(() => parseArgs(["--publish", "--skip-registry"], noEnv));
+  assert.throws(() => parseArgs(["--bogus"], noEnv));
+});
+
+test("sha512 integrity format", async () => {
+  const value = await sha512Integrity(new TextEncoder().encode(""));
+  assert.strictEquals(value.startsWith("sha512-"), true);
+  assert.strictEquals(value.length, 7 + 88);
+});
+
+test("repo discovery finds four aligned packages in dependency order", () => {
+  const packages = discoverPackages(".");
+  deepEq(packages.map((p) => p.area), ["crypto", "age", "keepass", "x509"]);
+  const versions = new Set(packages.map((p) => p.version));
+  assert.strictEquals(versions.size, 1);
+  const order = topoOrder(packages.map((p) => p.area), Object.fromEntries(packages.map((p) => [p.area, p.deps])));
+  assert.strictEquals(order.indexOf("crypto") < order.indexOf("keepass"), true);
+});
+
+test("release-notes sanitizes and groups commits", () => {
+  assert.strictEquals(sanitizeSubject("feat: a|b <script>\x1b[31mred"), "feat: a\\|b \\<script\\>red");
+  const breaking = parseConventional("feat(api)!: drop v0 support", "BREAKING CHANGE: gone");
+  assert.strictEquals(breaking.breaking, true);
+  assert.strictEquals(breaking.type, "feat");
+  const { breaking: list, groups } = groupCommits([
+    { hash: "1", subject: "feat: add thing", body: "" },
+    { hash: "2", subject: "fix(core)!: change default", body: "" },
+    { hash: "3", subject: "random subject", body: "" },
+  ]);
+  assert.strictEquals(list.length, 1);
+  assert.strictEquals(groups.get("feat")?.length, 1);
+  assert.strictEquals(groups.get("other")?.length, 1);
+  assert.strictEquals(nearestPreviousBareTag(["v2026.08.14-r1", "v0.0.0-alpha.0", "archive/pre-family-split"], "v0.0.0-alpha.1"), "v0.0.0-alpha.0");
+  assert.strictEquals(nearestPreviousBareTag(["v2026.08.14-r1"], "v0.0.0-alpha.0"), null);
+});
+
+if ((import.meta as { main?: boolean }).main) await run();

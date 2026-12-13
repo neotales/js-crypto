@@ -2,6 +2,15 @@
   "name": "@neotales/x509",
   "version": "0.0.0-alpha.0",
   "description": "X.509 public certificate metadata utilities",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/neotales/js-crypto.git",
+    "directory": "npm/x509"
+  },
+  "engines": {
+    "node": ">=22"
+  },
   "type": "module",
   "module": "./mod.js",
   "types": "./mod.d.ts",

@@ -1,0 +1,248 @@
+name: release
+
+# Tag-only publishing with OIDC trusted publishing (no long-lived registry
+# tokens). The publish job — and only that job — carries
+# `environment: production` + `id-token: write`, matching the npm/JSR trusted
+# publisher bindings for neotales/js-crypto. Do not move publish steps into a
+# reusable workflow: npm validates this workflow's filename and environment.
+# Local gate before tagging: `vjs check` + `vjs release:preflight`.
+# First-publish bootstrap for these four packages is documented in RELEASE.md.
+
+on:
+  push:
+    tags:
+      - "v[0-9]*"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  test:
+    name: test / ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.ref }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify release ref (tag triggers only)
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "${GITHUB_REF_TYPE:-}" = "tag"
+          test "${GITHUB_REF:-}" = "refs/tags/${GITHUB_REF_NAME}"
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 26.15.0
+          cache: npm
+      - uses: denoland/setup-deno@22d081ff2d3a40755e97629de92e3bcbfa7cf2ed # v2.0.5
+        with:
+          deno-version: v2.9.9
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.4.5
+      - name: Install pinned VaelJS (Linux/macOS)
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          set -euo pipefail
+          version=v0.0.0-alpha.16
+          case "$(uname -s)-$(uname -m)" in
+            Linux-x86_64) platform=linux-amd64 ;;
+            Darwin-arm64) platform=macos-arm64 ;;
+            Darwin-x86_64) platform=macos-amd64 ;;
+            *) echo "unsupported runner $(uname -s)-$(uname -m)" >&2; exit 1 ;;
+          esac
+          archive="vjs-${version}-${platform}.tar.gz"
+          lite="vjs-lite-${version}-${platform}.tar.gz"
+          base="https://github.com/neotales/vaeljs/releases/download/${version}"
+          curl --fail --location --silent --show-error "${base}/${archive}" -o "$RUNNER_TEMP/${archive}"
+          curl --fail --location --silent --show-error "${base}/${lite}" -o "$RUNNER_TEMP/${lite}"
+          curl --fail --location --silent --show-error "${base}/SHA256SUMS.txt" -o "$RUNNER_TEMP/SHA256SUMS.txt"
+          (cd "$RUNNER_TEMP" && grep -E "  (${archive}|${lite})$" SHA256SUMS.txt | sha256sum --check --strict)
+          mkdir -p "$RUNNER_TEMP/vjs" "$RUNNER_TEMP/vjs-lite"
+          tar -xzf "$RUNNER_TEMP/${archive}" -C "$RUNNER_TEMP/vjs"
+          tar -xzf "$RUNNER_TEMP/${lite}" -C "$RUNNER_TEMP/vjs-lite"
+          echo "$RUNNER_TEMP/vjs" >> "$GITHUB_PATH"
+          echo "$RUNNER_TEMP/vjs-lite" >> "$GITHUB_PATH"
+      - name: Install pinned VaelJS (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $version = "v0.0.0-alpha.16"
+          $archive = "vjs-$version-windows-amd64.zip"
+          $base = "https://github.com/neotales/vaeljs/releases/download/$version"
+          Invoke-WebRequest -Uri "$base/$archive" -OutFile "$env:RUNNER_TEMP\$archive"
+          Invoke-WebRequest -Uri "$base/SHA256SUMS.txt" -OutFile "$env:RUNNER_TEMP\SHA256SUMS.txt"
+          $expected = (Select-String -Path "$env:RUNNER_TEMP\SHA256SUMS.txt" -Pattern "  $([regex]::Escape($archive))$").Line.Split(" ")[0]
+          $actual = (Get-FileHash "$env:RUNNER_TEMP\$archive" -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($actual -ne $expected) { throw "SHA256 mismatch for $archive" }
+          Expand-Archive "$env:RUNNER_TEMP\$archive" -DestinationPath "$env:RUNNER_TEMP\vjs" -Force
+          Add-Content -Path $env:GITHUB_PATH -Value "$env:RUNNER_TEMP\vjs"
+      - name: Install, build, and verify generated npm twins
+        shell: bash
+        run: |
+          set -euo pipefail
+          vjs --version
+          npm ci
+          vjs build
+          if [[ -n "$(git status --porcelain -- npm)" ]]; then
+            echo "Generated npm package files are out of date."
+            git status --short -- npm
+            exit 1
+          fi
+      - name: Verify release ref with preflight guard (tag triggers only)
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        run: vjs --node-globals eng/release-preflight.vts --check-ref
+      - name: Run core gates
+        shell: bash
+        run: |
+          set -euo pipefail
+          vjs check:packages
+          vjs check:pins
+          vjs test:types
+          vjs test:deno
+          vjs test:node
+          bun eng/runtime-lane.ts bun
+
+  preflight:
+    name: release preflight (Linux)
+    needs: test
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    outputs:
+      plan_json: ${{ steps.plan.outputs.plan_json }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.ref }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 26.15.0
+          cache: npm
+      - uses: denoland/setup-deno@22d081ff2d3a40755e97629de92e3bcbfa7cf2ed # v2.0.5
+        with:
+          deno-version: v2.9.9
+      - name: Install pinned VaelJS
+        shell: bash
+        run: |
+          set -euo pipefail
+          version=v0.0.0-alpha.16
+          archive="vjs-${version}-linux-amd64.tar.gz"
+          base="https://github.com/neotales/vaeljs/releases/download/${version}"
+          curl --fail --location --silent --show-error "${base}/${archive}" -o "$RUNNER_TEMP/${archive}"
+          curl --fail --location --silent --show-error "${base}/SHA256SUMS.txt" -o "$RUNNER_TEMP/SHA256SUMS.txt"
+          (cd "$RUNNER_TEMP" && grep "  ${archive}$" SHA256SUMS.txt | sha256sum --check --strict)
+          mkdir -p "$RUNNER_TEMP/vjs"
+          tar -xzf "$RUNNER_TEMP/${archive}" -C "$RUNNER_TEMP/vjs"
+          echo "$RUNNER_TEMP/vjs" >> "$GITHUB_PATH"
+      - name: Install and build
+        shell: bash
+        run: |
+          set -euo pipefail
+          vjs --version
+          npm ci
+          vjs build
+          if [[ -n "$(git status --porcelain -- npm)" ]]; then
+            echo "Generated npm package files are out of date."
+            git status --short -- npm
+            exit 1
+          fi
+      - name: Run release preflight
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "${GITHUB_REF:-}" == refs/tags/* ]]; then
+            vjs --node-globals eng/release-preflight.vts --preflight --plan-out .build/release-plan.json
+          else
+            vjs --node-globals eng/release-preflight.vts --preflight --skip-registry --plan-out .build/release-plan.json
+          fi
+      - name: Generate release notes
+        shell: bash
+        run: |
+          set -euo pipefail
+          vjs --node-globals eng/release-notes.vts --allow-missing-tag --plan .build/release-plan.json --output .build/release-notes.md
+      - name: Upload release plan and notes
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-plan-${{ github.ref_name }}
+          path: |
+            .build/release-plan.json
+            .build/release-notes.md
+          retention-days: 30
+      - name: Expose plan
+        id: plan
+        shell: bash
+        run: echo "plan_json=$(cat .build/release-plan.json | tr -d '\n')" >> "$GITHUB_OUTPUT"
+
+  publish:
+    name: publish (JSR + npm, OIDC)
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: preflight
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    environment: production
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      CI: "true"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.ref }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 26.15.0
+          cache: npm
+      - uses: denoland/setup-deno@22d081ff2d3a40755e97629de92e3bcbfa7cf2ed # v2.0.5
+        with:
+          deno-version: v2.9.9
+      - name: Install pinned VaelJS
+        shell: bash
+        run: |
+          set -euo pipefail
+          version=v0.0.0-alpha.16
+          archive="vjs-${version}-linux-amd64.tar.gz"
+          base="https://github.com/neotales/vaeljs/releases/download/${version}"
+          curl --fail --location --silent --show-error "${base}/${archive}" -o "$RUNNER_TEMP/${archive}"
+          curl --fail --location --silent --show-error "${base}/SHA256SUMS.txt" -o "$RUNNER_TEMP/SHA256SUMS.txt"
+          (cd "$RUNNER_TEMP" && grep "  ${archive}$" SHA256SUMS.txt | sha256sum --check --strict)
+          mkdir -p "$RUNNER_TEMP/vjs"
+          tar -xzf "$RUNNER_TEMP/${archive}" -C "$RUNNER_TEMP/vjs"
+          echo "$RUNNER_TEMP/vjs" >> "$GITHUB_PATH"
+      - name: Download release plan
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-plan-${{ github.ref_name }}
+          path: .build
+      - name: Install and build
+        shell: bash
+        run: |
+          set -euo pipefail
+          vjs --version
+          npm ci
+          vjs build
+      - name: Publish in topology order (crypto, age, x509, then keepass)
+        shell: bash
+        run: vjs --node-globals eng/release-preflight.vts --publish --expect-plan .build/release-plan.json

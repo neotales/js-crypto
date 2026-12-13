@@ -1,6 +1,7 @@
 name: check
 on:
   push:
+    branches: ["**"]
   pull_request:
 permissions:
   contents: read
@@ -31,7 +32,9 @@ jobs:
       TEST_LANES: ${{ matrix.lane }}
       TEST_PACKAGES: ${{ matrix.packages }}
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 26.15.0
@@ -68,17 +71,21 @@ jobs:
           tar -xzf "$RUNNER_TEMP/${archive}" -C "$RUNNER_TEMP/vjs-lite"
           echo "$RUNNER_TEMP/vjs-lite" >> "$GITHUB_PATH"
       - name: Install dependencies and build
+        shell: bash
         run: |
           bun --version
           vjs --version
           npm ci
-          npm run build
+          vjs build
       - name: Run selected runtime matrix
-        run: bun run test:matrix
+        shell: bash
+        run: vjs test:matrix
   checks:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 26.15.0
@@ -100,22 +107,29 @@ jobs:
           tar -xzf "$RUNNER_TEMP/${archive}" -C "$RUNNER_TEMP/vjs"
           echo "$RUNNER_TEMP/vjs" >> "$GITHUB_PATH"
       - name: Install dependencies and build
+        shell: bash
         run: |
           vjs --version
           npm ci
-          npm run build
-      - name: Validate package manifests and imports
+          vjs build
+      - name: Validate package manifests, pins, and imports
+        shell: bash
         run: |
-          vjs eng/npm-imports.test.vts
-          vjs eng/check-packages.vts
+          vjs check:packages
+          vjs check:pins
+          vjs test eng/scripts/check-action-pins.test.vts
+          vjs test eng/release-preflight.test.vts
       - name: Check and test Deno sources
+        shell: bash
         run: |
-          deno check jsr/crypto/mod.ts jsr/age/mod.ts jsr/keepass/mod.ts jsr/x509/mod.ts
-          deno test jsr/
+          vjs test:types
+          vjs test:deno
       - name: Test Node consumers
-        run: node --test test/*.test.mjs
+        shell: bash
+        run: vjs test:node
       - name: Verify packed offline consumers
-        run: vjs eng/packed-consumer-smoke.vts
+        shell: bash
+        run: vjs check:pack
       - name: Verify generated npm files
         run: |
           if [[ -n "$(git status --porcelain -- npm)" ]]; then

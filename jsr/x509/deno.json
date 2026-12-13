@@ -1,6 +1,12 @@
 {
   "name": "@neotales/x509",
   "version": "0.0.0-alpha.0",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/neotales/js-crypto.git",
+    "directory": "jsr/x509"
+  },
   "exports": {
     ".": "./mod.ts",
     "./pem": "./pem.ts"
@@ -19,7 +25,10 @@
       "**/*.test.ts",
       "**/*_test.ts",
       "*.spec.ts",
-      "**/*.spec.ts"
+      "**/*.spec.ts",
+      "deno.lock",
+      "ende.json",
+      "ende.jsonc"
     ]
   }
 }

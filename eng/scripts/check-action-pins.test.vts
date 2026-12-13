@@ -1,0 +1,38 @@
+import assert from "vael:assert";
+import test, { run } from "vael:test";
+import { findPinViolations } from "./check-action-pins.vts";
+
+const sha = "3d3c42e5aac5ba805825da76410c181273ba90b1";
+
+test("accepts a SHA-pinned uses with a version comment", () => {
+  const text = `      - uses: actions/checkout@${sha} # v7.0.1\n`;
+  assert.strictEquals(findPinViolations(text, "w.yml").length, 0);
+});
+
+test("rejects a tag ref without a commit SHA", () => {
+  const violations = findPinViolations("- uses: actions/checkout@v4\n", "w.yml");
+  assert.strictEquals(violations.length, 1);
+  assert.strictEquals(violations[0]?.includes("40-character commit SHA"), true);
+});
+
+test("rejects a SHA pin without a version comment", () => {
+  const violations = findPinViolations(`- uses: actions/checkout@${sha}\n`, "w.yml");
+  assert.strictEquals(violations.length, 1);
+  assert.strictEquals(violations[0]?.includes("version comment"), true);
+});
+
+test("accepts a bare '# v1' style comment", () => {
+  const text = `- uses: dtolnay/rust-toolchain@${sha} # v1\n`;
+  assert.strictEquals(findPinViolations(text, "w.yml").length, 0);
+});
+
+test("ignores local actions", () => {
+  assert.strictEquals(findPinViolations("- uses: ./.github/actions/local\n", "w.yml").length, 0);
+});
+
+test("reports the line number and label", () => {
+  const violations = findPinViolations("jobs:\n  x:\n    - uses: actions/setup-node@v7\n", "ci.yml");
+  assert.strictEquals(violations[0]?.startsWith("ci.yml:3:"), true);
+});
+
+if ((import.meta as { main?: boolean }).main) await run();

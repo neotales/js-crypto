@@ -1,7 +1,42 @@
 // Bun-hosted runtime matrix launcher. Runtime suites are bundled as browser IIFEs
 // so legacy engines need neither modules nor top-level await.
-import { mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+
+// Resolve a `@neotales/<pkg>[/<subpath>]` specifier to its JSR source file,
+// honouring the subpath export map instead of collapsing every subpath onto
+// `<pkg>/mod.ts` (the previous bundle plugin dropped subpaths entirely).
+function resolveWorkspaceSpecifier(specifier: string): string {
+  const parts = specifier.split("/");
+  const pkg = parts[1];
+  const subpath = parts.slice(2).join("/");
+  const pkgDir = join(root, `jsr/${pkg}`);
+  if (!subpath) return join(pkgDir, "mod.ts");
+  const manifestPath = join(pkgDir, "deno.json");
+  if (existsSync(manifestPath)) {
+    const manifest = JSON.parse(readFileSync(manifestPath, "utf8")) as { exports?: unknown };
+    const exportsMap = manifest.exports;
+    if (typeof exportsMap === "string") return join(pkgDir, exportsMap);
+    if (exportsMap && typeof exportsMap === "object") {
+      const target = (exportsMap as Record<string, unknown>)[`./${subpath}`] ??
+        (exportsMap as Record<string, unknown>)[subpath];
+      if (typeof target === "string") return join(pkgDir, target);
+      if (target && typeof target === "object") {
+        const inner = (target as Record<string, unknown>).import ?? (target as Record<string, unknown>).default;
+        if (typeof inner === "string") return join(pkgDir, inner);
+      }
+    }
+  }
+  const candidate = join(pkgDir, `${subpath}.ts`);
+  if (existsSync(candidate)) return candidate;
+  return join(pkgDir, subpath);
+}
+const workspacePlugin = {
+  name: "workspace",
+  setup(b: { onResolve: (opts: { filter: RegExp }, cb: (args: { path: string }) => { path: string }) => void }) {
+    b.onResolve({ filter: /^@neotales\// }, ({ path }) => ({ path: resolveWorkspaceSpecifier(path) }));
+  },
+};
 
 const lane = Bun.argv[2] ?? "";
 const valid = ["bun", "async", "node", "deno", "ende", "workerd", "quickjs", "txiki", "clearscript", "jerry", "chromium", "firefox", "webkit", "vaeljs", "vaeljs-native", "vaeljs-lite", "vaeljs-lite-native"];
@@ -50,7 +85,7 @@ if (failures) throw Error(`${failures}/${packages.length} selected crypto suites
 
 async function iife(entry: string, name: string): Promise<string> {
   const dest = join(out, `${name}.iife.js`);
-  const result = await Bun.build({ entrypoints: [entry], outfile: dest, format: "iife", target: "browser", packages: "bundle" });
+  const result = await Bun.build({ entrypoints: [entry], outfile: dest, format: "iife", target: "browser", packages: "bundle", plugins: [workspacePlugin] });
   if (!result.success) throw Error(result.logs.map(x => x.message).join("\n"));
   const prelude = lane === "jerry" ? 'var console={log:print,error:print,warn:print,info:print};\n' : "";
   await Bun.write(dest, prelude + await result.outputs[0]!.text());
@@ -59,7 +94,7 @@ async function iife(entry: string, name: string): Promise<string> {
 }
 async function bundle(entry: string, format: "esm", target: "node", name: string): Promise<string> {
   const dest = join(out, `${name}.mjs`);
-  const result = await Bun.build({ entrypoints: [entry], outfile: dest, format, target, packages: "bundle", plugins: [{ name: "workspace", setup(b) { b.onResolve({ filter: /^@neotales\// }, ({ path }) => { const pkg = path.split("/")[1]; return { path: join(root, `jsr/${pkg}/mod.ts`) }; }); } }] });
+  const result = await Bun.build({ entrypoints: [entry], outfile: dest, format, target, packages: "bundle", plugins: [workspacePlugin] });
   if (!result.success) throw Error(result.logs.map(x => x.message).join("\n"));
   await Bun.write(dest, result.outputs[0]!);
   return dest;

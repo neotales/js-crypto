@@ -1,0 +1,70 @@
+{
+  "name": "@neotales/js-crypto",
+  "tasks": {
+    "build": {
+      "command": "vjs eng/build.vts && npx tsc -p tsconfig.build.json",
+      "description": "Generate npm package metadata and compile JSR sources to npm/"
+    },
+    "check:packages": {
+      "command": "vjs eng/npm-imports.test.vts && vjs eng/check-packages.vts",
+      "description": "Validate JSR/npm manifests, uniform version, license, repository, engines, and publish exclusions"
+    },
+    "check:pack": {
+      "command": "vjs eng/packed-consumer-smoke.vts",
+      "description": "Pack npm tarballs and test offline Node + strict tsc consumers"
+    },
+    "check:pins": {
+      "command": "vjs --node-globals eng/scripts/check-action-pins.vts",
+      "description": "Verify GitHub Action commit SHA pins with version comments"
+    },
+    "test:types": {
+      "command": "deno check jsr/crypto/mod.ts jsr/age/mod.ts jsr/keepass/mod.ts jsr/x509/mod.ts",
+      "description": "Typecheck all four JSR packages"
+    },
+    "test:deno": {
+      "command": "deno test jsr/",
+      "description": "Run Deno JSR unit suites"
+    },
+    "test:node": {
+      "command": "node --test test/*.test.mjs",
+      "description": "Run Node consumer regression tests"
+    },
+    "test:bun": {
+      "command": "bun eng/runtime-lane.ts bun",
+      "description": "Run runtime suites on Bun"
+    },
+    "test:vaeljs": {
+      "command": "bun eng/runtime-lane.ts vaeljs",
+      "description": "Run runtime suites on VaelJS compatibility profile"
+    },
+    "test:vaeljs-native": {
+      "command": "bun eng/runtime-lane.ts vaeljs-native crypto/crypto crypto/age crypto/x509",
+      "description": "Run runtime suites on VaelJS native profile (keepass excluded, matching check.yml matrix)"
+    },
+    "test:vaeljs-lite": {
+      "command": "bun eng/runtime-lane.ts vaeljs-lite",
+      "description": "Run runtime suites on VaelJS Lite compatibility profile"
+    },
+    "test:vaeljs-lite-native": {
+      "command": "bun eng/runtime-lane.ts vaeljs-lite-native crypto/crypto crypto/age crypto/x509",
+      "description": "Run runtime suites on VaelJS Lite native profile (keepass excluded, matching check.yml matrix)"
+    },
+    "test:matrix": {
+      "command": "vjs eng/scripts/test-matrix.vts",
+      "description": "Run cross-runtime crypto matrix"
+    },
+    "release:preflight": {
+      "command": "vjs --node-globals eng/release-preflight.vts --preflight --skip-registry",
+      "description": "Offline dry-run: packaging, version alignment, export graph, deno/npm pack guards (registry skipped)"
+    },
+    "release:notes": {
+      "command": "vjs --node-globals eng/release-notes.vts --allow-missing-tag",
+      "description": "Preview release notes from git history"
+    },
+    "check": {
+      "description": "Run core js-crypto validation gates",
+      "dependencies": ["build", "check:packages", "check:pins", "test:types", "test:deno", "test:node", "check:pack"],
+      "command": "echo 'js-crypto checks passed'"
+    }
+  }
+}

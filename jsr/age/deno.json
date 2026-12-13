@@ -1,6 +1,12 @@
 {
   "name": "@neotales/age",
   "version": "0.0.0-alpha.0",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/neotales/js-crypto.git",
+    "directory": "jsr/age"
+  },
   "exports": "./mod.ts",
   "imports": {
     "age-encryption": "npm:age-encryption@0.3.1",
@@ -22,7 +28,9 @@
       "*.spec.ts",
       "**/*.spec.ts",
       "cli-interop.ts",
-      "deno.lock"
+      "deno.lock",
+      "ende.json",
+      "ende.jsonc"
     ]
   }
 }

@@ -2,6 +2,15 @@
   "name": "@neotales/age",
   "version": "0.0.0-alpha.0",
   "description": "age v1 encryption helpers for Neotales",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/neotales/js-crypto.git",
+    "directory": "npm/age"
+  },
+  "engines": {
+    "node": ">=22"
+  },
   "type": "module",
   "module": "./mod.js",
   "types": "./mod.d.ts",

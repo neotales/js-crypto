@@ -2,6 +2,11 @@
   "name": "@neotales/keepass",
   "version": "0.0.0-alpha.0",
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/neotales/js-crypto.git",
+    "directory": "jsr/keepass"
+  },
   "exports": "./mod.ts",
   "publish": {
     "exclude": [
@@ -11,7 +16,10 @@
       "**/*_test.ts",
       "*.spec.ts",
       "**/*.spec.ts",
-      "**/*.node.mjs"
+      "**/*.node.mjs",
+      "deno.lock",
+      "ende.json",
+      "ende.jsonc"
     ]
   }
 }

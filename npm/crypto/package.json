@@ -2,6 +2,15 @@
   "name": "@neotales/crypto",
   "version": "0.0.0-alpha.0",
   "description": "Cryptographic primitives for Neotales",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/neotales/js-crypto.git",
+    "directory": "npm/crypto"
+  },
+  "engines": {
+    "node": ">=22"
+  },
   "type": "module",
   "module": "./mod.js",
   "types": "./mod.d.ts",

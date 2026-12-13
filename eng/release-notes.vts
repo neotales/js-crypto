@@ -1,0 +1,274 @@
+import { cmd } from "vael:exec";
+import { get } from "vael:env";
+import { cwd, ensureDirSync, isfileSync, readTextFileSync, writeTextFileSync } from "vael:fs";
+import { dirname } from "vael:path";
+
+// Release notes for @neotales/js-crypto (release-readiness-spec.md §3.3).
+// Walks first-parent history back to the nearest previous bare SemVer tag
+// (CalVer v2026.* and archive/* tags are deliberately skipped), groups
+// conventional commits, and emits Markdown. Never creates a GitHub Release.
+// Flags: --allow-missing-tag, --plan <release-plan.json>, --output <path>,
+// --tag <vX.Y.Z>, --baseline <tag>. Env fallbacks: RELEASE_TAG,
+// GITHUB_REF_NAME, GITHUB_STEP_SUMMARY.
+
+export const BARE_TAG_RE = /^v(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-(alpha|beta|rc)\.(0|[1-9]\d*))?$/;
+
+export function sanitizeSubject(text: string): string {
+  return text
+    .replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, "")
+    .replace(/[\u0000-\u001f\u007f]/g, " ")
+    .replace(/([\\`*_{}[\]()#+\-.!<>|])/g, "\\$1")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+export interface ConventionalCommit {
+  type: string;
+  scope: string | null;
+  breaking: boolean;
+  description: string;
+}
+
+const TYPES = ["feat", "fix", "perf", "refactor", "docs", "test", "build", "ci", "chore", "revert"] as const;
+
+export function parseConventional(subject: string, body = ""): ConventionalCommit {
+  const match = /^([a-z]+)(\(([^)]*)\))?(!)?:\s*(.+)$/.exec(subject.trim());
+  const breaking = !!match?.[4] || /^BREAKING[ -]CHANGE:/m.test(body);
+  if (!match) return { type: "other", scope: null, breaking, description: subject.trim() };
+  const type = (TYPES as readonly string[]).includes(match[1] as string) ? (match[1] as string) : "other";
+  return { type, scope: match[3] ?? null, breaking, description: match[5] ?? subject.trim() };
+}
+
+export interface RawCommit {
+  hash: string;
+  subject: string;
+  body: string;
+}
+
+export function groupCommits(commits: readonly RawCommit[]): { breaking: ConventionalCommit[]; groups: Map<string, ConventionalCommit[]> } {
+  const groups = new Map<string, ConventionalCommit[]>();
+  const breaking: ConventionalCommit[] = [];
+  for (const commit of commits) {
+    const parsed = parseConventional(commit.subject, commit.body);
+    const clean: ConventionalCommit = { ...parsed, description: sanitizeSubject(parsed.description), scope: parsed.scope ? sanitizeSubject(parsed.scope) : null };
+    if (clean.breaking) breaking.push(clean);
+    const list = groups.get(clean.type) ?? [];
+    list.push(clean);
+    groups.set(clean.type, list);
+  }
+  return { breaking, groups };
+}
+
+export function nearestPreviousBareTag(tags: readonly string[], currentTag: string | null): string | null {
+  const bare = tags.filter((t) => BARE_TAG_RE.test(t) && t !== currentTag);
+  // `git tag --merged` ordering is not distance-based; callers pass tags
+  // pre-sorted by ancestry distance. For a plain list, prefer the highest
+  // SemVer below the current tag as a deterministic fallback.
+  if (!bare.length) return null;
+  const current = currentTag ? currentTag.slice(1) : null;
+  const below = current ? bare.filter((t) => t.slice(1) < current) : bare;
+  const pool = below.length ? below : bare;
+  return [...pool].sort((a, b) => {
+    const pa = a.slice(1).split(/[-.]/).map((x) => (/^\d+$/.test(x) ? Number(x) : x));
+    const pb = b.slice(1).split(/[-.]/).map((x) => (/^\d+$/.test(x) ? Number(x) : x));
+    for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
+      const va = pa[i] ?? "";
+      const vb = pb[i] ?? "";
+      if (va === vb) continue;
+      if (typeof va === "number" && typeof vb === "number") return vb - va;
+      return String(vb).localeCompare(String(va));
+    }
+    return 0;
+  })[0] ?? null;
+}
+
+export interface NotesOptions {
+  allowMissingTag: boolean;
+  plan?: string;
+  output?: string;
+  tag?: string;
+  baseline?: string;
+}
+
+export function parseArgs(argv: readonly string[], env: (key: string) => string | undefined = get): NotesOptions {
+  const opts: NotesOptions = { allowMissingTag: false };
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i] ?? "";
+    if (arg === "--allow-missing-tag") opts.allowMissingTag = true;
+    else if (arg === "--plan") opts.plan = argv[++i];
+    else if (arg === "--output") opts.output = argv[++i];
+    else if (arg === "--tag") opts.tag = argv[++i];
+    else if (arg === "--baseline") opts.baseline = argv[++i];
+    else if (arg.startsWith("--plan=")) opts.plan = arg.slice("--plan=".length);
+    else if (arg.startsWith("--output=")) opts.output = arg.slice("--output=".length);
+    else if (arg.startsWith("--tag=")) opts.tag = arg.slice("--tag=".length);
+    else if (arg.startsWith("--baseline=")) opts.baseline = arg.slice("--baseline=".length);
+    else throw new Error(`unknown argument '${arg}'`);
+  }
+  opts.tag ??= env("RELEASE_TAG") ?? env("GITHUB_REF_NAME");
+  return opts;
+}
+
+async function git(args: string[], cwdDir: string): Promise<string> {
+  const out = await cmd("git", args).cwd(cwdDir).timeout(120_000).maxOutputBytes(8_000_000).output();
+  if (!out.success) throw new Error(`git ${args.join(" ")} failed (exit ${out.code}): ${out.errorText().trim()}`);
+  return out.text();
+}
+
+async function collectCommits(root: string, baseline: string | null, currentTag: string | null): Promise<RawCommit[]> {
+  const range = baseline ? `${baseline}..HEAD` : "HEAD";
+  const raw = await git(["log", "--first-parent", `--pretty=format:%H%x09%s%x09%b%x1e`, range], root);
+  const commits: RawCommit[] = [];
+  for (const record of raw.split("\x1e")) {
+    const trimmed = record.replace(/^\n/, "");
+    if (!trimmed.trim()) continue;
+    const [hash = "", subject = "", body = ""] = trimmed.split("\t");
+    if (currentTag) {
+      // Exclude the release-tag boundary commit's own tag decoration; subjects
+      // themselves are kept (the tag commit is the release commit).
+    }
+    commits.push({ hash: hash.trim(), subject: subject.trim(), body: body.trim() });
+  }
+  return commits;
+}
+
+interface PlanPackageRow {
+  name: string;
+  version: string;
+  jsrAction: string;
+  npmAction: string;
+}
+
+export function renderNotes(input: {
+  tag: string | null;
+  version: string | null;
+  baseline: string | null;
+  baselineNote: string;
+  commits: readonly RawCommit[];
+  plan: PlanPackageRow[] | null;
+}): string {
+  const { breaking, groups } = groupCommits(input.commits);
+  const lines: string[] = [];
+  lines.push(`# ${input.tag ?? `unreleased (${input.version ?? "unknown version"})`}`);
+  lines.push("");
+  lines.push(`Baseline: ${input.baselineNote}`);
+  lines.push("");
+  if (breaking.length) {
+    lines.push("## Breaking changes");
+    lines.push("");
+    for (const commit of breaking) {
+      lines.push(`- **${commit.type}${commit.scope ? `(${commit.scope})` : ""}:** ${commit.description}`);
+    }
+    lines.push("");
+  }
+  const order = ["feat", "fix", "perf", "refactor", "docs", "test", "build", "ci", "chore", "revert", "other"];
+  const headings: Record<string, string> = {
+    feat: "Features",
+    fix: "Bug fixes",
+    perf: "Performance",
+    refactor: "Refactoring",
+    docs: "Documentation",
+    test: "Tests",
+    build: "Build",
+    ci: "CI",
+    chore: "Chore",
+    revert: "Reverts",
+    other: "Other",
+  };
+  for (const type of order) {
+    const list = groups.get(type);
+    if (!list?.length) continue;
+    lines.push(`## ${headings[type] ?? type}`);
+    lines.push("");
+    for (const commit of list) {
+      lines.push(`- ${commit.scope ? `**${commit.scope}:** ` : ""}${commit.description}${commit.breaking ? " **(breaking)**" : ""}`);
+    }
+    lines.push("");
+  }
+  if (!input.commits.length) {
+    lines.push("_No commits since the baseline._");
+    lines.push("");
+  }
+  if (input.plan) {
+    lines.push("## Package actions");
+    lines.push("");
+    lines.push("| Package | Version | JSR | npm |");
+    lines.push("| --- | --- | --- | --- |");
+    for (const row of input.plan) {
+      const note = row.jsrAction === "skip-existing" ? " (skip-existing content is unverified)" : "";
+      lines.push(`| ${row.name} | ${row.version} | ${row.jsrAction}${note} | ${row.npmAction} |`);
+    }
+    lines.push("");
+  }
+  lines.push("---");
+  lines.push("");
+  lines.push("Unaudited: this release has not had an independent security audit. See `SECURITY.md`.");
+  lines.push("");
+  return lines.join("\n");
+}
+
+async function main(): Promise<void> {
+  const argv = ((globalThis as { process?: { argv?: string[] } }).process?.argv ?? []).slice(2);
+  const opts = parseArgs(argv);
+  const root = cwd();
+
+  let tag = opts.tag ?? null;
+  if (!tag) {
+    const describe = await cmd("git", ["describe", "--tags", "--abbrev=0", "HEAD"]).cwd(root).timeout(60_000).output();
+    if (describe.success && BARE_TAG_RE.test(describe.text().trim())) tag = describe.text().trim();
+  }
+  if (!tag && !opts.allowMissingTag) {
+    throw new Error("no bare SemVer tag at HEAD; pass --allow-missing-tag (or --tag) for a first-release preview");
+  }
+  if (tag && !BARE_TAG_RE.test(tag)) throw new Error(`tag '${tag}' is not a strict bare SemVer tag`);
+
+  let baseline = opts.baseline ?? null;
+  let baselineNote: string;
+  const allTags = (await git(["tag", "--list"], root)).split(/\r?\n/).map((t) => t.trim()).filter(Boolean);
+  if (!baseline) {
+    // Nearest ancestor tag by rev-list distance (skips CalVer/archive tags).
+    const merged = allTags.filter((t) => BARE_TAG_RE.test(t) && t !== tag);
+    let best: string | null = null;
+    let bestDistance = Infinity;
+    for (const candidate of merged) {
+      const anc = await cmd("git", ["merge-base", "--is-ancestor", candidate, "HEAD"]).cwd(root).timeout(60_000).output();
+      if (!anc.success) continue;
+      const count = Number((await git(["rev-list", "--count", `${candidate}..HEAD`], root)).trim());
+      if (Number.isSafeInteger(count) && count < bestDistance) {
+        bestDistance = count;
+        best = candidate;
+      }
+    }
+    baseline = best;
+  }
+  if (baseline) baselineNote = `commits since ${baseline} (nearest previous bare SemVer tag)`;
+  else baselineNote = "repository root (first bare SemVer release; no previous bare SemVer tag exists)";
+
+  const commits = await collectCommits(root, baseline, tag);
+
+  let plan: PlanPackageRow[] | null = null;
+  const planPath = opts.plan ?? ".build/release-plan.json";
+  if (isfileSync(planPath)) {
+    const parsed = JSON.parse(readTextFileSync(planPath)) as { packages?: PlanPackageRow[] };
+    plan = parsed.packages ?? null;
+  }
+
+  const version = tag ? tag.slice(1) : plan?.[0]?.version ?? null;
+  const notes = renderNotes({ tag, version, baseline, baselineNote, commits, plan });
+
+  if (opts.output) {
+    ensureDirSync(dirname(opts.output));
+    writeTextFileSync(opts.output, notes);
+  } else {
+    console.log(notes);
+  }
+  const summary = get("GITHUB_STEP_SUMMARY");
+  if (summary) {
+    const prior = isfileSync(summary) ? readTextFileSync(summary) : "";
+    ensureDirSync(dirname(summary));
+    writeTextFileSync(summary, prior.endsWith("\n") || !prior ? `${prior}${notes}` : `${prior}\n${notes}`);
+  }
+  console.log(`release notes: ${commits.length} commit(s), baseline ${baseline ?? "(root)"} -> ${tag ?? "(untagged)"}`);
+}
+
+if ((import.meta as { main?: boolean }).main) await main();

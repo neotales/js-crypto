@@ -2,7 +2,13 @@ import { readTextFileSync } from "vael:fs";
 import { packageDependencies } from "./npm-imports.ts";
 
 const areas = ["crypto", "age", "keepass", "x509"] as const;
-const expectedVersion = "0.0.0-alpha.0";
+const REPO_URL = "git+https://github.com/neotales/js-crypto.git";
+// Bare SemVer with optional alpha/beta/rc prerelease only (no build metadata,
+// no leading zeroes) — the same strict shape release tags must use.
+const SEMVER_RE = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-(alpha|beta|rc)\.(0|[1-9]\d*))?$/;
+export function isValidFamilyVersion(version: string): boolean {
+  return SEMVER_RE.test(version);
+}
 const supplementalDocs: Record<string, string[]> = {
   crypto: [],
   age: ["SEEK.md"],
@@ -14,6 +20,8 @@ const sources = Object.fromEntries(
 ) as Record<(typeof areas)[number], {
   name: string;
   version: string;
+  license?: string;
+  repository?: { type?: string; url?: string; directory?: string };
   imports?: Record<string, string>;
   exports?: unknown;
   publish?: { exclude?: string[] };
@@ -21,12 +29,27 @@ const sources = Object.fromEntries(
 const localSiblings = Object.fromEntries(
   Object.values(sources).map((source) => [source.name, source.version]),
 );
+// Uniform valid SemVer across all four JSR manifests (npm twins checked per
+// package below against the same shared version).
+const familyVersions = Object.values(sources).map((source) => source.version);
+for (const version of familyVersions) {
+  if (!isValidFamilyVersion(version)) {
+    throw new Error(`JSR manifest version '${version}' is not a valid bare SemVer (alpha/beta/rc prerelease only)`);
+  }
+}
+const expectedVersion = familyVersions[0];
+if (familyVersions.some((version) => version !== expectedVersion)) {
+  throw new Error(`JSR manifest versions are not uniform: ${familyVersions.join(", ")}`);
+}
 
 for (const area of areas) {
   const source = sources[area];
   const twin = JSON.parse(readTextFileSync(`npm/${area}/package.json`)) as {
     name: string;
     version: string;
+    license?: string;
+    repository?: { type?: string; url?: string; directory?: string };
+    engines?: { node?: string };
     types?: string;
     module?: string;
     exports?: unknown;
@@ -36,8 +59,26 @@ for (const area of areas) {
   if (source.name !== `@neotales/${area}` || twin.name !== source.name) {
     throw new Error(`${area}: package names do not match`);
   }
-  if (source.version !== expectedVersion || twin.version !== expectedVersion) {
-    throw new Error(`${area}: expected both versions to be ${expectedVersion}`);
+  if (!isValidFamilyVersion(twin.version) || twin.version !== expectedVersion) {
+    throw new Error(`${area}: expected JSR and npm versions to both be the uniform family version ${expectedVersion}, got JSR=${source.version} npm=${twin.version}`);
+  }
+  if (source.license !== "MIT" || twin.license !== "MIT") {
+    throw new Error(`${area}: JSR and npm manifests must both declare "license": "MIT"`);
+  }
+  if (
+    source.repository?.type !== "git" || source.repository?.url !== REPO_URL ||
+    source.repository?.directory !== `jsr/${area}`
+  ) {
+    throw new Error(`${area}: JSR repository must be git+https://github.com/neotales/js-crypto.git with directory jsr/${area}`);
+  }
+  if (
+    twin.repository?.type !== "git" || twin.repository?.url !== REPO_URL ||
+    twin.repository?.directory !== `npm/${area}`
+  ) {
+    throw new Error(`${area}: npm repository must be git+https://github.com/neotales/js-crypto.git with directory npm/${area}`);
+  }
+  if (twin.engines?.node !== ">=22") {
+    throw new Error(`${area}: npm engines.node must be ">=22"`);
   }
   if (!source.exports || twin.types !== "./mod.d.ts" || twin.module !== "./mod.js" || !twin.exports) {
     throw new Error(`${area}: unexpected module entrypoint convention`);
@@ -56,7 +97,7 @@ for (const area of areas) {
     }
   }
   const excluded = new Set(source.publish?.exclude ?? []);
-  for (const pattern of ["*.test.ts", "*_test.ts", "**/*.test.ts", "**/*_test.ts"]) {
+  for (const pattern of ["*.test.ts", "*_test.ts", "**/*.test.ts", "**/*_test.ts", "deno.lock", "ende.json", "ende.jsonc"]) {
     if (!excluded.has(pattern)) {
       throw new Error(`${area}: JSR publish must exclude test pattern ${pattern}`);
     }
@@ -105,4 +146,4 @@ for (const area of areas) {
     }
   }
 }
-console.log("All four package manifests, npm dependencies, and module entrypoints are consistent.");
+console.log(`All four package manifests are uniform at ${expectedVersion} (license, repository, engines, publish exclusions verified); npm dependencies and module entrypoints are consistent.`);
