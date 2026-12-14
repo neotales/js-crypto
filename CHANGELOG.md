@@ -114,9 +114,12 @@ Measured smoke-test snapshot (not a blanket support guarantee):
   packages and four profiles (`vaeljs`, `vaeljs-native`, `vaeljs-lite`,
   `vaeljs-lite-native`), plus an independent public-package HOTP/TOTP probe
   (16/16 assertions).
-- **QuickJS 4/4, ClearScript 4/4, workerd 4/4.** ClearScript's first cold run
-  can exceed the default lane timeout; the suite passes with a longer
-  `TEST_TIMEOUT_MS`.
+- **QuickJS 4/4, workerd 4/4.**
+- **ClearScript support retired.** The ClearScript host, `test:clearscript`
+  script, and `clearscript` matrix lane were removed because upcoming VaelJS
+  .NET support replaces ClearScript as the .NET JavaScript embedding path.
+  Pure-JS fallbacks relied on by QuickJS-ng, JerryScript, and other minimal
+  embedded JS engines are unchanged.
 - **Bun, Node (`>= 22`), Deno:** full JSR/Node consumer suites and the packed
   offline-consumer gate.
 - Browser (Chromium/Firefox via Playwright), Ende, and txiki lanes also run in

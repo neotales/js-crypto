@@ -3,7 +3,7 @@
  *
  * `TextEncoder`/`TextDecoder` are resolved lazily on first use (never at
  * module top level) and fall back to strict pure-JS implementations when the
- * host lacks them (QuickJS, ClearScript, JerryScript-class engines).
+ * host lacks them (QuickJS-ng, JerryScript, and other minimal embedded JS engines).
  * Wire formats are unchanged: UTF-8 encoding is deterministic and Base64 is
  * canonical RFC 4648 with padding.
  */

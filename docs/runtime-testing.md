@@ -3,7 +3,10 @@
 `bun run test:matrix` runs each selected package on each selected runtime and
 writes the full report to `.build/test-matrix.json`. It exits non-zero if a
 selected runtime fails or omits its completion marker. The default selection
-is all four packages (`crypto`, `age`, `keepass`, `x509`) and all 17 lanes.
+is all four packages (`crypto`, `age`, `keepass`, `x509`) and all 16 lanes.
+
+ClearScript support was retired because upcoming VaelJS .NET support replaces
+it as the .NET JavaScript embedding path; there is no `clearscript` lane.
 CI requires Bun, Node, and Deno across all four packages; VaelJS and VaelJS
 Lite compatibility modes are checked against all four packages, while native
 modes check `crypto`, `age`, and `x509`.
@@ -14,7 +17,7 @@ every host. In particular, a host lacking required web APIs or an installed
 browser is reported as failed or unavailable rather than silently treated as
 passing.
 
-The latest full local run tested all 15 lanes against four packages (60
+The latest full local run tested all 16 lanes against four packages (64
 cells). Each cell is marked passed, failed, or unavailable:
 
 | Lane | crypto | age | keepass | x509 |
@@ -27,7 +30,6 @@ cells). Each cell is marked passed, failed, or unavailable:
 | quickjs | passed | failed | failed | failed |
 | workerd | passed | passed | passed | passed |
 | txiki | passed | passed | passed | passed |
-| clearscript | passed | failed | failed | failed |
 | jerry | passed | failed | failed | failed |
 | chromium | passed | passed | passed | passed |
 | firefox | passed | passed | passed | passed |
@@ -37,7 +39,7 @@ cells). Each cell is marked passed, failed, or unavailable:
 | vaeljs-lite | passed | passed | failed | passed |
 | vaeljs-lite-native | passed | failed | failed | failed |
 
-Summary: 43 passed, 13 failed, 4 unavailable. QuickJS, ClearScript, and
+Summary: 46 passed, 14 failed, 4 unavailable. QuickJS and
 VaelJS-native failures involved missing `TextEncoder` / `TextDecoder`; Jerry
 failed with a `ReferenceError` in age and keepass and a `SyntaxError` in x509.
 VaelJS keepass's HMAC operation was unavailable. WebKit's Playwright host

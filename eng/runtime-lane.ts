@@ -39,7 +39,7 @@ const workspacePlugin = {
 };
 
 const lane = Bun.argv[2] ?? "";
-const valid = ["bun", "async", "node", "deno", "ende", "workerd", "quickjs", "txiki", "clearscript", "jerry", "chromium", "firefox", "webkit", "vaeljs", "vaeljs-native", "vaeljs-lite", "vaeljs-lite-native"];
+const valid = ["bun", "async", "node", "deno", "ende", "workerd", "quickjs", "txiki", "jerry", "chromium", "firefox", "webkit", "vaeljs", "vaeljs-native", "vaeljs-lite", "vaeljs-lite-native"];
 if (!valid.includes(lane)) throw new Error(`usage: bun eng/runtime-lane.ts <${valid.join("|")}> [crypto/<package> ...]`);
 const requested = Bun.argv.slice(3).filter((x) => x !== "--");
 if (requested.some((x) => !/^crypto\/(crypto|age|keepass|x509)$/.test(x))) throw new Error("selection must be crypto/<package>");
@@ -56,7 +56,7 @@ for (const name of packages) {
     writeFileSync(entry, lane === "async"
       ? `import { run } from ${JSON.stringify(test)};\nrun().then(first => Promise.resolve().then(() => run()).then(second => { if (!Number.isSafeInteger(first) || first <= 0 || second !== first) throw Error("async scheduling assertion count mismatch"); console.log("PASS crypto/${name} assertions=" + second); })).catch(e => { console.error(e); throw e; });\n`
       : `import { run } from ${JSON.stringify(test)};\nrun().then(n => { if (!Number.isSafeInteger(n) || n <= 0) throw Error("assertions must be positive"); console.log("PASS crypto/${name} assertions=" + n); }).catch(e => { console.error(e); throw e; });\n`);
-    const browser = ["ende", "quickjs", "txiki", "jerry", "clearscript", "vaeljs", "vaeljs-native", "vaeljs-lite", "vaeljs-lite-native"].includes(lane);
+    const browser = ["ende", "quickjs", "txiki", "jerry", "vaeljs", "vaeljs-native", "vaeljs-lite", "vaeljs-lite-native"].includes(lane);
     const file = browser ? await iife(entry, name) : entry;
     let command: string[];
     if (lane === "bun" || lane === "async") command = [which("bun"), file];
@@ -66,7 +66,6 @@ for (const name of packages) {
     else if (lane === "quickjs") command = [which("qjs-linux-x86_64", "qjs"), "--std", file];
     else if (lane === "txiki") command = [which("tjs"), "run", file];
     else if (lane === "jerry") command = [which("jerry"), file];
-    else if (lane === "clearscript") command = [which("dotnet"), "run", "--project", join(import.meta.dir, "clearscript/ClearScriptHost.csproj"), "-c", "Release", "--", file];
     else if (lane.startsWith("vaeljs")) {
       const lite = lane.startsWith("vaeljs-lite");
       const native = lane.endsWith("-native");

@@ -62,9 +62,10 @@ generated `npm/*/mod.js` or `mod.d.ts`.
 Runtime compatibility smoke-test lanes, supported scopes, and selection
 commands are documented in [docs/runtime-testing.md](docs/runtime-testing.md).
 VaelJS and VaelJS Lite `v0.0.0-alpha.16` passed all 16 package/profile lanes;
-QuickJS, ClearScript, and workerd passed 4/4, and Bun/Node/Deno run the full
-suites. These are measured smoke-test results, not blanket runtime support
-claims.
+QuickJS and workerd passed 4/4, and Bun/Node/Deno run the full suites. These
+are measured smoke-test results, not blanket runtime support claims.
+ClearScript support was retired because upcoming VaelJS .NET support replaces
+it as the .NET JavaScript embedding path.
 
 Commands for opt-in Rust/.NET/OpenSSL/CLI interoperability profiles and their
 prerequisites are in [docs/interop.md](docs/interop.md). Encrypted KDBX
