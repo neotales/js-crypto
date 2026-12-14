@@ -389,7 +389,7 @@ export class ProtectedValue {
    * @param value Plaintext bytes.
    * @param options Optional disposal callback.
    * @returns Protected value.
-   * @throws {TypeError} If random generation or cipher initialization fails.
+   * @throws {Error} If the platform random generator fails.
    * @example
    * ```ts
    * import { ProtectedValue } from "@neotales/keepass";
