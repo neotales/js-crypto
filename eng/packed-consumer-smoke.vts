@@ -280,6 +280,9 @@ function expectedPackageDependencies(
     for (const match of source.matchAll(/["'](@neotales\/[^/"']+)["']/g)) {
       const dependency = match[1];
       if (!Object.hasOwn(sourcePackages, dependency)) continue;
+      // A package's own JSDoc examples import its public specifier; that is
+      // not a dependency on itself.
+      if (dependency === `@neotales/${area}`) continue;
       dependencies[dependency] = sourcePackages[dependency];
     }
   }

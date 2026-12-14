@@ -100,7 +100,10 @@ export class SshRecipient {
             }
             key = hkdf(sha256, tweaked, concat(ephemeral, curvePublic), ED_LABEL, 32);
             const body = chacha20poly1305(key, new Uint8Array(12)).encrypt(fileKey);
-            return [{ args: ["ssh-ed25519", fingerprint, ageBase64(ephemeral)], body }];
+            return [{
+                    args: ["ssh-ed25519", fingerprint, ageBase64(ephemeral)],
+                    body,
+                }];
         }
         finally {
             secret.fill(0);
@@ -114,7 +117,9 @@ export class SshRecipient {
 class WireReader {
     #offset = 0;
     bytes;
-    constructor(bytes) { this.bytes = bytes; }
+    constructor(bytes) {
+        this.bytes = bytes;
+    }
     get done() {
         return this.#offset === this.bytes.length;
     }
@@ -148,8 +153,9 @@ function edToMontgomery(key) {
     for (let i = 31; i >= 0; i--)
         y = (y << 8n) | BigInt(encoded[i]);
     const p = (1n << 255n) - 19n;
-    if (y >= p)
+    if (y >= p) {
         throw new AgeError("AGE_RECIPIENT", "SSH Ed25519 public key is non-canonical.");
+    }
     const y2 = y * y % p;
     const d = 37095705934669439343138083508754565189542113879843219016388785533085940283555n;
     const x2 = mod((y2 - 1n) * inv(mod(d * y2 + 1n, p), p), p);
@@ -224,7 +230,9 @@ function decodeBase64(value) {
         throw new AgeError("AGE_RECIPIENT", "SSH public key base64 is invalid.");
     }
 }
-function sshBase64(value) { return base64Encode(value); }
+function sshBase64(value) {
+    return base64Encode(value);
+}
 function ageBase64(value) {
     return sshBase64(value).replace(/=+$/, "");
 }

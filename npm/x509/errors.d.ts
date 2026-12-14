@@ -5,10 +5,34 @@ export type X509ErrorCode = "X509_FORMAT" | "X509_LIMIT" | "X509_UNSUPPORTED" | 
  * existing `instanceof TypeError` validation checks continue to hold.
  */
 export declare class X509Error extends TypeError {
+    /** Stable error code identifying the failure. */
     readonly code: X509ErrorCode;
+    /**
+     * Creates a domain error.
+     *
+     * @param code Stable error code.
+     * @param message Description of the failure.
+     * @param options Standard error options, including an optional cause.
+     * @example
+     * ```ts
+     * import { X509Error } from "@neotales/x509";
+     * const error = new X509Error("X509_FORMAT", "Invalid certificate");
+     * ```
+     */
     constructor(code: X509ErrorCode, message: string, options?: ErrorOptions);
 }
 /** PEM-specific error (code `PEM_*`). */
 export declare class PemError extends X509Error {
+    /**
+     * Creates a PEM format error.
+     *
+     * @param message Description of the failure.
+     * @param options Standard error options, including an optional cause.
+     * @example
+     * ```ts
+     * import { PemError } from "@neotales/x509";
+     * const error = new PemError("Invalid PEM");
+     * ```
+     */
     constructor(message: string, options?: ErrorOptions);
 }

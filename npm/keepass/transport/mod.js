@@ -1,7 +1,7 @@
 import { aesCbcDecrypt, aesCbcEncrypt, aesKdf, argon2Async, chacha20, sha256Sync, sha512Sync, wipeBytes, } from "@neotales/crypto";
 import { VariantDictionary } from "../variant_dictionary.js";
 import { KdbxHeaderError } from "../mod.js";
-import { authenticateHeader, compressPayload, decompressPayload, FramingError, extractOuterHeaderFields, parseInnerHeader, readHmacBlocks, serializeInnerHeader, serializeOuterHeader, verifyAuthenticatedHeader, writeHmacBlocks, } from "../framing/mod.js";
+import { authenticateHeader, compressPayload, decompressPayload, extractOuterHeaderFields, FramingError, parseInnerHeader, readHmacBlocks, serializeInnerHeader, serializeOuterHeader, verifyAuthenticatedHeader, writeHmacBlocks, } from "../framing/mod.js";
 import { KeePassError } from "../errors.js";
 import { DEFAULT_LIMITS, validateLimits, } from "../limits.js";
 import { createInnerStream } from "../inner_stream.js";
@@ -25,10 +25,14 @@ function copyBinaries(binaries) {
             if (binary === null || typeof binary !== "object" ||
                 !(binary.data instanceof Uint8Array) ||
                 typeof binary.protected !== "boolean" ||
-                binary.data.length > LIMIT - totalBytes)
+                binary.data.length > LIMIT - totalBytes) {
                 throw new KeePassError("resource_limit", "Attachment records exceed the size limit.");
+            }
             totalBytes += binary.data.length;
-            copies.push({ data: Uint8Array.from(binary.data), protected: binary.protected });
+            copies.push({
+                data: Uint8Array.from(binary.data),
+                protected: binary.protected,
+            });
         }
         return copies;
     }
@@ -48,7 +52,19 @@ function checkpoint(signal) {
     }
 }
 const streamContexts = new WeakMap();
-/** Runs protected-value work with a context-owned stream and disposes it on return. */
+/**
+ * Runs protected-value work with a context-owned stream and disposes it on return.
+ *
+ * @param context Live opaque stream context.
+ * @param operation Work performed with the stream.
+ * @returns The operation's result.
+ * @throws {KeePassError} If the context is unknown or disposed.
+ * @example
+ * ```ts
+ * import { InnerRandomStream } from "@neotales/keepass";
+ * const useStream = (stream: InnerRandomStream) => stream.dispose();
+ * ```
+ */
 export async function withInnerStream(context, operation) {
     const state = streamContexts.get(context);
     if (state === undefined) {
@@ -62,7 +78,19 @@ export async function withInnerStream(context, operation) {
         stream.dispose();
     }
 }
-/** Creates an opaque fresh-stream context for one encrypted save. */
+/**
+ * Creates an opaque fresh-stream context for one encrypted save.
+ *
+ * @param streamId Protected-value stream algorithm identifier.
+ * @returns Context owning a randomly generated key.
+ * @throws {KeePassError} If the random source returns an invalid buffer.
+ * @throws {TypeError} If the host random source rejects the request.
+ * @example
+ * ```ts
+ * import type { Kdbx4SaveSettings } from "@neotales/keepass";
+ * const streamId: Kdbx4SaveSettings["streamId"] = 2;
+ * ```
+ */
 export function createInnerStreamContext(streamId) {
     const context = Object.freeze({});
     streamContexts.set(context, {
@@ -71,7 +99,16 @@ export function createInnerStreamContext(streamId) {
     });
     return context;
 }
-/** Disposes key material owned by an opaque stream context. */
+/**
+ * Disposes key material owned by an opaque stream context.
+ *
+ * @param context Context to dispose; unknown or disposed contexts are ignored.
+ * @example
+ * ```ts
+ * import { Database } from "@neotales/keepass";
+ * new Database().dispose();
+ * ```
+ */
 export function disposeInnerStreamContext(context) {
     const state = streamContexts.get(context);
     if (state === undefined)
@@ -86,7 +123,24 @@ function randomBytes(length) {
     }
     return Uint8Array.from(bytes);
 }
-/** Seal synthetic XML bytes as an authenticated KDBX4 in-memory document. */
+/**
+ * Seals XML bytes as an authenticated KDBX4 in-memory document.
+ * XML and inner header together are limited to 64 MiB. Cancellation is
+ * cooperative between stages; an active cryptographic primitive may finish.
+ *
+ * @param xml XML payload bytes.
+ * @param options Composite key, settings, attachments and optional abort signal.
+ * @returns Authenticated encrypted KDBX bytes.
+ * @throws {KeePassError} For invalid arguments, resource limits, unsupported framing, or cancellation.
+ * @throws {CryptoError} If a cryptographic primitive fails.
+ * @throws {TypeError} If a host cryptographic or compression operation rejects its arguments.
+ * @throws {RangeError} If the host cannot allocate a required buffer.
+ * @example
+ * ```ts
+ * import { Database, saveDatabase } from "@neotales/keepass";
+ * const bytes = await saveDatabase(new Database(), new Uint8Array(32));
+ * ```
+ */
 export async function sealKdbx4(xml, options) {
     if (!(xml instanceof Uint8Array) || xml.length > LIMIT ||
         !(options?.compositeKey instanceof Uint8Array) ||
@@ -98,11 +152,10 @@ export async function sealKdbx4(xml, options) {
         (options.compression !== undefined && options.compression !== "none" &&
             options.compression !== "gzip") ||
         (options.version !== undefined && options.version !== "4.0" &&
-            options.version !== "4.1"))
+            options.version !== "4.1")) {
         throw new KeePassError("invalid_argument", "Unsupported KDBX save setting.");
-    const kdf = options.kdf === undefined
-        ? undefined
-        : { ...options.kdf };
+    }
+    const kdf = options.kdf === undefined ? undefined : { ...options.kdf };
     if (kdf !== undefined && kdf.kind !== "aes-kdf" &&
         kdf.kind !== "argon2d" && kdf.kind !== "argon2id") {
         throw new KeePassError("invalid_argument", "Unsupported KDF setting.");
@@ -192,7 +245,8 @@ async function sealKdbx4Owned(xml, options) {
                 parallelism > 16 ||
                 !Number.isSafeInteger(memoryKiB) || memoryKiB < 8 * parallelism ||
                 memoryKiB > 65_536 ||
-                !Number.isSafeInteger(iterations) || iterations < 1 || iterations > 100 ||
+                !Number.isSafeInteger(iterations) || iterations < 1 ||
+                iterations > 100 ||
                 memoryKiB * iterations > 16_777_216) {
                 throw new KeePassError("resource_limit", "Argon2id costs exceed the limit.");
             }
@@ -223,7 +277,9 @@ async function sealKdbx4Owned(xml, options) {
         if (options.innerStreamContext !== undefined && resumed === undefined) {
             throw new KeePassError("invalid_argument", "Unknown inner stream context.");
         }
-        const streamKey = resumed === undefined ? random(32) : Uint8Array.from(resumed.key);
+        const streamKey = resumed === undefined
+            ? random(32)
+            : Uint8Array.from(resumed.key);
         scratch.push(streamKey);
         if (!streamKey.length) {
             throw new KeePassError("invalid_argument", "Inner stream key is empty.");
@@ -292,7 +348,24 @@ async function sealKdbx4Owned(xml, options) {
             wipeBytes(bytes);
     }
 }
-/** Authenticate header and every payload block before decrypting or decompressing. */
+/**
+ * Authenticates the header and every payload block before decryption or decompression.
+ * Input and key are copied. Cancellation is cooperative between operations and
+ * blocks; an active cryptographic primitive may finish before abort is observed.
+ *
+ * @param input KDBX4 file bytes.
+ * @param options Composite key, resource ceilings, and optional abort signal.
+ * @returns Decrypted XML, attachments, stream context, and save settings.
+ * @throws {KeePassError} For malformed, truncated or unsupported input, resource limits, authentication failure, or cancellation.
+ * @throws {CryptoError} If a cryptographic primitive fails.
+ * @throws {TypeError} If a host cryptographic or compression operation rejects its arguments.
+ * @throws {RangeError} If the host cannot allocate a required buffer.
+ * @example
+ * ```ts
+ * import { openDatabase } from "@neotales/keepass";
+ * const open = (bytes: Uint8Array, key: Uint8Array) => openDatabase(bytes, key);
+ * ```
+ */
 export async function openKdbx4(input, options) {
     const maxBytes = options?.maxBytes ?? LIMIT;
     if (!(input instanceof Uint8Array) ||
@@ -376,7 +449,8 @@ async function openKdbx4Owned(input, options) {
         !(options?.compositeKey instanceof Uint8Array) ||
         input.length > inputMaximum ||
         options.compositeKey.length !== 32 ||
-        !Number.isSafeInteger(payloadMaximum) || payloadMaximum < 1 || payloadMaximum > LIMIT ||
+        !Number.isSafeInteger(payloadMaximum) || payloadMaximum < 1 ||
+        payloadMaximum > LIMIT ||
         !Number.isSafeInteger(maximum) || maximum < 1 ||
         (options.maxKdfRounds !== undefined &&
             (!Number.isSafeInteger(options.maxKdfRounds) ||
@@ -403,7 +477,8 @@ async function openKdbx4Owned(input, options) {
         throw new KeePassError("unsupported", "Unsupported KDF parameters.");
     }
     if (uuid.value.every((byte, i) => byte === uuidAes[i])) {
-        if (entries.length !== 3 || entries.some(({ key }) => !["$UUID", "S", "R"].includes(key)))
+        if (entries.length !== 3 ||
+            entries.some(({ key }) => !["$UUID", "S", "R"].includes(key)))
             throw new KeePassError("unsupported", "Unsupported AES-KDF parameters.");
         const salt = get("S"), iter = get("R");
         if (!salt || salt.type !== 0x42 || !iter || iter.type !== 0x05) {
@@ -435,7 +510,8 @@ async function openKdbx4Owned(input, options) {
         if (variant === undefined) {
             throw new KeePassError("unsupported", "Unsupported KDF.");
         }
-        if (entries.length !== 6 || entries.some(({ key }) => !["$UUID", "S", "M", "I", "P", "V"].includes(key)))
+        if (entries.length !== 6 ||
+            entries.some(({ key }) => !["$UUID", "S", "M", "I", "P", "V"].includes(key)))
             throw new KeePassError("unsupported", "Unsupported Argon2 parameters.");
         const salt = get("S"), mem = get("M"), iter = get("I"), lanes = get("P"), version = get("V");
         if (!salt || salt.type !== 0x42 || !mem || mem.type !== 0x05 || !iter ||

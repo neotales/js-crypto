@@ -49,7 +49,17 @@ function lazyDecoder() {
     }
     return decoderSingleton;
 }
-/** Encode a string as UTF-8. Pure-JS fallback when `TextEncoder` is absent. */
+/**
+ * Encode a string as UTF-8. Pure-JS fallback when `TextEncoder` is absent.
+ *
+ * @param input Text to encode.
+ * @returns UTF-8 bytes.
+ * @example
+ * ```ts
+ * import { utf8Encode } from "@neotales/crypto";
+ * const bytes = utf8Encode("hello");
+ * ```
+ */
 export function utf8Encode(input) {
     const enc = lazyEncoder();
     if (enc) {
@@ -76,14 +86,28 @@ export function utf8Encode(input) {
             out.push(cp);
         else if (cp < 0x800)
             out.push(0xc0 | (cp >> 6), 0x80 | (cp & 0x3f));
-        else if (cp < 0x10000)
+        else if (cp < 0x10000) {
             out.push(0xe0 | (cp >> 12), 0x80 | ((cp >> 6) & 0x3f), 0x80 | (cp & 0x3f));
-        else
+        }
+        else {
             out.push(0xf0 | (cp >> 18), 0x80 | ((cp >> 12) & 0x3f), 0x80 | ((cp >> 6) & 0x3f), 0x80 | (cp & 0x3f));
+        }
     }
     return Uint8Array.from(out);
 }
-/** Decode UTF-8 strictly (fatal) by default; `fatal:false` replaces invalid sequences with U+FFFD. */
+/**
+ * Decode UTF-8 strictly (fatal) by default; `fatal:false` replaces invalid sequences with U+FFFD.
+ *
+ * @param input UTF-8 bytes.
+ * @param fatal Whether to reject invalid sequences; defaults to true.
+ * @returns Decoded text.
+ * @throws {TypeError} If the input is invalid UTF-8 and fatal is true.
+ * @example
+ * ```ts
+ * import { utf8Decode } from "@neotales/crypto";
+ * const text = utf8Decode(new Uint8Array([104, 105]));
+ * ```
+ */
 export function utf8Decode(input, fatal = true) {
     const dec = lazyDecoder();
     if (dec) {
@@ -102,8 +126,11 @@ export function utf8Decode(input, fatal = true) {
     }
     let result = "";
     let i = 0;
-    const fail = () => { if (fatal)
-        throw new TypeError("Invalid UTF-8"); return "�"; };
+    const fail = () => {
+        if (fatal)
+            throw new TypeError("Invalid UTF-8");
+        return "�";
+    };
     while (i < input.length) {
         const b0 = input[i];
         if (b0 < 0x80) {
@@ -196,8 +223,9 @@ function pureB64Decode(input, urlSafe) {
     const core = pad ? input.slice(0, -pad) : input;
     if (pad && input.length % 4 !== 0)
         throw new TypeError("Invalid base64");
-    if (!pad && urlSafe === false && input.length % 4 === 1)
+    if (!pad && urlSafe === false && input.length % 4 === 1) {
         throw new TypeError("Invalid base64");
+    }
     const byteLen = Math.floor((core.length * 6) / 8);
     const result = new Uint8Array(byteLen);
     let acc = 0;
@@ -216,7 +244,17 @@ function pureB64Decode(input, urlSafe) {
     }
     return result;
 }
-/** Canonical RFC 4648 Base64 encode (chunked, no O(n^2) concatenation). */
+/**
+ * Canonical RFC 4648 Base64 encode (chunked, no O(n^2) concatenation).
+ *
+ * @param bytes Bytes to encode.
+ * @returns Padded Base64 text.
+ * @example
+ * ```ts
+ * import { base64Encode } from "@neotales/crypto";
+ * const encoded = base64Encode(new Uint8Array([1, 2]));
+ * ```
+ */
 export function base64Encode(bytes) {
     const toB64 = bytes.toBase64;
     if (typeof toB64 === "function") {
@@ -227,7 +265,18 @@ export function base64Encode(bytes) {
     }
     return pureB64Encode(bytes, B64, true);
 }
-/** RFC 4648 Base64 decode. Native `Uint8Array.fromBase64` used when present and canonical-checked by re-encode option. */
+/**
+ * RFC 4648 Base64 decode. Native `Uint8Array.fromBase64` used when present and canonical-checked by re-encode option.
+ *
+ * @param input Canonical padded Base64 text.
+ * @returns Decoded bytes.
+ * @throws {TypeError} If the input is invalid or noncanonical Base64.
+ * @example
+ * ```ts
+ * import { base64Decode } from "@neotales/crypto";
+ * const bytes = base64Decode("AQI=");
+ * ```
+ */
 export function base64Decode(input) {
     const fromB64 = Uint8Array.fromBase64;
     if (typeof fromB64 === "function") {
@@ -240,8 +289,9 @@ export function base64Decode(input) {
         catch { /* fall through to the pure canonical decoder below */ }
     }
     const bytes = pureB64Decode(input, false);
-    if (pureB64Encode(bytes, B64, true) !== input)
+    if (pureB64Encode(bytes, B64, true) !== input) {
         throw new TypeError("Invalid base64");
+    }
     return bytes;
 }
 /** Base64url (unpadded) encode/decode helpers. */
@@ -259,9 +309,13 @@ export function base64UrlDecode(input) {
     const fromB64 = Uint8Array.fromBase64;
     if (typeof fromB64 === "function") {
         try {
-            const bytes = fromB64.call(Uint8Array, input, { alphabet: "base64url", omitPadding: true });
-            if (base64UrlEncode(bytes) !== input)
+            const bytes = fromB64.call(Uint8Array, input, {
+                alphabet: "base64url",
+                omitPadding: true,
+            });
+            if (base64UrlEncode(bytes) !== input) {
                 throw new TypeError("Invalid base64url");
+            }
             return Uint8Array.from(bytes);
         }
         catch { /* fall through to the pure canonical decoder below */ }
@@ -270,8 +324,9 @@ export function base64UrlDecode(input) {
     const std = input.replaceAll("-", "+").replaceAll("_", "/");
     const padded = std + "=".repeat((4 - (std.length % 4)) % 4);
     const bytes = pureB64Decode(padded, true);
-    if (base64UrlEncode(bytes) !== input)
+    if (base64UrlEncode(bytes) !== input) {
         throw new TypeError("Invalid base64url");
+    }
     return bytes;
 }
 /** ASCII bytes without a codec (bytes are char codes; input must be ASCII). */

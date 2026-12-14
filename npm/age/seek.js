@@ -54,7 +54,14 @@ function resolveSeekLimits(limits) {
  * returned before disposal remain the caller's responsibility. The source is
  * caller-owned and must remain stable for the reader's lifetime.
  *
- * @throws If limits, header, identity, source size, nonce, or final STREAM chunk are invalid.
+ * @param header Detached header ending at the MAC line.
+ * @param identity Identity used to authenticate the header.
+ * @param source Source whose zero-based offsets start at the STREAM nonce.
+ * @param limits Independent header, payload, source request, and plaintext output bounds.
+ * @returns An authenticated random-access reader.
+ * @throws {AgeError} With `AGE_INVALID_INPUT`, `AGE_LIMIT`, `AGE_FORMAT`, or `AGE_AUTH`
+ * for invalid input, bounds, header, or header authentication.
+ * Source and cryptographic errors can also propagate.
  */
 export async function createAgeSeekReaderInternal(header, identity, source, limits = {}) {
     const resolved = resolveSeekLimits(limits);
@@ -142,8 +149,9 @@ export async function createAgeSeekReaderInternal(header, identity, source, limi
     let disposed = false;
     const abortController = new AbortController();
     function assertOpen() {
-        if (disposed)
+        if (disposed) {
             throw new AgeError("AGE_CLOSED", "age seek reader has been disposed");
+        }
     }
     async function readChunk(index) {
         assertOpen();
@@ -203,8 +211,9 @@ export async function createAgeSeekReaderInternal(header, identity, source, limi
                 !Number.isSafeInteger(length) || length < 0) {
                 throw new RangeError("offset and length must be non-negative safe integers");
             }
-            if (offset > plaintextSize)
+            if (offset > plaintextSize) {
                 throw new RangeError("age plaintext offset is past EOF");
+            }
             const outputLength = Math.min(length, plaintextSize - offset);
             if (outputLength > resolved.maxOutputBytes) {
                 throw new RangeError("age read exceeds the configured plaintext output limit");
@@ -359,8 +368,9 @@ function makeStreamNonce(index, final) {
         nonce[i] = remaining % 256;
         remaining = Math.floor(remaining / 256);
     }
-    if (remaining !== 0)
+    if (remaining !== 0) {
         throw new AgeError("AGE_LIMIT", "age STREAM chunk index overflow");
+    }
     if (final)
         nonce[11] = 1;
     return nonce;

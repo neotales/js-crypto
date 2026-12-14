@@ -7,10 +7,15 @@ export type KdfKind = "aes-kdf" | "argon2d" | "argon2id";
 
 /** Parsed public KDBX4 file header metadata; contains no decrypted database data. */
 export interface Kdbx4Header {
+  /** KDBX format version. */
   readonly version: "4.0" | "4.1";
+  /** Outer encryption cipher. */
   readonly cipher: OuterCipher;
+  /** Key derivation algorithm. */
   readonly kdf: KdfKind;
+  /** Payload compression algorithm. */
   readonly compression: "none" | "gzip";
+  /** Number of outer header bytes consumed. */
   readonly bytesRead: number;
 }
 
@@ -24,7 +29,20 @@ export type KdbxHeaderErrorCode =
 
 /** Error parsing an untrusted KDBX header. */
 export class KdbxHeaderError extends Error {
+  /** Stable header failure code. */
   readonly code: KdbxHeaderErrorCode;
+  /**
+   * Creates a header error.
+   *
+   * @param code Stable failure code.
+   * @param message Description of the failure.
+   * @throws {TypeError} If the runtime cannot construct the error.
+   * @example
+   * ```ts
+   * import { KdbxHeaderError } from "@neotales/keepass";
+   * const error = new KdbxHeaderError("MALFORMED_HEADER", "Invalid header");
+   * ```
+   */
   constructor(code: KdbxHeaderErrorCode, message: string) {
     super(message);
     this.name = "KdbxHeaderError";
@@ -135,6 +153,15 @@ const MAX_HEADER_BYTES = 1024 * 1024;
  * The header is limited to 1 MiB and 64 fields; the rest of a larger file is
  * not read or copied. Malformed/unsupported headers fail with
  * {@link KdbxHeaderError}.
+ *
+ * @param input KDBX file bytes.
+ * @returns Unauthenticated public header metadata.
+ * @throws {KdbxHeaderError} If the header is malformed, truncated, unsupported, too large, or contains invalid UTF-8.
+ * @example
+ * ```ts
+ * import { readKdbx4Header } from "@neotales/keepass";
+ * const parse = (bytes: Uint8Array) => readKdbx4Header(bytes);
+ * ```
  */
 export function readKdbx4Header(input: Uint8Array): Kdbx4Header {
   if (!(input instanceof Uint8Array)) {
@@ -250,14 +277,22 @@ export type {
   Attachment,
   AutoType,
   AutoTypeAssociation,
+  BinaryRecord,
   KeePassTimes,
 } from "./metadata.ts";
 export { PathComparison, PathError, PathOptions } from "./path.ts";
 export { entriesByPath, findEntryByPath, findGroupByPath } from "./path.ts";
 export { KeePassColor, KeePassTimestamp, KeePassUuid } from "./primitives.ts";
 export { VariantDictionary } from "./variant_dictionary.ts";
+export type { VariantItem, VariantValue } from "./variant_dictionary.ts";
+export { InnerRandomStream } from "./inner_stream.ts";
+export type { InnerStreamId } from "./inner_stream.ts";
 export { KeePassError } from "./errors.ts";
-export type { KeePassErrorCode, KeePassFailureKind as KeePassErrorKind, KeePassLimitDetail } from "./errors.ts";
+export type {
+  KeePassErrorCode,
+  KeePassFailureKind as KeePassErrorKind,
+  KeePassLimitDetail,
+} from "./errors.ts";
 export type { KeePassFailureKind } from "./errors.ts";
 export { DEFAULT_LIMITS, resolveLimits } from "./limits.ts";
 export type { KeePassLimits } from "./limits.ts";
@@ -273,7 +308,15 @@ export {
   verifyHotp,
   verifyTotp,
 } from "./otp.ts";
-export type { HotpParams, OtpAlgorithm, OtpOptions, OtpUri, TotpOptions, TotpParams } from "./otp.ts";
+export type {
+  HotpParams,
+  OtpAlgorithm,
+  OtpEncoder,
+  OtpOptions,
+  OtpUri,
+  TotpOptions,
+  TotpParams,
+} from "./otp.ts";
 export {
   exportSemanticXml,
   exportXml,
@@ -282,23 +325,33 @@ export {
   parseSemanticXml,
 } from "./xml.ts";
 export type {
+  SemanticAutoType,
+  SemanticAutoTypeAssociation,
+  SemanticBinary,
+  SemanticCustomData,
+  SemanticCustomDataItem,
+  SemanticCustomIcon,
   SemanticDatabase,
+  SemanticDeletedObject,
   SemanticEntry,
+  SemanticField,
   SemanticGroup,
+  SemanticLegacyBinary,
   SemanticMeta,
+  SemanticTimes,
   SemanticXmlOptions,
 } from "./xml.ts";
+export type { XmlDocument, XmlNode } from "./xml/ast.ts";
+export type { XmlParserOptions } from "./xml/parser.ts";
 export {
-  openDatabase,
-  saveDatabase,
   type Kdbx4Options,
   type Kdbx4Profile,
   type KeePassSaveOptions,
+  openDatabase,
+  saveDatabase,
 } from "./file/kdbx4.ts";
-export {
-  readLegacyDatabase,
-  writeLegacyDatabase,
-} from "./file/legacy.ts";
+export type { Kdbx4KdfParameters, Kdbx4SaveSettings } from "./transport/mod.ts";
+export { readLegacyDatabase, writeLegacyDatabase } from "./file/legacy.ts";
 export type {
   LegacyDatabaseReadOptions,
   LegacyDatabaseWriteOptions,
@@ -307,6 +360,7 @@ export type {
 export type { LegacySaveSettings } from "./legacy/document.ts";
 export { DEFAULT_LEGACY_DOCUMENT_LIMITS } from "./legacy/document.ts";
 export type { LegacyDocumentLimits } from "./legacy/document.ts";
+export type { LegacyLimits } from "./legacy/codec.ts";
 
 function readKdf(bytes: Uint8Array): KdfKind {
   // KDBX VariantDictionary v1: version bytes, typed key/value pairs, terminator.

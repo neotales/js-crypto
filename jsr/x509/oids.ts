@@ -1,5 +1,5 @@
 /** Common public-data algorithm and X.509 extension object identifiers. */
-export const OIDS = Object.freeze({
+export const OIDS: Readonly<Record<string, string>> = Object.freeze({
   rsaEncryption: "1.2.840.113549.1.1.1",
   dsa: "1.2.840.10040.4.1",
   sha1WithRsa: "1.2.840.113549.1.1.5",
@@ -89,7 +89,7 @@ export const OIDS = Object.freeze({
 });
 
 /** Post-quantum OIDs (single source; `PQ_OIDS` in `pq.ts` re-exports this). */
-export const PQ_OIDS = Object.freeze({
+export const PQ_OIDS: Readonly<Record<string, string>> = Object.freeze({
   mldsa44: OIDS.mlDsa44,
   mldsa65: OIDS.mlDsa65,
   mldsa87: OIDS.mlDsa87,

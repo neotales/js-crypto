@@ -1,7 +1,7 @@
 import { utf8Decode, utf8Encode } from "../text.js";
 import { createInnerStream } from "../inner_stream.js";
-import { KeePassError, cancelled, unsupported } from "../errors.js";
-import { semanticToDatabase, wipeSemanticDatabase } from "../xml/model_codec.js";
+import { cancelled, KeePassError, unsupported } from "../errors.js";
+import { semanticToDatabase, wipeSemanticDatabase, } from "../xml/model_codec.js";
 import { importXml } from "../xml.js";
 import { writeEncryptedDatabaseXml } from "../xml/encrypted_writer.js";
 import { readLegacyDocument, writeLegacyDocument, } from "../legacy/document.js";
@@ -17,6 +17,19 @@ import { readLegacyDocument, writeLegacyDocument, } from "../legacy/document.js"
  * `KeePassError.kind` for normalized codec failures). Cancellation is cooperative:
  * cancellable document/WebCrypto work receives the signal; synchronous XML/model
  * conversion observes it at stage boundaries.
+ *
+ * @param input KDBX3 file bytes.
+ * @param compositeKey Already-derived 32-byte composite key.
+ * @param options Explicit legacy opt-in, limits and cancellation.
+ * @returns The owned database and nonsecret save settings.
+ * @throws {KeePassError} For missing opt-in, invalid or unsupported input, exceeded limits or cancellation.
+ * @example
+ * ```ts
+ * import { readLegacyDatabase } from "@neotales/keepass";
+ * declare const fileBytes: Uint8Array, compositeKey: Uint8Array;
+ * const opened = await readLegacyDatabase(fileBytes, compositeKey, { allowLegacyKdbx3: true });
+ * opened.database.dispose();
+ * ```
  */
 export async function readLegacyDatabase(input, compositeKey, options) {
     requireOptIn(options);
@@ -84,6 +97,18 @@ export async function readLegacyDatabase(input, compositeKey, options) {
  * precedence is individual `transformRounds`, `compression`, `innerStreamId`,
  * and `blockBytes`, then matching `settings`, then documented defaults for all
  * but required rounds. Concurrent model mutation during serialization is unsupported.
+ *
+ * @param database Database to serialize.
+ * @param compositeKey Already-derived 32-byte composite key.
+ * @param options Explicit opt-in, KDF rounds or settings, limits and cancellation.
+ * @returns KDBX3.1 file bytes.
+ * @throws {KeePassError} For missing opt-in or rounds, unsupported settings, limits or cancellation.
+ * @example
+ * ```ts
+ * import { writeLegacyDatabase, type Database } from "@neotales/keepass";
+ * declare const database: Database, compositeKey: Uint8Array;
+ * const bytes = await writeLegacyDatabase(database, compositeKey, { allowLegacyKdbx3: true, transformRounds: 600000 });
+ * ```
  */
 export async function writeLegacyDatabase(database, compositeKey, options) {
     requireOptIn(options);
@@ -175,7 +200,9 @@ function normalizeError(error, signal) {
                     : code === "CHECKSUM"
                         ? "malformed"
                         : "malformed";
-        return new KeePassError(kind, "Legacy KDBX operation failed.", { cause: error });
+        return new KeePassError(kind, "Legacy KDBX operation failed.", {
+            cause: error,
+        });
     }
     return error;
 }

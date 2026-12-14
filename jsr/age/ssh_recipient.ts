@@ -31,7 +31,10 @@ export class SshRecipient implements Recipient {
    */
   static async parse(line: string): Promise<SshRecipient> {
     if (line.length > MAX_LINE_BYTES || /[\r\n\0]/.test(line)) {
-      throw new AgeError("AGE_RECIPIENT", "SSH recipient line exceeds 16384 bytes.");
+      throw new AgeError(
+        "AGE_RECIPIENT",
+        "SSH recipient line exceeds 16384 bytes.",
+      );
     }
     const fields = line.trim().split(/\s+/);
     if (fields.length < 2) {
@@ -39,23 +42,33 @@ export class SshRecipient implements Recipient {
     }
     const [kind, encoded] = fields;
     if (kind !== "ssh-ed25519" && kind !== "ssh-rsa") {
-      throw new AgeError("AGE_RECIPIENT",
+      throw new AgeError(
+        "AGE_RECIPIENT",
         "Only ssh-ed25519 and ssh-rsa recipients are supported.",
       );
     }
     if (encoded.length > Math.ceil(MAX_WIRE_BYTES / 3) * 4) {
-      throw new AgeError("AGE_RECIPIENT", "SSH public key exceeds the maximum wire size.");
+      throw new AgeError(
+        "AGE_RECIPIENT",
+        "SSH public key exceeds the maximum wire size.",
+      );
     }
     const wire = decodeBase64(encoded);
     const wireReader = new WireReader(wire);
     const wireKind = wireReader.string();
     if (ascii(wireKind) !== kind) {
-      throw new AgeError("AGE_RECIPIENT", "SSH key type does not match its wire key.");
+      throw new AgeError(
+        "AGE_RECIPIENT",
+        "SSH key type does not match its wire key.",
+      );
     }
     if (kind === "ssh-ed25519") {
       const key = wireReader.string();
       if (key.length !== 32 || !wireReader.done) {
-        throw new AgeError("AGE_RECIPIENT", "SSH Ed25519 public key is invalid.");
+        throw new AgeError(
+          "AGE_RECIPIENT",
+          "SSH Ed25519 public key is invalid.",
+        );
       }
       edToMontgomery(key); // Validate canonical Edwards encoding.
       return new SshRecipient({ kind, key, wire });
@@ -69,7 +82,8 @@ export class SshRecipient implements Recipient {
       BigInt(`0x${hex(exponent)}`) < 3n ||
       (exponent[exponent.length - 1] & 1) === 0
     ) {
-      throw new AgeError("AGE_RECIPIENT",
+      throw new AgeError(
+        "AGE_RECIPIENT",
         "SSH RSA public key is invalid or outside the supported bounds.",
       );
     }
@@ -104,37 +118,58 @@ export class SshRecipient implements Recipient {
         ),
       );
       if (body.length !== parts.size) {
-        throw new AgeError("AGE_INTERNAL", "SSH RSA encryption returned an invalid ciphertext length.");
+        throw new AgeError(
+          "AGE_INTERNAL",
+          "SSH RSA encryption returned an invalid ciphertext length.",
+        );
       }
       return [{ args: ["ssh-rsa", fingerprint], body }];
     }
     const secret = crypto.getRandomValues(new Uint8Array(32));
-    let shared: Uint8Array | undefined; let tweak: Uint8Array | undefined; let tweaked: Uint8Array | undefined; let key: Uint8Array | undefined;
+    let shared: Uint8Array | undefined;
+    let tweak: Uint8Array | undefined;
+    let tweaked: Uint8Array | undefined;
+    let key: Uint8Array | undefined;
     try {
       const ephemeral = x25519.getPublicKey(secret);
       const curvePublic = edToMontgomery(parts.key);
       shared = x25519.getSharedSecret(secret, curvePublic);
       if (shared.every((byte) => byte === 0)) {
-        throw new AgeError("AGE_INTERNAL", "SSH Ed25519 recipient produced an invalid shared secret.");
+        throw new AgeError(
+          "AGE_INTERNAL",
+          "SSH Ed25519 recipient produced an invalid shared secret.",
+        );
       }
       tweak = hkdf(sha256, new Uint8Array(), parts.wire, ED_LABEL, 32);
       tweaked = x25519.getSharedSecret(tweak, shared);
       if (tweaked.every((byte) => byte === 0)) {
-        throw new AgeError("AGE_INTERNAL", "SSH Ed25519 tweak produced an invalid shared secret.");
+        throw new AgeError(
+          "AGE_INTERNAL",
+          "SSH Ed25519 tweak produced an invalid shared secret.",
+        );
       }
       key = hkdf(sha256, tweaked, concat(ephemeral, curvePublic), ED_LABEL, 32);
       const body = chacha20poly1305(key, new Uint8Array(12)).encrypt(fileKey);
-      return [{ args: ["ssh-ed25519", fingerprint, ageBase64(ephemeral)], body }];
+      return [{
+        args: ["ssh-ed25519", fingerprint, ageBase64(ephemeral)],
+        body,
+      }];
     } finally {
-      secret.fill(0); shared?.fill(0); tweak?.fill(0); tweaked?.fill(0); key?.fill(0);
+      secret.fill(0);
+      shared?.fill(0);
+      tweak?.fill(0);
+      tweaked?.fill(0);
+      key?.fill(0);
     }
-      }
+  }
 }
 
 class WireReader {
   #offset = 0;
   readonly bytes: Uint8Array;
-  constructor(bytes: Uint8Array) { this.bytes = bytes; }
+  constructor(bytes: Uint8Array) {
+    this.bytes = bytes;
+  }
   get done(): boolean {
     return this.#offset === this.bytes.length;
   }
@@ -174,7 +209,12 @@ function edToMontgomery(key: Uint8Array): Uint8Array {
   let y = 0n;
   for (let i = 31; i >= 0; i--) y = (y << 8n) | BigInt(encoded[i]);
   const p = (1n << 255n) - 19n;
-  if (y >= p) throw new AgeError("AGE_RECIPIENT", "SSH Ed25519 public key is non-canonical.");
+  if (y >= p) {
+    throw new AgeError(
+      "AGE_RECIPIENT",
+      "SSH Ed25519 public key is non-canonical.",
+    );
+  }
   const y2 = y * y % p;
   const d =
     37095705934669439343138083508754565189542113879843219016388785533085940283555n;
@@ -186,7 +226,10 @@ function edToMontgomery(key: Uint8Array): Uint8Array {
   }
   const u = mod((1n + y) * inv(1n - y, p), p);
   if (u === 0n) {
-    throw new AgeError("AGE_RECIPIENT", "SSH Ed25519 public key has no X25519 conversion.");
+    throw new AgeError(
+      "AGE_RECIPIENT",
+      "SSH Ed25519 public key has no X25519 conversion.",
+    );
   }
   return little32(u);
 }
@@ -239,12 +282,20 @@ function ascii(bytes: Uint8Array): string {
 }
 function decodeBase64(value: string): Uint8Array {
   if (value.length > Math.ceil(MAX_WIRE_BYTES / 3) * 4) {
-    throw new AgeError("AGE_RECIPIENT", "SSH public key base64 exceeds the maximum wire size.");
+    throw new AgeError(
+      "AGE_RECIPIENT",
+      "SSH public key base64 exceeds the maximum wire size.",
+    );
   }
-  try { return base64Decode(value); }
-  catch { throw new AgeError("AGE_RECIPIENT", "SSH public key base64 is invalid."); }
+  try {
+    return base64Decode(value);
+  } catch {
+    throw new AgeError("AGE_RECIPIENT", "SSH public key base64 is invalid.");
+  }
 }
-function sshBase64(value: Uint8Array): string { return base64Encode(value); }
+function sshBase64(value: Uint8Array): string {
+  return base64Encode(value);
+}
 function ageBase64(value: Uint8Array): string {
   return sshBase64(value).replace(/=+$/, "");
 }

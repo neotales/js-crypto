@@ -18,7 +18,14 @@ import type { AgePayloadSource, AgeSeekLimits, AgeSeekReader } from "./mod.ts";
  * returned before disposal remain the caller's responsibility. The source is
  * caller-owned and must remain stable for the reader's lifetime.
  *
- * @throws If limits, header, identity, source size, nonce, or final STREAM chunk are invalid.
+ * @param header Detached header ending at the MAC line.
+ * @param identity Identity used to authenticate the header.
+ * @param source Source whose zero-based offsets start at the STREAM nonce.
+ * @param limits Independent header, payload, source request, and plaintext output bounds.
+ * @returns An authenticated random-access reader.
+ * @throws {AgeError} With `AGE_INVALID_INPUT`, `AGE_LIMIT`, `AGE_FORMAT`, or `AGE_AUTH`
+ * for invalid input, bounds, header, or header authentication.
+ * Source and cryptographic errors can also propagate.
  */
 export declare function createAgeSeekReaderInternal(header: Uint8Array, identity: string, source: AgePayloadSource, limits?: AgeSeekLimits): Promise<AgeSeekReader>;
 /**

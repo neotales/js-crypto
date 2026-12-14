@@ -1,7 +1,20 @@
 import { invalidArgument, malformed, unsupported } from "./errors.js";
 import { textDecoder, textEncoder } from "./primitives.js";
+/** An ordered collection of uniquely named KDBX variant values. */
 export class VariantDictionary {
+    /** Dictionary entries in insertion order. */
     items;
+    /**
+     * Creates a dictionary, copying byte-array values.
+     *
+     * @param items Initial entries; defaults to an empty collection.
+     * @throws {KeePassError} With code `KEEPASS_MALFORMED` for empty or duplicate keys.
+     * @example
+     * ```ts
+     * import { VariantDictionary } from "@neotales/keepass";
+     * const dictionary = new VariantDictionary();
+     * ```
+     */
     constructor(items = []) {
         const output = [];
         const keys = new Set();
@@ -14,16 +27,54 @@ export class VariantDictionary {
         }
         this.items = output;
     }
+    /**
+     * Looks up a value by its exact key.
+     *
+     * @param key Key to find.
+     * @returns The value, with bytes copied, or undefined when absent.
+     * @throws {TypeError} If a byte value was externally corrupted so it cannot be copied.
+     * @example
+     * ```ts
+     * import { VariantDictionary } from "@neotales/keepass";
+     * const value = new VariantDictionary().get("key");
+     * ```
+     */
     get(key) {
         const item = this.items.find((candidate) => candidate.key === key);
         return item === undefined ? undefined : copyValue(item.value);
     }
+    /**
+     * Returns a new dictionary with the entry appended or replaced.
+     *
+     * @param item Entry to insert.
+     * @returns A new dictionary.
+     * @throws {KeePassError} With code `KEEPASS_MALFORMED` for an empty key.
+     * @example
+     * ```ts
+     * import { VariantDictionary } from "@neotales/keepass";
+     * const next = new VariantDictionary().with({ key: "n", value: { type: 4, value: 1 } });
+     * ```
+     */
     with(item) {
         return new VariantDictionary([
             ...this.items.filter((candidate) => candidate.key !== item.key),
             item,
         ]);
     }
+    /**
+     * Parses a complete KDBX variant dictionary.
+     *
+     * @param data Encoded dictionary bytes.
+     * @param maxValueBytes Maximum byte length of each key or value; defaults to 1 MiB.
+     * @returns The parsed dictionary.
+     * @throws {KeePassError} With code `KEEPASS_MALFORMED` for invalid, truncated, oversized,
+     * duplicate, or non-UTF-8 input, or `KEEPASS_UNSUPPORTED` for an unknown value type.
+     * @example
+     * ```ts
+     * import { VariantDictionary } from "@neotales/keepass";
+     * const dictionary = VariantDictionary.read(new Uint8Array([0, 1, 0]));
+     * ```
+     */
     static read(data, maxValueBytes = 1024 * 1024) {
         if (data.length < 3 || data[0] !== 0 || data[1] !== 1) {
             throw malformed("invalid variant dictionary version");
@@ -56,6 +107,17 @@ export class VariantDictionary {
         }
         return new VariantDictionary(items);
     }
+    /**
+     * Encodes this dictionary in the KDBX variant format.
+     *
+     * @returns Newly allocated encoded bytes.
+     * @throws {KeePassError} With code `KEEPASS_INVALID` for out-of-range integer values.
+     * @example
+     * ```ts
+     * import { VariantDictionary } from "@neotales/keepass";
+     * const bytes = new VariantDictionary().write();
+     * ```
+     */
     write() {
         const output = new Writer();
         output.raw(new Uint8Array([0, 1]));

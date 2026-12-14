@@ -9,6 +9,22 @@ import type { Bytes } from "./utils.ts";
  * `counter` is an unsigned 32-bit block index; each block is 64 bytes. The request
  * must fit through block 0xffffffff, inclusive. This allocates an output as large
  * as `input`; callers must keep it within the runtime's typed-array allocation limit.
+ *
+ * @param key 32-byte ChaCha20 key.
+ * @param nonce 12-byte nonce; never reuse it with the same key.
+ * @param input Bytes to encrypt or decrypt.
+ * @param counter Starting 32-bit block index, default `0`.
+ * @returns Ciphertext or plaintext bytes with independent storage.
+ * @throws {RangeError} If key/nonce lengths or the counter are invalid or the counter is exhausted.
+ * @throws {TypeError} If an argument is not a byte-sized array view.
+ * @throws {CryptoError} With `CRYPTO_DETACHED` for detached input buffers.
+ * @example
+ * ```ts
+ * import { chacha20 } from "@neotales/crypto";
+ * const key = new Uint8Array(32);
+ * const nonce = new Uint8Array(12);
+ * const ciphertext = chacha20(key, nonce, new TextEncoder().encode("secret"));
+ * ```
  */
 export declare function chacha20(key: Uint8Array, nonce: Uint8Array, input: Uint8Array, counter?: number): Bytes;
 /**
@@ -17,6 +33,22 @@ export declare function chacha20(key: Uint8Array, nonce: Uint8Array, input: Uint
  * `counter` is the starting 64-byte block index. JavaScript numbers are only exact
  * through `Number.MAX_SAFE_INTEGER`, so higher counters are not supported. The call
  * allocates an output as large as `input`; callers must keep it within runtime limits.
+ *
+ * @param key 16- or 32-byte Salsa20 key.
+ * @param nonce 8-byte nonce; never reuse it with the same key.
+ * @param input Bytes to encrypt or decrypt.
+ * @param counter Starting 64-byte block index, default `0`.
+ * @returns Ciphertext or plaintext bytes with independent storage.
+ * @throws {RangeError} If the key/nonce length or counter is invalid or the counter is exhausted.
+ * @throws {TypeError} If an argument is not a byte-sized array view.
+ * @throws {CryptoError} With `CRYPTO_DETACHED` for detached input buffers.
+ * @example
+ * ```ts
+ * import { salsa20 } from "@neotales/crypto";
+ * const key = new Uint8Array(32);
+ * const nonce = new Uint8Array(8);
+ * const ciphertext = salsa20(key, nonce, new TextEncoder().encode("secret"));
+ * ```
  */
 export declare function salsa20(key: Uint8Array, nonce: Uint8Array, input: Uint8Array, counter?: number): Bytes;
 /**
@@ -30,6 +62,20 @@ export declare function salsa20(key: Uint8Array, nonce: Uint8Array, input: Uint8
  * returned bytes have independent storage. Wrong key or nonce lengths throw
  * `RangeError`; other backend validation failures propagate. JavaScript
  * execution is not guaranteed constant-time.
+ *
+ * @param key 32-byte ChaCha20-Poly1305 key.
+ * @param nonce 12-byte nonce; never reuse it with the same key.
+ * @param plaintext Plaintext bytes to encrypt.
+ * @param aad Optional associated data authenticated but not encrypted.
+ * @returns Ciphertext followed by its 16-byte authentication tag.
+ * @throws {RangeError} If key/nonce lengths are wrong.
+ * @throws {TypeError} If an argument is not a byte-sized array view.
+ * @throws {CryptoError} With `CRYPTO_DETACHED` for detached input buffers.
+ * @example
+ * ```ts
+ * import { chacha20Poly1305Encrypt } from "@neotales/crypto";
+ * const sealed = chacha20Poly1305Encrypt(new Uint8Array(32), new Uint8Array(12), new Uint8Array(3));
+ * ```
  */
 export declare function chacha20Poly1305Encrypt(key: Uint8Array, nonce: Uint8Array, plaintext: Uint8Array, aad?: Uint8Array): Bytes;
 /**
@@ -43,5 +89,22 @@ export declare function chacha20Poly1305Encrypt(key: Uint8Array, nonce: Uint8Arr
  * failure throws `Error` with message `ChaCha20-Poly1305 authentication failed.`
  * Other backend validation failures propagate. JavaScript execution is not
  * guaranteed constant-time.
+ *
+ * @param key 32-byte ChaCha20-Poly1305 key.
+ * @param nonce 12-byte nonce used for encryption.
+ * @param input Ciphertext followed by its 16-byte authentication tag.
+ * @param aad Optional associated data supplied at encryption time.
+ * @returns Decrypted plaintext bytes with independent storage.
+ * @throws {RangeError} If key/nonce lengths are wrong or the input is shorter than the tag.
+ * @throws {CryptoError} With `CRYPTO_AUTH` when authentication fails, or `CRYPTO_DETACHED` for detached buffers.
+ * @throws {TypeError} If an argument is not a byte-sized array view.
+ * @example
+ * ```ts
+ * import { chacha20Poly1305Decrypt, chacha20Poly1305Encrypt } from "@neotales/crypto";
+ * const key = new Uint8Array(32);
+ * const nonce = new Uint8Array(12);
+ * const sealed = chacha20Poly1305Encrypt(key, nonce, new Uint8Array(3));
+ * const plaintext = chacha20Poly1305Decrypt(key, nonce, sealed);
+ * ```
  */
 export declare function chacha20Poly1305Decrypt(key: Uint8Array, nonce: Uint8Array, input: Uint8Array, aad?: Uint8Array): Bytes;

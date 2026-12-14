@@ -1,14 +1,15 @@
 import "reflect-metadata";
 import { asciiBytes } from "./text.js";
 import { X509Error } from "./errors.js";
-export { X509Error, PemError } from "./errors.js";
+export { PemError, X509Error } from "./errors.js";
 export { OIDS } from "./oids.js";
-import { BasicConstraintsExtension, ExtendedKeyUsageExtension, Extension, KeyUsageFlags, KeyUsagesExtension, Pkcs10CertificateRequestGenerator, SubjectAlternativeNameExtension, X509Certificate, X509CertificateGenerator, } from "@peculiar/x509";
-export { parsePqCertificate, PQ_OIDS, verifyPqCertificateSignature } from "./pq.js";
-export { issuePqCertificate, issuePqCertificateFromIssuer } from "./pq_issue.js";
+import { BasicConstraintsExtension, ExtendedKeyUsageExtension, Extension, KeyUsageFlags, KeyUsagesExtension, Pkcs10CertificateRequestGenerator, SubjectAlternativeNameExtension, X509Certificate as X509CertificateImpl, X509CertificateGenerator, } from "@peculiar/x509";
+export { parsePqCertificate, PQ_OIDS, verifyPqCertificateSignature, } from "./pq.js";
+export { issuePqCertificate, issuePqCertificateFromIssuer, } from "./pq_issue.js";
 export { OpenSshCertificateError, parseOpenSshCertificate, verifyOpenSshCertificate, } from "./openssh_certificate.js";
 /** Standard X.509 key usage masks (RFC 5280). Combine with bitwise OR. */
-export const CertificateKeyUsage = Object.freeze({
+export const CertificateKeyUsage = Object
+    .freeze({
     digitalSignature: KeyUsageFlags.digitalSignature,
     contentCommitment: KeyUsageFlags.nonRepudiation,
     keyEncipherment: KeyUsageFlags.keyEncipherment,
@@ -42,8 +43,9 @@ function derLength(length) {
     if (length < 128)
         return Uint8Array.of(length);
     const bytes = [];
-    for (let rest = length; rest > 0; rest = Math.floor(rest / 256))
+    for (let rest = length; rest > 0; rest = Math.floor(rest / 256)) {
         bytes.unshift(rest & 0xff);
+    }
     return Uint8Array.of(0x80 | bytes.length, ...bytes);
 }
 function derTlv(tag, content) {
@@ -70,11 +72,14 @@ function concat(items) {
     return output;
 }
 function oidDer(oid) {
-    if (oid.length > MAX_OID_LENGTH)
+    if (oid.length > MAX_OID_LENGTH) {
         throw new RangeError("Extension OID is too long");
+    }
     const parts = oid.split(".");
-    if (parts.length < 2 || parts.some((part) => !/^(?:0|[1-9]\d*)$/u.test(part) || !Number.isSafeInteger(Number(part))))
+    if (parts.length < 2 ||
+        parts.some((part) => !/^(?:0|[1-9]\d*)$/u.test(part) || !Number.isSafeInteger(Number(part)))) {
         throw new X509Error("X509_FORMAT", "Extension OID must be a dotted-decimal object identifier");
+    }
     const arcs = parts.map(Number);
     if (arcs[0] > 2 || (arcs[0] < 2 && arcs[1] >= 40)) {
         throw new X509Error("X509_FORMAT", "Extension OID has invalid leading arcs");
@@ -98,7 +103,8 @@ function extensionValue(options) {
     const issuers = options.caIssuerUrls ?? [];
     const policies = options.certificatePolicies ?? [];
     const custom = options.extraExtensions ?? [];
-    if (ocsp.length + issuers.length > MAX_EXTENSION_ITEMS || policies.length > MAX_EXTENSION_ITEMS ||
+    if (ocsp.length + issuers.length > MAX_EXTENSION_ITEMS ||
+        policies.length > MAX_EXTENSION_ITEMS ||
         custom.length > MAX_EXTENSION_ITEMS) {
         throw new RangeError(`An extension collection may contain at most ${MAX_EXTENSION_ITEMS} entries`);
     }
@@ -124,10 +130,12 @@ function extensionValue(options) {
     const customOids = new Set();
     for (const item of custom) {
         oidDer(item.oid);
-        if (RESERVED_EXTENSION_OIDS.has(item.oid))
+        if (RESERVED_EXTENSION_OIDS.has(item.oid)) {
             throw new X509Error("X509_FORMAT", "Custom extension OID is reserved by the certificate builder");
-        if (customOids.has(item.oid))
+        }
+        if (customOids.has(item.oid)) {
             throw new X509Error("X509_FORMAT", "Custom extension OIDs must be unique");
+        }
         customOids.add(item.oid);
         if (item.value.length === 0 || item.value.length > MAX_CUSTOM_EXTENSION_BYTES) {
             throw new RangeError(`Custom extension DER values must contain 1 to ${MAX_CUSTOM_EXTENSION_BYTES} bytes`);
@@ -137,8 +145,9 @@ function extensionValue(options) {
     }
     const known = new Set();
     for (const extension of result) {
-        if (known.has(extension.type))
+        if (known.has(extension.type)) {
             throw new X509Error("X509_FORMAT", "Duplicate extension OID");
+        }
         known.add(extension.type);
     }
     assertAggregateExtensionSize(result);
@@ -151,9 +160,11 @@ function assertAggregateExtensionSize(extensions) {
     }
 }
 function snapshotRequestOptions(options) {
-    if ((options.dnsNames?.length ?? 0) + (options.ipAddresses?.length ?? 0) > MAX_SAN_COUNT ||
+    if ((options.dnsNames?.length ?? 0) + (options.ipAddresses?.length ?? 0) >
+        MAX_SAN_COUNT ||
         (options.extendedKeyUsages?.length ?? 0) > MAX_EKU_COUNT ||
-        (options.ocspUrls?.length ?? 0) + (options.caIssuerUrls?.length ?? 0) > MAX_EXTENSION_ITEMS ||
+        (options.ocspUrls?.length ?? 0) + (options.caIssuerUrls?.length ?? 0) >
+            MAX_EXTENSION_ITEMS ||
         (options.certificatePolicies?.length ?? 0) > MAX_EXTENSION_ITEMS) {
         throw new RangeError(`An extension collection may contain at most ${MAX_EXTENSION_ITEMS} entries`);
     }
@@ -167,7 +178,10 @@ function snapshotRequestOptions(options) {
         options.certificatePolicies?.some((oid) => oid.length > MAX_OID_LENGTH)) {
         throw new RangeError(`Extension OIDs must not exceed ${MAX_OID_LENGTH} characters`);
     }
-    const aiaUris = [...(options.ocspUrls ?? []), ...(options.caIssuerUrls ?? [])];
+    const aiaUris = [
+        ...(options.ocspUrls ?? []),
+        ...(options.caIssuerUrls ?? []),
+    ];
     if (aiaUris.some((url) => url.length > MAX_AIA_URI_LENGTH || !ABSOLUTE_ASCII_URI.test(url))) {
         throw new X509Error("X509_FORMAT", `AIA values must be absolute ASCII URIs of at most ${MAX_AIA_URI_LENGTH} characters with no whitespace or controls`);
     }
@@ -187,12 +201,24 @@ function snapshotRequestOptions(options) {
     }
     return {
         ...options,
-        dnsNames: options.dnsNames === undefined ? undefined : Array.from(options.dnsNames),
-        ipAddresses: options.ipAddresses === undefined ? undefined : Array.from(options.ipAddresses),
-        extendedKeyUsages: options.extendedKeyUsages === undefined ? undefined : Array.from(options.extendedKeyUsages),
-        ocspUrls: options.ocspUrls === undefined ? undefined : Array.from(options.ocspUrls),
-        caIssuerUrls: options.caIssuerUrls === undefined ? undefined : Array.from(options.caIssuerUrls),
-        certificatePolicies: options.certificatePolicies === undefined ? undefined : Array.from(options.certificatePolicies),
+        dnsNames: options.dnsNames === undefined
+            ? undefined
+            : Array.from(options.dnsNames),
+        ipAddresses: options.ipAddresses === undefined
+            ? undefined
+            : Array.from(options.ipAddresses),
+        extendedKeyUsages: options.extendedKeyUsages === undefined
+            ? undefined
+            : Array.from(options.extendedKeyUsages),
+        ocspUrls: options.ocspUrls === undefined
+            ? undefined
+            : Array.from(options.ocspUrls),
+        caIssuerUrls: options.caIssuerUrls === undefined
+            ? undefined
+            : Array.from(options.caIssuerUrls),
+        certificatePolicies: options.certificatePolicies === undefined
+            ? undefined
+            : Array.from(options.certificatePolicies),
         extraExtensions: custom.map((extension) => ({
             oid: extension.oid,
             critical: extension.critical,
@@ -210,22 +236,26 @@ function isValidOid(oid) {
     }
 }
 function validateSingleDerValue(value) {
-    if (value.length < 2)
+    if (value.length < 2) {
         throw new X509Error("X509_FORMAT", "Custom extension value must contain one complete DER value");
+    }
     const firstLength = value[1];
     let headerLength = 2;
     let contentLength = firstLength;
     if (firstLength & 0x80) {
         const lengthBytes = firstLength & 0x7f;
-        if (!lengthBytes || lengthBytes > 4 || value.length < 2 + lengthBytes || value[2] === 0) {
+        if (!lengthBytes || lengthBytes > 4 || value.length < 2 + lengthBytes ||
+            value[2] === 0) {
             throw new X509Error("X509_FORMAT", "Custom extension value must contain one complete DER value");
         }
         headerLength += lengthBytes;
         contentLength = 0;
-        for (let index = 2; index < headerLength; index++)
+        for (let index = 2; index < headerLength; index++) {
             contentLength = contentLength * 256 + value[index];
-        if (contentLength < 128)
+        }
+        if (contentLength < 128) {
             throw new X509Error("X509_FORMAT", "Custom extension value is not canonical DER");
+        }
     }
     if (headerLength + contentLength !== value.length) {
         throw new X509Error("X509_FORMAT", "Custom extension value must contain exactly one complete DER value");
@@ -236,19 +266,23 @@ const DEFAULT_VALIDITY_MS = 90 * 24 * 60 * 60 * 1000;
 const SIGNING_ALGORITHM = { name: "ECDSA", namedCurve: "P-256" };
 function validateCertificateOptions(options) {
     const validityMs = options.validityMs ?? DEFAULT_VALIDITY_MS;
-    if (!Number.isFinite(validityMs) || validityMs <= 0 || validityMs > MAX_VALIDITY_MS) {
+    if (!Number.isFinite(validityMs) || validityMs <= 0 ||
+        validityMs > MAX_VALIDITY_MS) {
         throw new RangeError("Certificate validity must be greater than zero and no more than 398 days");
     }
-    if (!options.subject.trim())
+    if (!options.subject.trim()) {
         throw new X509Error("X509_FORMAT", "Certificate subject must not be empty");
+    }
     if (options.subject.length > MAX_SUBJECT_LENGTH) {
         throw new RangeError(`Certificate subject must not exceed ${MAX_SUBJECT_LENGTH} characters`);
     }
-    if (options.serialNumber !== undefined && !/^[0-9a-f]+$/i.test(options.serialNumber.replace(/^0+/, "") || "")) {
+    if (options.serialNumber !== undefined &&
+        !/^[0-9a-f]+$/i.test(options.serialNumber.replace(/^0+/, "") || "")) {
         throw new X509Error("X509_FORMAT", "Serial number must be a positive hexadecimal integer");
     }
     const normalizedSerial = options.serialNumber?.replace(/^0+/, "") ?? "";
-    if (normalizedSerial.length > 40 || (normalizedSerial.length === 40 && parseInt(normalizedSerial[0], 16) > 7)) {
+    if (normalizedSerial.length > 40 ||
+        (normalizedSerial.length === 40 && parseInt(normalizedSerial[0], 16) > 7)) {
         throw new RangeError("Serial number must not exceed the RFC 5280 limit of 20 octets");
     }
     validateRequestExtensions(options);
@@ -260,7 +294,8 @@ function validateRequestExtensions(options) {
     const extendedKeyUsages = options.extendedKeyUsages ?? [];
     const keyUsages = options.keyUsages;
     if (keyUsages !== undefined &&
-        (!Number.isInteger(keyUsages) || keyUsages <= 0 || (keyUsages & ~0x1ff) !== 0)) {
+        (!Number.isInteger(keyUsages) || keyUsages <= 0 ||
+            (keyUsages & ~0x1ff) !== 0)) {
         throw new RangeError("Key usage must be a non-zero combination of defined X.509 usage flags");
     }
     if (dnsNames.length + ipAddresses.length > MAX_SAN_COUNT) {
@@ -275,7 +310,8 @@ function validateRequestExtensions(options) {
     if (extendedKeyUsages.length > MAX_EKU_COUNT) {
         throw new RangeError(`A certificate may contain at most ${MAX_EKU_COUNT} EKUs`);
     }
-    if (extendedKeyUsages.some((oid) => oid.length > MAX_OID_LENGTH || !/^(?:0|[1-9]\d*)(?:\.(?:0|[1-9]\d*))+$/u.test(oid))) {
+    if (extendedKeyUsages.some((oid) => oid.length > MAX_OID_LENGTH ||
+        !/^(?:0|[1-9]\d*)(?:\.(?:0|[1-9]\d*))+$/u.test(oid))) {
         throw new X509Error("X509_FORMAT", "Each EKU must be a dotted-decimal object identifier of at most 128 characters");
     }
 }
@@ -288,8 +324,14 @@ function algorithmParams(algorithm) {
         return { name: "ECDSA", namedCurve: "P-521" };
     if (algorithm === "Ed25519")
         return { name: "Ed25519" };
-    if (algorithm === "RSA")
-        return { name: "RSASSA-PKCS1-v1_5", modulusLength: 2048, publicExponent: new Uint8Array([1, 0, 1]), hash: "SHA-256" };
+    if (algorithm === "RSA") {
+        return {
+            name: "RSASSA-PKCS1-v1_5",
+            modulusLength: 2048,
+            publicExponent: new Uint8Array([1, 0, 1]),
+            hash: "SHA-256",
+        };
+    }
     throw new X509Error("X509_FORMAT", "Unsupported certificate algorithm");
 }
 function signingAlgorithm(algorithm) {
@@ -306,13 +348,18 @@ function signingAlgorithm(algorithm) {
 function signingAlgorithmForKey(key) {
     if (key.algorithm.name === "ECDSA") {
         const curve = key.algorithm.namedCurve;
-        const hash = curve === "P-384" ? "SHA-384" : curve === "P-521" ? "SHA-512" : "SHA-256";
+        const hash = curve === "P-384"
+            ? "SHA-384"
+            : curve === "P-521"
+                ? "SHA-512"
+                : "SHA-256";
         return { name: "ECDSA", hash };
     }
     if (key.algorithm.name === "Ed25519")
         return { name: "Ed25519" };
-    if (key.algorithm.name === "RSASSA-PKCS1-v1_5")
+    if (key.algorithm.name === "RSASSA-PKCS1-v1_5") {
         return { name: key.algorithm.name };
+    }
     throw new X509Error("X509_FORMAT", "Unsupported issuer signing key algorithm");
 }
 function certificateAlgorithmForKey(key) {
@@ -333,7 +380,10 @@ function certificateAlgorithmForKey(key) {
 }
 async function createKeyPair(algorithm) {
     try {
-        return await crypto.subtle.generateKey(algorithmParams(algorithm), false, ["sign", "verify"]);
+        return await crypto.subtle.generateKey(algorithmParams(algorithm), false, [
+            "sign",
+            "verify",
+        ]);
     }
     catch (error) {
         if (error instanceof DOMException && error.name === "NotSupportedError") {
@@ -346,8 +396,14 @@ function requestExtensions(options) {
     const extensions = extensionValue(options);
     if (options.dnsNames?.length || options.ipAddresses?.length) {
         const names = [
-            ...(options.dnsNames ?? []).map((value) => ({ type: "dns", value })),
-            ...(options.ipAddresses ?? []).map((value) => ({ type: "ip", value })),
+            ...(options.dnsNames ?? []).map((value) => ({
+                type: "dns",
+                value,
+            })),
+            ...(options.ipAddresses ?? []).map((value) => ({
+                type: "ip",
+                value,
+            })),
         ];
         extensions.push(new SubjectAlternativeNameExtension(names));
     }
@@ -362,8 +418,14 @@ function subjectIdentityExtensions(options) {
     const extensions = extensionValue(options);
     if (options.dnsNames?.length || options.ipAddresses?.length) {
         const names = [
-            ...(options.dnsNames ?? []).map((value) => ({ type: "dns", value })),
-            ...(options.ipAddresses ?? []).map((value) => ({ type: "ip", value })),
+            ...(options.dnsNames ?? []).map((value) => ({
+                type: "dns",
+                value,
+            })),
+            ...(options.ipAddresses ?? []).map((value) => ({
+                type: "ip",
+                value,
+            })),
         ];
         extensions.push(new SubjectAlternativeNameExtension(names));
     }
@@ -373,11 +435,36 @@ function subjectIdentityExtensions(options) {
     assertAggregateExtensionSize(extensions);
     return extensions;
 }
-/** Creates an ephemeral keypair whose private key is nonextractable. */
+/**
+ * Creates an ephemeral keypair whose private key is nonextractable.
+ *
+ * @param options Key algorithm, defaulting to ECDSA P-256.
+ * @returns Generated keypair.
+ * @throws {X509Error} With code `X509_FORMAT` for an unsupported algorithm.
+ * @throws {DOMException} If the Web Crypto provider cannot generate the requested key.
+ * @example
+ * ```ts
+ * import { generateSyntheticKeyPair } from "@neotales/x509";
+ * const keys = await generateSyntheticKeyPair();
+ * ```
+ */
 export async function generateSyntheticKeyPair(options = {}) {
     return await createKeyPair(options.algorithm ?? "ECDSA");
 }
-/** Creates a self-signed CA certificate using an ephemeral nonextractable key. */
+/**
+ * Creates a self-signed CA certificate using an ephemeral nonextractable key.
+ *
+ * @param options CA identity, validity, key and extension options.
+ * @returns The CA certificate and generated keypair.
+ * @throws {X509Error} With code `X509_FORMAT` or `X509_INVALID` for invalid options.
+ * @throws {RangeError} If an option exceeds its allowed bounds.
+ * @throws {Error} If certificate creation or Web Crypto fails.
+ * @example
+ * ```ts
+ * import { createCertificateAuthority } from "@neotales/x509";
+ * const ca = await createCertificateAuthority({ subject: "CN=Example CA" });
+ * ```
+ */
 export async function createCertificateAuthority(options) {
     options = snapshotRequestOptions(options);
     const validityMs = validateCertificateOptions(options);
@@ -396,9 +483,12 @@ export async function createCertificateAuthority(options) {
     assertAggregateExtensionSize(extensions);
     const algorithm = options.algorithm ?? "ECDSA";
     const keys = await createKeyPair(algorithm);
-    const now = options.now instanceof Date ? new Date(options.now.getTime()) : new Date();
-    if (!Number.isFinite(now.getTime()))
+    const now = options.now instanceof Date
+        ? new Date(options.now.getTime())
+        : new Date();
+    if (!Number.isFinite(now.getTime())) {
         throw new X509Error("X509_INVALID", "now must be a valid Date");
+    }
     const certificate = await X509CertificateGenerator.createSelfSigned({
         name: options.subject,
         keys,
@@ -410,7 +500,24 @@ export async function createCertificateAuthority(options) {
     });
     return { certificate, keys };
 }
-/** Issues from a snapshot of options and DER buffers after checking issuer CA constraints and key usage. The issuer key match is checked after signing; the issuer certificate's own signature and path are not validated. */
+/**
+ * Issues from a snapshot of options and DER buffers after checking issuer CA constraints and key usage.
+ * The issuer key match is checked after signing; the issuer certificate's own signature and path are not validated.
+ *
+ * @param issuer Issuer certificate.
+ * @param issuerPrivateKey Nonextractable issuer private signing key.
+ * @param options Subject identity, key, validity and extensions.
+ * @returns Certificate and, if generated, subject keypair.
+ * @throws {X509Error} With code `X509_FORMAT` or `X509_INVALID` for invalid inputs or issuer.
+ * @throws {RangeError} If bounds, validity, or path length constraints are violated.
+ * @throws {Error} If certificate creation or Web Crypto fails.
+ * @example
+ * ```ts
+ * import { createCertificateAuthority, issueCertificate } from "@neotales/x509";
+ * const ca = await createCertificateAuthority({ subject: "CN=CA" });
+ * const leaf = await issueCertificate(ca.certificate, ca.keys.privateKey, { subject: "CN=Leaf" });
+ * ```
+ */
 export async function issueCertificate(issuer, issuerPrivateKey, options) {
     const prepared = prepareIssueOptions(options);
     return await issueCertificatePrepared(issuer, issuerPrivateKey, prepared.options, prepared.validityMs, prepared.extensions);
@@ -426,10 +533,12 @@ function prepareIssueOptions(input) {
         throw new X509Error("X509_FORMAT", "keyCertSign usage is only valid when issuing a CA certificate");
     }
     if (options.isCertificateAuthority) {
-        if (options.pathLength !== undefined && (!Number.isSafeInteger(options.pathLength) || options.pathLength < 0)) {
+        if (options.pathLength !== undefined &&
+            (!Number.isSafeInteger(options.pathLength) || options.pathLength < 0)) {
             throw new RangeError("Intermediate CA path length must be a non-negative integer when specified");
         }
-        if (((options.keyUsages ?? KeyUsageFlags.keyCertSign) & KeyUsageFlags.keyCertSign) === 0) {
+        if (((options.keyUsages ?? KeyUsageFlags.keyCertSign) &
+            KeyUsageFlags.keyCertSign) === 0) {
             throw new X509Error("X509_FORMAT", "CA key usage must include keyCertSign");
         }
     }
@@ -439,7 +548,9 @@ function prepareIssueOptions(input) {
     const extensions = [
         new BasicConstraintsExtension(options.isCertificateAuthority ?? false, options.pathLength, options.isCertificateAuthority ?? false),
         ...(options.isCertificateAuthority
-            ? [new KeyUsagesExtension(options.keyUsages ?? KeyUsageFlags.keyCertSign, true)]
+            ? [
+                new KeyUsagesExtension(options.keyUsages ?? KeyUsageFlags.keyCertSign, true),
+            ]
             : []),
         ...identityExtensions,
     ];
@@ -449,7 +560,8 @@ function prepareIssueOptions(input) {
 async function issueCertificatePrepared(issuer, issuerPrivateKey, options, validityMs, extensions) {
     const constraints = issuer.getExtension(BasicConstraintsExtension);
     const issuerUsage = issuer.getExtension(KeyUsagesExtension);
-    if (!constraints?.ca || !issuerUsage || !(issuerUsage.usages & KeyUsageFlags.keyCertSign)) {
+    if (!constraints?.ca || !issuerUsage ||
+        !(issuerUsage.usages & KeyUsageFlags.keyCertSign)) {
         throw new X509Error("X509_FORMAT", "Issuer must have CA basic constraints and keyCertSign usage");
     }
     if (options.isCertificateAuthority && constraints.pathLength !== undefined) {
@@ -465,14 +577,19 @@ async function issueCertificatePrepared(issuer, issuerPrivateKey, options, valid
     if (issuerPrivateKey.type !== "private" || issuerPrivateKey.extractable) {
         throw new X509Error("X509_FORMAT", "Issuer signing key must be a nonextractable private key");
     }
-    const algorithm = options.algorithm ?? certificateAlgorithmForKey(issuerPrivateKey);
-    const now = options.now instanceof Date ? new Date(options.now.getTime()) : new Date();
-    if (!Number.isFinite(now.getTime()))
+    const algorithm = options.algorithm ??
+        certificateAlgorithmForKey(issuerPrivateKey);
+    const now = options.now instanceof Date
+        ? new Date(options.now.getTime())
+        : new Date();
+    if (!Number.isFinite(now.getTime())) {
         throw new X509Error("X509_INVALID", "now must be a valid Date");
+    }
     const requestedEnd = options.validityMs === undefined
         ? Math.min(now.getTime() + DEFAULT_VALIDITY_MS, issuer.notAfter.getTime())
         : now.getTime() + validityMs;
-    if (now < issuer.notBefore || now >= issuer.notAfter || requestedEnd > issuer.notAfter.getTime()) {
+    if (now < issuer.notBefore || now >= issuer.notAfter ||
+        requestedEnd > issuer.notAfter.getTime()) {
         throw new RangeError("Issued certificate validity must be within the issuer certificate validity");
     }
     const keys = options.publicKey ? undefined : await createKeyPair(algorithm);
@@ -492,11 +609,25 @@ async function issueCertificatePrepared(issuer, issuerPrivateKey, options, valid
     }
     return { certificate, keys };
 }
-/** Creates a self-signed PKCS#10 CSR using a fresh nonextractable private key. */
+/**
+ * Creates a self-signed PKCS#10 CSR using a fresh nonextractable private key.
+ *
+ * @param options Subject, key and requested extensions.
+ * @returns The request and generated keypair.
+ * @throws {X509Error} With code `X509_FORMAT` for invalid options.
+ * @throws {RangeError} If an option exceeds its allowed bounds.
+ * @throws {Error} If request creation or Web Crypto fails.
+ * @example
+ * ```ts
+ * import { createCertificateRequest } from "@neotales/x509";
+ * const csr = await createCertificateRequest({ subject: "CN=Leaf" });
+ * ```
+ */
 export async function createCertificateRequest(options) {
     options = snapshotRequestOptions(options);
-    if (!options.subject.trim())
+    if (!options.subject.trim()) {
         throw new X509Error("X509_FORMAT", "Certificate subject must not be empty");
+    }
     if (options.subject.length > MAX_SUBJECT_LENGTH) {
         throw new RangeError(`Certificate subject must not exceed ${MAX_SUBJECT_LENGTH} characters`);
     }
@@ -512,11 +643,41 @@ export async function createCertificateRequest(options) {
     });
     return { request, keys };
 }
-/** Checks the CSR's proof-of-possession signature; does not validate identity or trust. */
+/**
+ * Checks the CSR's proof-of-possession signature; does not validate identity or trust.
+ *
+ * @param request PKCS#10 request.
+ * @returns Whether the signature verifies.
+ * @throws {Error} If the upstream verifier or Web Crypto fails.
+ * @example
+ * ```ts
+ * import { createCertificateRequest, verifyCertificateRequest } from "@neotales/x509";
+ * const { request } = await createCertificateRequest({ subject: "CN=Leaf" });
+ * const valid = await verifyCertificateRequest(request);
+ * ```
+ */
 export async function verifyCertificateRequest(request) {
     return await request.verify();
 }
-/** Issues from a verified CSR public key using an option snapshot; subject and extensions come only from caller options. */
+/**
+ * Issues from a verified CSR public key using an option snapshot; subject and extensions come only from caller options.
+ *
+ * @param issuer Issuer certificate.
+ * @param issuerPrivateKey Nonextractable issuer private signing key.
+ * @param request CSR whose signature is verified.
+ * @param options Subject, validity and extension options.
+ * @returns Issued certificate.
+ * @throws {X509Error} With code `X509_FORMAT` or `X509_INVALID` for invalid input, issuer, or CSR signature.
+ * @throws {RangeError} If bounds, validity, or path length constraints are violated.
+ * @throws {Error} If request verification, key export, certificate creation, or Web Crypto fails.
+ * @example
+ * ```ts
+ * import { issueCertificateFromRequest } from "@neotales/x509";
+ * import type { X509Certificate, Pkcs10CertificateRequest } from "@neotales/x509";
+ * declare const issuer: X509Certificate, key: CryptoKey, request: Pkcs10CertificateRequest;
+ * const issued = await issueCertificateFromRequest(issuer, key, request, { subject: "CN=Leaf" });
+ * ```
+ */
 export async function issueCertificateFromRequest(issuer, issuerPrivateKey, request, options) {
     const prepared = prepareIssueOptions(options);
     if (!await verifyCertificateRequest(request)) {
@@ -526,13 +687,43 @@ export async function issueCertificateFromRequest(issuer, issuerPrivateKey, requ
     const result = await issueCertificatePrepared(issuer, issuerPrivateKey, { ...prepared.options, publicKey }, prepared.validityMs, prepared.extensions);
     return { certificate: result.certificate };
 }
-/** Verifies only a certificate's signature against the supplied issuer certificate. */
+/**
+ * Verifies only a certificate's signature against the supplied issuer certificate.
+ *
+ * @param certificate Certificate to verify.
+ * @param issuer Candidate issuer certificate.
+ * @returns False for an issuer-name mismatch, otherwise the signature verification result.
+ * @throws {Error} If the upstream verifier or Web Crypto fails.
+ * @example
+ * ```ts
+ * import { verifyCertificateSignature } from "@neotales/x509";
+ * import type { X509Certificate } from "@neotales/x509";
+ * declare const certificate: X509Certificate, issuer: X509Certificate;
+ * const valid = await verifyCertificateSignature(certificate, issuer);
+ * ```
+ */
 export async function verifyCertificateSignature(certificate, issuer) {
     if (certificate.issuer !== issuer.subject)
         return false;
-    return await certificate.verify({ publicKey: issuer.publicKey, signatureOnly: true });
+    return await certificate.verify({
+        publicKey: issuer.publicKey,
+        signatureOnly: true,
+    });
 }
-/** Reports known SAN, key usage and EKU values alongside all extension OIDs. */
+/**
+ * Reports known SAN, key usage and EKU values alongside all extension OIDs.
+ *
+ * @param certificate Certificate whose extensions are inspected.
+ * @returns Extension identifiers, criticality, and recognized values.
+ * @throws {Error} If an extension cannot be decoded by the upstream implementation.
+ * @example
+ * ```ts
+ * import { inspectCertificateExtensions } from "@neotales/x509";
+ * import type { X509Certificate } from "@neotales/x509";
+ * declare const certificate: X509Certificate;
+ * const extensions = inspectCertificateExtensions(certificate);
+ * ```
+ */
 export function inspectCertificateExtensions(certificate) {
     return certificate.extensions.map((extension) => {
         const result = {
@@ -563,11 +754,12 @@ export * from "./pem.js";
 export * from "./ssh_wire.js";
 function certificate(input) {
     if (typeof input === "string")
-        return new X509Certificate(input);
+        return new X509CertificateImpl(input);
     const copy = Uint8Array.from(input);
-    const parsed = new X509Certificate(copy.buffer);
+    const parsed = new X509CertificateImpl(copy.buffer);
     const der = new Uint8Array(parsed.rawData);
-    if (der.length !== copy.length || der.some((byte, index) => byte !== copy[index])) {
+    if (der.length !== copy.length ||
+        der.some((byte, index) => byte !== copy[index])) {
         throw new X509Error("X509_FORMAT", "Certificate DER input contains trailing or non-canonical data");
     }
     return parsed;
@@ -575,6 +767,17 @@ function certificate(input) {
 /**
  * Parses DER bytes or PEM text into a snapshot of public certificate fields.
  * Parsing does not verify a signature, chain, revocation status, or trust.
+ *
+ * @param input DER bytes or PEM certificate text.
+ * @returns Snapshot of public certificate fields.
+ * @throws {X509Error} With code `X509_FORMAT` for trailing or non-canonical DER.
+ * @throws {Error} If the upstream parser rejects the input.
+ * @example
+ * ```ts
+ * import { parseCertificate } from "@neotales/x509";
+ * declare const der: Uint8Array;
+ * const info = parseCertificate(der);
+ * ```
  */
 export function parseCertificate(input) {
     const parsed = certificate(input);
@@ -587,15 +790,54 @@ export function parseCertificate(input) {
         signatureAlgorithm: parsed.signatureAlgorithm.name,
     };
 }
-/** Converts DER bytes or PEM text to canonical PEM; does not validate trust. */
+/**
+ * Converts DER bytes or PEM text to canonical PEM; does not validate trust.
+ *
+ * @param input DER bytes or PEM certificate text.
+ * @returns PEM certificate text.
+ * @throws {X509Error} With code `X509_FORMAT` for trailing or non-canonical DER.
+ * @throws {Error} If the upstream parser rejects the input.
+ * @example
+ * ```ts
+ * import { certificateToPem } from "@neotales/x509";
+ * declare const der: Uint8Array;
+ * const pem = certificateToPem(der);
+ * ```
+ */
 export function certificateToPem(input) {
     return certificate(input).toString("pem");
 }
-/** Converts PEM text or DER bytes to DER bytes; does not validate trust. */
+/**
+ * Converts PEM text or DER bytes to DER bytes; does not validate trust.
+ *
+ * @param input PEM text or DER certificate bytes.
+ * @returns DER certificate bytes.
+ * @throws {X509Error} With code `X509_FORMAT` for trailing or non-canonical DER.
+ * @throws {Error} If the upstream parser rejects the input.
+ * @example
+ * ```ts
+ * import { certificateToDer } from "@neotales/x509";
+ * declare const pem: string;
+ * const der = certificateToDer(pem);
+ * ```
+ */
 export function certificateToDer(input) {
     return new Uint8Array(certificate(input).rawData);
 }
-/** Returns lowercase SHA-256 hex of the certificate DER; does not validate trust. */
+/**
+ * Returns lowercase SHA-256 hex of the certificate DER; does not validate trust.
+ *
+ * @param input PEM text or DER certificate bytes.
+ * @returns Lowercase hexadecimal SHA-256 digest.
+ * @throws {X509Error} With code `X509_FORMAT` for trailing or non-canonical DER.
+ * @throws {Error} If certificate parsing or Web Crypto fails.
+ * @example
+ * ```ts
+ * import { certificateSha256 } from "@neotales/x509";
+ * declare const der: Uint8Array;
+ * const digest = await certificateSha256(der);
+ * ```
+ */
 export async function certificateSha256(input) {
     const der = certificateToDer(input);
     const digest = await crypto.subtle.digest("SHA-256", der.slice().buffer);

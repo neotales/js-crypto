@@ -1,24 +1,29 @@
 import { utf8Decode, utf8Encode } from "../text.ts";
 import { createInnerStream } from "../inner_stream.ts";
-import { KeePassError, cancelled, unsupported } from "../errors.ts";
+import { cancelled, KeePassError, unsupported } from "../errors.ts";
 import type { Database } from "../database.ts";
-import { semanticToDatabase, wipeSemanticDatabase } from "../xml/model_codec.ts";
+import {
+  semanticToDatabase,
+  wipeSemanticDatabase,
+} from "../xml/model_codec.ts";
 import { importXml } from "../xml.ts";
 import { writeEncryptedDatabaseXml } from "../xml/encrypted_writer.ts";
 import {
   DEFAULT_LEGACY_DOCUMENT_LIMITS,
   type LegacyDocumentLimits,
-  type LegacySaveSettings,
   type LegacySaveOptions,
+  type LegacySaveSettings,
   readLegacyDocument,
   writeLegacyDocument,
 } from "../legacy/document.ts";
 
 /** The explicit format opt-in required for legacy database operations. */
 export interface LegacyKdbx3OptIn {
+  /** Explicitly permit use of the unauthenticated KDBX3 format. */
   readonly allowLegacyKdbx3: true;
 }
 
+/** Options for opening a legacy database. */
 export interface LegacyDatabaseReadOptions extends LegacyKdbx3OptIn {
   /** Per-limit overrides; unspecified values use {@link DEFAULT_LEGACY_DOCUMENT_LIMITS}. */
   readonly limits?: Partial<LegacyDocumentLimits>;
@@ -26,6 +31,7 @@ export interface LegacyDatabaseReadOptions extends LegacyKdbx3OptIn {
   readonly signal?: AbortSignal;
 }
 
+/** Options for saving a legacy database. */
 export interface LegacyDatabaseWriteOptions extends LegacyKdbx3OptIn {
   /** Previously returned settings; individual options below override corresponding settings. */
   readonly settings?: LegacySaveSettings;
@@ -55,6 +61,19 @@ export interface LegacyDatabaseWriteOptions extends LegacyKdbx3OptIn {
  * `KeePassError.kind` for normalized codec failures). Cancellation is cooperative:
  * cancellable document/WebCrypto work receives the signal; synchronous XML/model
  * conversion observes it at stage boundaries.
+ *
+ * @param input KDBX3 file bytes.
+ * @param compositeKey Already-derived 32-byte composite key.
+ * @param options Explicit legacy opt-in, limits and cancellation.
+ * @returns The owned database and nonsecret save settings.
+ * @throws {KeePassError} For missing opt-in, invalid or unsupported input, exceeded limits or cancellation.
+ * @example
+ * ```ts
+ * import { readLegacyDatabase } from "@neotales/keepass";
+ * declare const fileBytes: Uint8Array, compositeKey: Uint8Array;
+ * const opened = await readLegacyDatabase(fileBytes, compositeKey, { allowLegacyKdbx3: true });
+ * opened.database.dispose();
+ * ```
  */
 export async function readLegacyDatabase(
   input: Uint8Array,
@@ -126,6 +145,18 @@ export async function readLegacyDatabase(
  * precedence is individual `transformRounds`, `compression`, `innerStreamId`,
  * and `blockBytes`, then matching `settings`, then documented defaults for all
  * but required rounds. Concurrent model mutation during serialization is unsupported.
+ *
+ * @param database Database to serialize.
+ * @param compositeKey Already-derived 32-byte composite key.
+ * @param options Explicit opt-in, KDF rounds or settings, limits and cancellation.
+ * @returns KDBX3.1 file bytes.
+ * @throws {KeePassError} For missing opt-in or rounds, unsupported settings, limits or cancellation.
+ * @example
+ * ```ts
+ * import { writeLegacyDatabase, type Database } from "@neotales/keepass";
+ * declare const database: Database, compositeKey: Uint8Array;
+ * const bytes = await writeLegacyDatabase(database, compositeKey, { allowLegacyKdbx3: true, transformRounds: 600000 });
+ * ```
  */
 export async function writeLegacyDatabase(
   database: Database,
@@ -140,7 +171,9 @@ export async function writeLegacyDatabase(
   }
   const transformRounds = options.transformRounds ?? settings?.transformRounds;
   if (transformRounds === undefined) {
-    throw unsupported("AES-KDF rounds or preserved save settings are required.");
+    throw unsupported(
+      "AES-KDF rounds or preserved save settings are required.",
+    );
   }
   const innerStreamId = options.innerStreamId ?? settings?.innerStreamId ?? 2;
   const compression = options.compression ?? settings?.compression ?? 0;
@@ -162,7 +195,11 @@ export async function writeLegacyDatabase(
     }
     check(options.signal);
     const text = utf8Decode(xml, true);
-    if (!text.startsWith('<?xml version="1.0" encoding="utf-8"?><KeePassFile><Meta>')) {
+    if (
+      !text.startsWith(
+        '<?xml version="1.0" encoding="utf-8"?><KeePassFile><Meta>',
+      )
+    ) {
       throw unsupported("KDBX3 XML writer produced an unexpected document");
     }
     const withHeaderHash = utf8Encode(
@@ -223,7 +260,9 @@ function normalizeError(error: unknown, signal?: AbortSignal): unknown {
       : code === "CHECKSUM"
       ? "malformed"
       : "malformed";
-    return new KeePassError(kind, "Legacy KDBX operation failed.", { cause: error });
+    return new KeePassError(kind, "Legacy KDBX operation failed.", {
+      cause: error,
+    });
   }
   return error;
 }

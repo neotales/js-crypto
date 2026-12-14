@@ -17,6 +17,10 @@
       "command": "vjs --node-globals eng/scripts/check-action-pins.vts",
       "description": "Verify GitHub Action commit SHA pins with version comments"
     },
+    "check:jsdoc": {
+      "command": "vjs eng/scripts/check-jsdoc.vts",
+      "description": "Verify complete JSDoc (summary, @param, @returns, @throws, @example import integrity) across every exported entrypoint of all four public packages"
+    },
     "test:types": {
       "command": "deno check jsr/crypto/mod.ts jsr/age/mod.ts jsr/keepass/mod.ts jsr/x509/mod.ts",
       "description": "Typecheck all four JSR packages"
@@ -71,7 +75,7 @@
     },
     "check": {
       "description": "Run all js-crypto validation gates, including every VaelJS runtime profile",
-      "dependencies": ["build", "check:packages", "check:pins", "test:types", "test:deno", "test:node", "test:bun", "test:vaeljs", "test:vaeljs-native", "test:vaeljs-lite", "test:vaeljs-lite-native", "check:pack"],
+      "dependencies": ["build", "check:packages", "check:pins", "check:jsdoc", "test:types", "test:deno", "test:node", "test:bun", "test:vaeljs", "test:vaeljs-native", "test:vaeljs-lite", "test:vaeljs-lite-native", "check:pack"],
       "command": "echo 'js-crypto checks passed'"
     }
   }

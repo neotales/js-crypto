@@ -3,7 +3,19 @@ import { X509Error } from "./errors.js";
 import { asciiBytes, base64UrlEncode, utf8Decode, utf8Encode } from "./text.js";
 /** Stable, non-sensitive parse, policy, and verification failure. */
 export class OpenSshCertificateError extends X509Error {
+    /** Stable failure code. */
     code;
+    /**
+     * Creates an OpenSSH certificate error.
+     *
+     * @param code Stable failure code.
+     * @param message Description of the failure.
+     * @example
+     * ```ts
+     * import { OpenSshCertificateError } from "@neotales/x509";
+     * const error = new OpenSshCertificateError("INVALID_FORMAT", "Invalid certificate");
+     * ```
+     */
     constructor(code, message) {
         super(code, message);
         this.name = "OpenSshCertificateError";
@@ -177,6 +189,16 @@ const verificationData = new WeakMap();
 /**
  * Parses a binary SSH certificate public-key blob with strict field bounds.
  * No trust or signature claim is made by this function.
+ *
+ * @param input Binary OpenSSH certificate blob, at most 1 MiB.
+ * @returns Parsed certificate with private verification data retained.
+ * @throws {OpenSshCertificateError} With `INVALID_FORMAT`, `LIMIT_EXCEEDED`, or
+ * `UNSUPPORTED_ALGORITHM` for malformed, oversized, or unsupported input.
+ * @example
+ * ```ts
+ * import { parseOpenSshCertificate } from "@neotales/x509";
+ * const parse = (blob: Uint8Array) => parseOpenSshCertificate(blob);
+ * ```
  */
 export function parseOpenSshCertificate(input) {
     if (!(input instanceof Uint8Array))
@@ -480,7 +502,8 @@ async function verifyOpenSshCertificateInternal(certificate, caPublicKey, policy
         {
             const magnitude = unpaddedMpint(modulus);
             // Require at least a 2048-bit modulus: 256 bytes with the top bit set.
-            if (magnitude.length < 256 || (magnitude.length === 256 && !(magnitude[0] & 0x80))) {
+            if (magnitude.length < 256 ||
+                (magnitude.length === 256 && !(magnitude[0] & 0x80))) {
                 throw new OpenSshCertificateError("INVALID_FORMAT", "RSA CA modulus is below the 2048-bit minimum");
             }
             unpaddedMpint(exponent);
@@ -556,6 +579,21 @@ async function verifyOpenSshCertificateInternal(certificate, caPublicKey, policy
  * Verifies an OpenSSH certificate, wrapping raw Web Crypto / ML-DSA backend
  * failures (importKey, verify) into `OpenSshCertificateError` so callers
  * never see bare `DOMException`s from this API.
+ *
+ * @param certificate Certificate returned by `parseOpenSshCertificate`.
+ * @param caPublicKey Trusted ordinary SSH CA public-key blob.
+ * @param policy Required type, principal, Unix time, and allowed critical options.
+ * @returns Resolves without a value on successful verification.
+ * @throws {OpenSshCertificateError} With `INVALID_FORMAT`, `LIMIT_EXCEEDED`,
+ * `INVALID_POLICY`, `POLICY_REJECTED`, `UNSUPPORTED_ALGORITHM`, or
+ * `INVALID_SIGNATURE` for malformed data, rejected policy, unsupported algorithms,
+ * or failed signature verification. Unknown critical options are policy rejections.
+ * @example
+ * ```ts
+ * import { parseOpenSshCertificate, verifyOpenSshCertificate } from "@neotales/x509";
+ * const verify = (blob: Uint8Array, ca: Uint8Array) =>
+ *   verifyOpenSshCertificate(parseOpenSshCertificate(blob), ca, { type: "user", principal: "alice", now: 1700000000n });
+ * ```
  */
 export async function verifyOpenSshCertificate(certificate, caPublicKey, policy) {
     try {

@@ -23,7 +23,19 @@ const SIG1 = 0x9aa2d903;
 const SIG2 = 0xb54bfb67;
 const CRLF = [13, 10, 13, 10];
 /** Parses KDBX3 public header fields, including required inner-stream framing.
- * It does not derive keys, authenticate, decrypt, or validate a database. */
+ * It does not derive keys, authenticate, decrypt, or validate a database.
+ *
+ * @param data KDBX3 file bytes.
+ * @param options Resource-limit overrides.
+ * @returns Parsed header fields and bytes consumed.
+ * @throws {LegacyCodecError} For invalid, truncated, unsupported or oversized headers.
+ * @example
+ * ```ts
+ * import { readLegacyDatabase } from "@neotales/keepass";
+ * const opened = await readLegacyDatabase(fileBytes, compositeKey, { allowLegacyKdbx3: true });
+ * opened.database.dispose();
+ * ```
+ */
 export function readKdbx3Header(data, options = {}) {
     const limits = limitsWith(options);
     if (data.length > limits.maxInputBytes) {
@@ -107,7 +119,18 @@ export function readKdbx3Header(data, options = {}) {
         bytesRead: offset,
     };
 }
-/** Writes KDBX3 header field framing. All required fields and lengths are checked. */
+/** Writes KDBX3 header field framing. All required fields and lengths are checked.
+ *
+ * @param header Header fields to encode.
+ * @param options Resource-limit overrides.
+ * @returns Encoded header bytes.
+ * @throws {LegacyCodecError} For invalid fields or exceeded limits.
+ * @example
+ * ```ts
+ * import { writeLegacyDatabase } from "@neotales/keepass";
+ * const bytes = await writeLegacyDatabase(database, compositeKey, { allowLegacyKdbx3: true, transformRounds: 600000 });
+ * ```
+ */
 export function writeKdbx3Header(header, options = {}) {
     const limits = limitsWith(options);
     if (header.version !== "3.0" && header.version !== "3.1") {
@@ -167,7 +190,19 @@ export function writeKdbx3Header(header, options = {}) {
 }
 /** Verifies a decrypted inner stream's 32-byte start marker, then returns the
  * remaining bytes as a copy. Marker mismatch is only framing failure, not an
- * authenticated password result. */
+ * authenticated password result.
+ *
+ * @param data Decrypted stream including its marker.
+ * @param marker Expected 32-byte marker.
+ * @returns A copy of the remaining stream bytes.
+ * @throws {LegacyCodecError} For invalid, truncated or mismatched markers.
+ * @example
+ * ```ts
+ * import { readLegacyDatabase } from "@neotales/keepass";
+ * const opened = await readLegacyDatabase(fileBytes, compositeKey, { allowLegacyKdbx3: true });
+ * opened.database.dispose();
+ * ```
+ */
 export function readStreamStart(data, marker) {
     if (marker.length !== 32) {
         malformed("KDBX stream-start marker must be 32 bytes.");
@@ -180,7 +215,20 @@ export function readStreamStart(data, marker) {
     return new Uint8Array(data.subarray(32));
 }
 /** Reads legacy SHA-256 hashed blocks and checks the indexed zero terminator.
- * A successful return validates framing/checksums only, not file authenticity. */
+ * A successful return validates framing/checksums only, not file authenticity.
+ *
+ * @param data Encoded blocks.
+ * @param options Resource-limit overrides.
+ * @param signal Cooperative cancellation signal.
+ * @returns Concatenated payload bytes.
+ * @throws {LegacyCodecError} For malformed, truncated, oversized or mismatched blocks, or cancellation.
+ * @example
+ * ```ts
+ * import { readLegacyDatabase } from "@neotales/keepass";
+ * const opened = await readLegacyDatabase(fileBytes, compositeKey, { allowLegacyKdbx3: true });
+ * opened.database.dispose();
+ * ```
+ */
 export async function readHashedBlocks(data, options = {}, signal) {
     const limits = limitsWith(options);
     checkCancelled(signal);
@@ -257,7 +305,20 @@ export async function readHashedBlocks(data, options = {}, signal) {
         wipe(snapshot, ...chunks);
     }
 }
-/** Writes indexed SHA-256 blocks and a zero-hash, zero-length terminator. */
+/** Writes indexed SHA-256 blocks and a zero-hash, zero-length terminator.
+ *
+ * @param data Payload bytes.
+ * @param blockSize Maximum block size in bytes.
+ * @param options Resource-limit overrides.
+ * @param signal Cooperative cancellation signal.
+ * @returns Encoded hashed blocks.
+ * @throws {LegacyCodecError} For invalid size, exceeded limits or cancellation.
+ * @example
+ * ```ts
+ * import { writeLegacyDatabase } from "@neotales/keepass";
+ * const bytes = await writeLegacyDatabase(database, compositeKey, { allowLegacyKdbx3: true, transformRounds: 600000 });
+ * ```
+ */
 export async function writeHashedBlocks(data, blockSize, options = {}, signal) {
     const limits = limitsWith(options);
     checkCancelled(signal);

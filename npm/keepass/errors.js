@@ -10,10 +10,26 @@ const KIND_TO_CODE = {
     closed: "KEEPASS_CLOSED",
     not_found: "KEEPASS_NOT_FOUND",
 };
+/** Error raised by KeePass operations with a stable code and failure category. */
 export class KeePassError extends Error {
+    /** Broad category of the failure. */
     kind;
+    /** Stable machine-readable error code. */
     code;
+    /** Resource-limit details, when provided. */
     limit;
+    /**
+     * Creates a KeePass error.
+     *
+     * @param kind Broad failure category used to select the default code.
+     * @param message Human-readable description.
+     * @param options Optional code, limit details, and cause.
+     * @example
+     * ```ts
+     * import { KeePassError } from "@neotales/keepass";
+     * const error = new KeePassError("malformed", "Invalid input");
+     * ```
+     */
     constructor(kind, message, options) {
         super(message, options);
         this.name = "KeePassError";

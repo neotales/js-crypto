@@ -15,8 +15,8 @@ import {
   authenticateHeader,
   compressPayload,
   decompressPayload,
-  FramingError,
   extractOuterHeaderFields,
+  FramingError,
   type InnerBinary,
   parseInnerHeader,
   readHmacBlocks,
@@ -28,8 +28,8 @@ import {
 import { KeePassError } from "../errors.ts";
 import {
   DEFAULT_LIMITS,
-  validateLimits,
   type KeePassLimits,
+  validateLimits,
 } from "../limits.ts";
 import { createInnerStream, type InnerRandomStream } from "../inner_stream.ts";
 
@@ -55,9 +55,17 @@ function copyBinaries(binaries: readonly InnerBinary[]): InnerBinary[] {
         !(binary.data instanceof Uint8Array) ||
         typeof binary.protected !== "boolean" ||
         binary.data.length > LIMIT - totalBytes
-      ) throw new KeePassError("resource_limit", "Attachment records exceed the size limit.");
+      ) {
+        throw new KeePassError(
+          "resource_limit",
+          "Attachment records exceed the size limit.",
+        );
+      }
       totalBytes += binary.data.length;
-      copies.push({ data: Uint8Array.from(binary.data), protected: binary.protected });
+      copies.push({
+        data: Uint8Array.from(binary.data),
+        protected: binary.protected,
+      });
     }
     return copies;
   } catch (error) {
@@ -125,20 +133,36 @@ function checkpoint(signal?: AbortSignal): void {
     throw new KeePassError("cancelled", "KDBX operation cancelled");
   }
 }
+/** KDBX4 key derivation parameters: AES-KDF rounds or Argon2 cost factors. */
+export type Kdbx4KdfParameters =
+  | {
+    /** AES key derivation algorithm. */
+    kind: "aes-kdf";
+    /** Number of AES transformation rounds. */
+    rounds: number;
+  }
+  | {
+    /** Argon2 variant. */
+    kind: "argon2d" | "argon2id";
+    /** Memory cost in KiB. */
+    memoryKiB: number;
+    /** Number of passes over memory. */
+    iterations: number;
+    /** Number of parallel lanes. */
+    parallelism: number;
+  };
+
+/** Options for sealing an in-memory KDBX4 document. */
 export interface SealOptions {
   /** Synthetic composite key material, exactly 32 bytes; no password processing is performed. */
   compositeKey: Uint8Array;
   /** AES-KDF parameters (default 600,000 rounds; max 10,000,000) or Argon2 parameters (max 64 MiB and 16,777,216 KiB-passes). */
-  kdf?: { kind: "aes-kdf"; rounds: number } | {
-    kind: "argon2d" | "argon2id";
-    memoryKiB: number;
-    iterations: number;
-    parallelism: number;
-  };
+  kdf?: Kdbx4KdfParameters;
   /** Outer cipher; defaults to AES-256-CBC. */
   cipher?: "aes-256-cbc" | "chacha20";
   /** Payload compression; defaults to none. */
   compression?: "none" | "gzip";
+  /** Format version, defaulting to 4.1. */
   version?: "4.0" | "4.1";
   /** Opaque token from `openKdbx4`, only for rewrapping unchanged protected XML bytes. */
   innerStreamContext?: InnerStreamContext;
@@ -176,21 +200,29 @@ export interface OpenResult {
   binaries: InnerBinary[];
   /** Opaque context for resealing unchanged XML with protected-value bytes intact. */
   innerStreamContext: InnerStreamContext;
+  /** Non-secret settings extracted from the authenticated document. */
   readonly settings: Kdbx4SaveSettings;
 }
 
 /** Versioned non-secret settings suitable for a subsequent KDBX4 save. */
 export interface Kdbx4SaveSettings {
+  /** Settings schema version. */
   readonly version: 1;
+  /** KDBX file format version. */
   readonly formatVersion: "4.0" | "4.1";
+  /** Outer encryption cipher. */
   readonly cipher: "aes-256-cbc" | "chacha20";
+  /** Payload compression. */
   readonly compression: "none" | "gzip";
+  /** Protected-value inner stream identifier. */
   readonly streamId: 2 | 3;
-  readonly kdf: NonNullable<SealOptions["kdf"]>;
+  /** Key derivation parameters, excluding secret key material. */
+  readonly kdf: Kdbx4KdfParameters;
 }
 
 /** Opaque continuation token; the inner stream key is never exposed. */
 export interface InnerStreamContext {
+  /** Brand identifying the opaque context. */
   readonly __opaqueInnerStreamContext: unique symbol;
 }
 const streamContexts = new WeakMap<
@@ -201,7 +233,19 @@ const streamContexts = new WeakMap<
   }
 >();
 
-/** Runs protected-value work with a context-owned stream and disposes it on return. */
+/**
+ * Runs protected-value work with a context-owned stream and disposes it on return.
+ *
+ * @param context Live opaque stream context.
+ * @param operation Work performed with the stream.
+ * @returns The operation's result.
+ * @throws {KeePassError} If the context is unknown or disposed.
+ * @example
+ * ```ts
+ * import { InnerRandomStream } from "@neotales/keepass";
+ * const useStream = (stream: InnerRandomStream) => stream.dispose();
+ * ```
+ */
 export async function withInnerStream<T>(
   context: InnerStreamContext,
   operation: (stream: InnerRandomStream) => T | Promise<T>,
@@ -218,7 +262,19 @@ export async function withInnerStream<T>(
   }
 }
 
-/** Creates an opaque fresh-stream context for one encrypted save. */
+/**
+ * Creates an opaque fresh-stream context for one encrypted save.
+ *
+ * @param streamId Protected-value stream algorithm identifier.
+ * @returns Context owning a randomly generated key.
+ * @throws {KeePassError} If the random source returns an invalid buffer.
+ * @throws {TypeError} If the host random source rejects the request.
+ * @example
+ * ```ts
+ * import type { Kdbx4SaveSettings } from "@neotales/keepass";
+ * const streamId: Kdbx4SaveSettings["streamId"] = 2;
+ * ```
+ */
 export function createInnerStreamContext(streamId: 2 | 3): InnerStreamContext {
   const context = Object.freeze({}) as InnerStreamContext;
   streamContexts.set(context, {
@@ -228,7 +284,16 @@ export function createInnerStreamContext(streamId: 2 | 3): InnerStreamContext {
   return context;
 }
 
-/** Disposes key material owned by an opaque stream context. */
+/**
+ * Disposes key material owned by an opaque stream context.
+ *
+ * @param context Context to dispose; unknown or disposed contexts are ignored.
+ * @example
+ * ```ts
+ * import { Database } from "@neotales/keepass";
+ * new Database().dispose();
+ * ```
+ */
 export function disposeInnerStreamContext(context: InnerStreamContext): void {
   const state = streamContexts.get(context);
   if (state === undefined) return;
@@ -246,15 +311,37 @@ function randomBytes(length: number): Uint8Array {
   }
   return Uint8Array.from(bytes);
 }
-/** Seal synthetic XML bytes as an authenticated KDBX4 in-memory document. */
+/**
+ * Seals XML bytes as an authenticated KDBX4 in-memory document.
+ * XML and inner header together are limited to 64 MiB. Cancellation is
+ * cooperative between stages; an active cryptographic primitive may finish.
+ *
+ * @param xml XML payload bytes.
+ * @param options Composite key, settings, attachments and optional abort signal.
+ * @returns Authenticated encrypted KDBX bytes.
+ * @throws {KeePassError} For invalid arguments, resource limits, unsupported framing, or cancellation.
+ * @throws {CryptoError} If a cryptographic primitive fails.
+ * @throws {TypeError} If a host cryptographic or compression operation rejects its arguments.
+ * @throws {RangeError} If the host cannot allocate a required buffer.
+ * @example
+ * ```ts
+ * import { Database, saveDatabase } from "@neotales/keepass";
+ * const bytes = await saveDatabase(new Database(), new Uint8Array(32));
+ * ```
+ */
 export async function sealKdbx4(
   xml: Uint8Array,
   options: SealOptions,
 ): Promise<Uint8Array> {
-  if (!(xml instanceof Uint8Array) || xml.length > LIMIT ||
+  if (
+    !(xml instanceof Uint8Array) || xml.length > LIMIT ||
     !(options?.compositeKey instanceof Uint8Array) ||
-    options.compositeKey.length !== 32) {
-    throw new KeePassError("invalid_argument", "Invalid synthetic XML or composite key.");
+    options.compositeKey.length !== 32
+  ) {
+    throw new KeePassError(
+      "invalid_argument",
+      "Invalid synthetic XML or composite key.",
+    );
   }
   if (
     (options.cipher !== undefined && options.cipher !== "aes-256-cbc" &&
@@ -263,12 +350,17 @@ export async function sealKdbx4(
       options.compression !== "gzip") ||
     (options.version !== undefined && options.version !== "4.0" &&
       options.version !== "4.1")
-  ) throw new KeePassError("invalid_argument", "Unsupported KDBX save setting.");
-  const kdf = options.kdf === undefined
-    ? undefined
-    : { ...options.kdf };
-  if (kdf !== undefined && kdf.kind !== "aes-kdf" &&
-    kdf.kind !== "argon2d" && kdf.kind !== "argon2id") {
+  ) {
+    throw new KeePassError(
+      "invalid_argument",
+      "Unsupported KDBX save setting.",
+    );
+  }
+  const kdf = options.kdf === undefined ? undefined : { ...options.kdf };
+  if (
+    kdf !== undefined && kdf.kind !== "aes-kdf" &&
+    kdf.kind !== "argon2d" && kdf.kind !== "argon2id"
+  ) {
     throw new KeePassError("invalid_argument", "Unsupported KDF setting.");
   }
   let xmlCopy: Uint8Array | undefined;
@@ -283,8 +375,13 @@ export async function sealKdbx4(
     const contextState = options.innerStreamContext === undefined
       ? undefined
       : streamContexts.get(options.innerStreamContext);
-    if (options.innerStreamContext !== undefined && contextState === undefined) {
-      throw new KeePassError("invalid_argument", "Unknown inner stream context.");
+    if (
+      options.innerStreamContext !== undefined && contextState === undefined
+    ) {
+      throw new KeePassError(
+        "invalid_argument",
+        "Unknown inner stream context.",
+      );
     }
     contextCopy = contextState === undefined
       ? undefined
@@ -340,159 +437,182 @@ async function sealKdbx4Owned(
   const seed = random(32);
   const scratch: Uint8Array[] = [seed];
   try {
-  let transformSeed: Uint8Array;
-  let d: Uint8Array;
-  if (kdf.kind === "aes-kdf") {
-    const rounds = kdf.rounds;
-    if (!Number.isSafeInteger(rounds) || rounds < 1 || rounds > 10_000_000) {
-      throw new KeePassError(
-        "resource_limit",
-        "AES-KDF rounds exceed the limit.",
-      );
-    }
-    transformSeed = random(32);
-    scratch.push(transformSeed);
-    d = new VariantDictionary([
-      { key: "$UUID", value: { type: 0x42, value: uuidAes } },
-      { key: "S", value: { type: 0x42, value: transformSeed } },
-      { key: "R", value: { type: 0x05, value: BigInt(rounds) } },
-    ]).write();
-    scratch.push(d);
-  } else {
-    const { memoryKiB, iterations, parallelism } = kdf;
-    if (
-      !Number.isSafeInteger(parallelism) || parallelism < 1 ||
-      parallelism > 16 ||
-      !Number.isSafeInteger(memoryKiB) || memoryKiB < 8 * parallelism ||
-      memoryKiB > 65_536 ||
-      !Number.isSafeInteger(iterations) || iterations < 1 || iterations > 100 ||
-      memoryKiB * iterations > 16_777_216
-    ) {
-      throw new KeePassError(
-        "resource_limit",
-        "Argon2id costs exceed the limit.",
-      );
-    }
-    transformSeed = random(32);
-    scratch.push(transformSeed);
-    d = new VariantDictionary([
-      {
-        key: "$UUID",
-        value: {
-          type: 0x42,
-          value: kdf.kind === "argon2id" ? uuidArgon2id : uuidArgon2d,
+    let transformSeed: Uint8Array;
+    let d: Uint8Array;
+    if (kdf.kind === "aes-kdf") {
+      const rounds = kdf.rounds;
+      if (!Number.isSafeInteger(rounds) || rounds < 1 || rounds > 10_000_000) {
+        throw new KeePassError(
+          "resource_limit",
+          "AES-KDF rounds exceed the limit.",
+        );
+      }
+      transformSeed = random(32);
+      scratch.push(transformSeed);
+      d = new VariantDictionary([
+        { key: "$UUID", value: { type: 0x42, value: uuidAes } },
+        { key: "S", value: { type: 0x42, value: transformSeed } },
+        { key: "R", value: { type: 0x05, value: BigInt(rounds) } },
+      ]).write();
+      scratch.push(d);
+    } else {
+      const { memoryKiB, iterations, parallelism } = kdf;
+      if (
+        !Number.isSafeInteger(parallelism) || parallelism < 1 ||
+        parallelism > 16 ||
+        !Number.isSafeInteger(memoryKiB) || memoryKiB < 8 * parallelism ||
+        memoryKiB > 65_536 ||
+        !Number.isSafeInteger(iterations) || iterations < 1 ||
+        iterations > 100 ||
+        memoryKiB * iterations > 16_777_216
+      ) {
+        throw new KeePassError(
+          "resource_limit",
+          "Argon2id costs exceed the limit.",
+        );
+      }
+      transformSeed = random(32);
+      scratch.push(transformSeed);
+      d = new VariantDictionary([
+        {
+          key: "$UUID",
+          value: {
+            type: 0x42,
+            value: kdf.kind === "argon2id" ? uuidArgon2id : uuidArgon2d,
+          },
         },
-      },
-      { key: "S", value: { type: 0x42, value: transformSeed } },
-      { key: "M", value: { type: 0x05, value: BigInt(memoryKiB) * 1024n } },
-      { key: "I", value: { type: 0x05, value: BigInt(iterations) } },
-      { key: "P", value: { type: 0x04, value: parallelism } },
-      { key: "V", value: { type: 0x04, value: 0x13 } },
-    ]).write();
-    scratch.push(d);
-  }
-  const cipher = options.cipher ?? "aes-256-cbc";
-  const iv = random(cipher === "aes-256-cbc" ? 16 : 12);
-  scratch.push(iv);
-  const resumed = options.innerStreamContext === undefined
-    ? undefined
-    : streamContexts.get(options.innerStreamContext);
-  if (options.innerStreamContext !== undefined && resumed === undefined) {
-    throw new KeePassError("invalid_argument", "Unknown inner stream context.");
-  }
-  const streamKey = resumed === undefined ? random(32) : Uint8Array.from(resumed.key);
-  scratch.push(streamKey);
-  if (!streamKey.length) {
-    throw new KeePassError("invalid_argument", "Inner stream key is empty.");
-  }
-  const header = serializeOuterHeader({
-    version: options.version ?? "4.1",
-    cipher,
-    compression: options.compression ?? "none",
-    masterSeed: seed,
-    encryptionIv: iv,
-    kdfDictionary: d,
-  });
-  scratch.push(header);
-  const transformed = kdf.kind === "aes-kdf"
-    ? await aesKdf(
-      options.compositeKey as Bytes,
-      transformSeed as Bytes,
-      kdf.rounds,
-    )
-    : await argon2Async(
-      options.compositeKey as Bytes,
-      transformSeed as Bytes,
-      {
-        variant: kdf.kind,
-        iterations: kdf.iterations,
-        memoryKiB: kdf.memoryKiB,
-        parallelism: kdf.parallelism,
-        tagLength: 32,
-      },
-    );
-  scratch.push(transformed);
-  checkpoint(options.signal);
-  const cipherKey = sha256Sync(cat(seed, transformed));
-  const hmacBase = sha512Sync(cat(seed, transformed, Uint8Array.of(1)));
-  scratch.push(cipherKey, hmacBase);
-  let inner: Uint8Array;
-  try {
-    inner = serializeInnerHeader(
-      resumed?.streamId ?? 2,
-      streamKey,
-      options.binaries ?? [],
+        { key: "S", value: { type: 0x42, value: transformSeed } },
+        { key: "M", value: { type: 0x05, value: BigInt(memoryKiB) * 1024n } },
+        { key: "I", value: { type: 0x05, value: BigInt(iterations) } },
+        { key: "P", value: { type: 0x04, value: parallelism } },
+        { key: "V", value: { type: 0x04, value: 0x13 } },
+      ]).write();
+      scratch.push(d);
+    }
+    const cipher = options.cipher ?? "aes-256-cbc";
+    const iv = random(cipher === "aes-256-cbc" ? 16 : 12);
+    scratch.push(iv);
+    const resumed = options.innerStreamContext === undefined
+      ? undefined
+      : streamContexts.get(options.innerStreamContext);
+    if (options.innerStreamContext !== undefined && resumed === undefined) {
+      throw new KeePassError(
+        "invalid_argument",
+        "Unknown inner stream context.",
+      );
+    }
+    const streamKey = resumed === undefined
+      ? random(32)
+      : Uint8Array.from(resumed.key);
+    scratch.push(streamKey);
+    if (!streamKey.length) {
+      throw new KeePassError("invalid_argument", "Inner stream key is empty.");
+    }
+    const header = serializeOuterHeader({
+      version: options.version ?? "4.1",
+      cipher,
+      compression: options.compression ?? "none",
+      masterSeed: seed,
+      encryptionIv: iv,
+      kdfDictionary: d,
+    });
+    scratch.push(header);
+    const transformed = kdf.kind === "aes-kdf"
+      ? await aesKdf(
+        options.compositeKey as Bytes,
+        transformSeed as Bytes,
+        kdf.rounds,
+      )
+      : await argon2Async(
+        options.compositeKey as Bytes,
+        transformSeed as Bytes,
+        {
+          variant: kdf.kind,
+          iterations: kdf.iterations,
+          memoryKiB: kdf.memoryKiB,
+          parallelism: kdf.parallelism,
+          tagLength: 32,
+        },
+      );
+    scratch.push(transformed);
+    checkpoint(options.signal);
+    const cipherKey = sha256Sync(cat(seed, transformed));
+    const hmacBase = sha512Sync(cat(seed, transformed, Uint8Array.of(1)));
+    scratch.push(cipherKey, hmacBase);
+    let inner: Uint8Array;
+    try {
+      inner = serializeInnerHeader(
+        resumed?.streamId ?? 2,
+        streamKey,
+        options.binaries ?? [],
+        LIMIT,
+      );
+    } finally {
+      wipeBytes(streamKey as Bytes);
+    }
+    scratch.push(inner);
+    if (inner.length > LIMIT - xml.length) {
+      throw new KeePassError(
+        "resource_limit",
+        "Synthetic document exceeds the size limit.",
+      );
+    }
+    const payload = cat(inner, xml);
+    scratch.push(payload);
+    const compressed = await compressPayload(
+      payload,
+      options.compression ?? "none",
       LIMIT,
+      options.signal,
     );
-  } finally {
-    wipeBytes(streamKey as Bytes);
-  }
-  scratch.push(inner);
-  if (inner.length > LIMIT - xml.length) {
-    throw new KeePassError(
-      "resource_limit",
-      "Synthetic document exceeds the size limit.",
-    );
-  }
-  const payload = cat(inner, xml);
-  scratch.push(payload);
-  const compressed = await compressPayload(
-    payload,
-    options.compression ?? "none",
-    LIMIT,
-    options.signal,
-  );
-  scratch.push(compressed);
-  checkpoint(options.signal);
-  let encrypted: Uint8Array;
-  if (cipher === "aes-256-cbc") {
-    encrypted = await aesCbcEncrypt(
-      cipherKey as Bytes,
-      iv as Bytes,
-      compressed as Bytes,
-    );
-  } else {encrypted = chacha20(
-      cipherKey as Bytes,
-      iv as Bytes,
-      compressed as Bytes,
-    );}
-  scratch.push(encrypted);
-  checkpoint(options.signal);
-  const frame = await authenticateHeader(header, hmacBase);
-  scratch.push(frame);
-  checkpoint(options.signal);
-  const blocks = await writeHmacBlocks(encrypted, hmacBase, {
-    maxBytes: LIMIT,
-    checkpoint: () => checkpoint(options.signal),
-  });
-  scratch.push(blocks);
-  checkpoint(options.signal);
-  return cat(frame, blocks);
+    scratch.push(compressed);
+    checkpoint(options.signal);
+    let encrypted: Uint8Array;
+    if (cipher === "aes-256-cbc") {
+      encrypted = await aesCbcEncrypt(
+        cipherKey as Bytes,
+        iv as Bytes,
+        compressed as Bytes,
+      );
+    } else {encrypted = chacha20(
+        cipherKey as Bytes,
+        iv as Bytes,
+        compressed as Bytes,
+      );}
+    scratch.push(encrypted);
+    checkpoint(options.signal);
+    const frame = await authenticateHeader(header, hmacBase);
+    scratch.push(frame);
+    checkpoint(options.signal);
+    const blocks = await writeHmacBlocks(encrypted, hmacBase, {
+      maxBytes: LIMIT,
+      checkpoint: () => checkpoint(options.signal),
+    });
+    scratch.push(blocks);
+    checkpoint(options.signal);
+    return cat(frame, blocks);
   } finally {
     for (const bytes of scratch) wipeBytes(bytes as Bytes);
   }
 }
-/** Authenticate header and every payload block before decrypting or decompressing. */
+/**
+ * Authenticates the header and every payload block before decryption or decompression.
+ * Input and key are copied. Cancellation is cooperative between operations and
+ * blocks; an active cryptographic primitive may finish before abort is observed.
+ *
+ * @param input KDBX4 file bytes.
+ * @param options Composite key, resource ceilings, and optional abort signal.
+ * @returns Decrypted XML, attachments, stream context, and save settings.
+ * @throws {KeePassError} For malformed, truncated or unsupported input, resource limits, authentication failure, or cancellation.
+ * @throws {CryptoError} If a cryptographic primitive fails.
+ * @throws {TypeError} If a host cryptographic or compression operation rejects its arguments.
+ * @throws {RangeError} If the host cannot allocate a required buffer.
+ * @example
+ * ```ts
+ * import { openDatabase } from "@neotales/keepass";
+ * const open = (bytes: Uint8Array, key: Uint8Array) => openDatabase(bytes, key);
+ * ```
+ */
 export async function openKdbx4(
   input: Uint8Array,
   options: OpenOptions,
@@ -505,7 +625,10 @@ export async function openKdbx4(
     !Number.isSafeInteger(maxBytes) || maxBytes < 1 || maxBytes > LIMIT ||
     input.length > maxBytes + 1024 * 1024
   ) {
-    throw new KeePassError("resource_limit", "KDBX input exceeds configured bounds.");
+    throw new KeePassError(
+      "resource_limit",
+      "KDBX input exceeds configured bounds.",
+    );
   }
   if (options.limits !== undefined) validateLimits(options.limits);
   let inputCopy: Uint8Array | undefined;
@@ -584,7 +707,8 @@ async function openKdbx4Owned(
     !(options?.compositeKey instanceof Uint8Array) ||
     input.length > inputMaximum ||
     options.compositeKey.length !== 32 ||
-    !Number.isSafeInteger(payloadMaximum) || payloadMaximum < 1 || payloadMaximum > LIMIT ||
+    !Number.isSafeInteger(payloadMaximum) || payloadMaximum < 1 ||
+    payloadMaximum > LIMIT ||
     !Number.isSafeInteger(maximum) || maximum < 1 ||
     (options.maxKdfRounds !== undefined &&
       (!Number.isSafeInteger(options.maxKdfRounds) ||
@@ -621,9 +745,10 @@ async function openKdbx4Owned(
     throw new KeePassError("unsupported", "Unsupported KDF parameters.");
   }
   if (uuid.value.every((byte, i) => byte === uuidAes[i])) {
-    if (entries.length !== 3 || entries.some(({ key }) =>
-      !["$UUID", "S", "R"].includes(key)
-    )) throw new KeePassError("unsupported", "Unsupported AES-KDF parameters.");
+    if (
+      entries.length !== 3 ||
+      entries.some(({ key }) => !["$UUID", "S", "R"].includes(key))
+    ) throw new KeePassError("unsupported", "Unsupported AES-KDF parameters.");
     const salt = get("S"), iter = get("R");
     if (!salt || salt.type !== 0x42 || !iter || iter.type !== 0x05) {
       throw new KeePassError("malformed", "Invalid AES-KDF parameters.");
@@ -663,9 +788,12 @@ async function openKdbx4Owned(
     if (variant === undefined) {
       throw new KeePassError("unsupported", "Unsupported KDF.");
     }
-    if (entries.length !== 6 || entries.some(({ key }) =>
-      !["$UUID", "S", "M", "I", "P", "V"].includes(key)
-    )) throw new KeePassError("unsupported", "Unsupported Argon2 parameters.");
+    if (
+      entries.length !== 6 ||
+      entries.some(({ key }) =>
+        !["$UUID", "S", "M", "I", "P", "V"].includes(key)
+      )
+    ) throw new KeePassError("unsupported", "Unsupported Argon2 parameters.");
     const salt = get("S"),
       mem = get("M"),
       iter = get("I"),

@@ -5,6 +5,23 @@ import { XmlNode } from "./ast.js";
 import { utf8Decode } from "../text.js";
 const namePattern = /^[A-Za-z_][A-Za-z0-9_.-]*$/;
 const whitespacePattern = /^[ \t\r\n]*$/;
+/**
+ * Reads a bounded UTF-8 stream and parses its XML document.
+ *
+ * @param source Byte stream containing UTF-8 XML.
+ * @param options Parser limits, root requirement, and optional cancellation signal.
+ * @returns The parsed XML document.
+ * @throws {KeePassError} With kind `malformed` for invalid UTF-8 or XML, `unsupported`
+ * for forbidden XML features, `resource_limit` for size or depth limits, or `cancelled`
+ * when the signal is aborted.
+ * @throws {TypeError} If the stream cannot be read, such as when it is locked.
+ * @example
+ * ```ts
+ * import { importXml } from "@neotales/keepass";
+ * const source = new Blob(['<KeePassFile><Root><Group><UUID>AAAAAAAAAAAAAAAAAAAAAA==</UUID></Group></Root></KeePassFile>']).stream();
+ * const database = await importXml(source);
+ * ```
+ */
 export async function parseXmlStream(source, options = {}) {
     const limits = { ...DEFAULT_LIMITS, ...options.limits };
     if (limits.maxXmlChars < 1) {
@@ -33,6 +50,19 @@ export async function parseXmlStream(source, options = {}) {
         bytes.fill(0);
     }
 }
+/**
+ * Parses a UTF-8 byte array or string as bounded XML.
+ *
+ * @param input XML text or UTF-8 bytes.
+ * @param options Parser limits, root requirement, and optional cancellation signal.
+ * @returns The parsed XML document.
+ * @throws {KeePassError} For malformed or unsupported XML, exceeded limits, or cancellation.
+ * @example
+ * ```ts
+ * import { importXml } from "@neotales/keepass";
+ * const database = await importXml('<KeePassFile><Root><Group><UUID>AAAAAAAAAAAAAAAAAAAAAA==</UUID></Group></Root></KeePassFile>');
+ * ```
+ */
 export async function parseXml(input, options = {}) {
     if (typeof input !== "string") {
         const source = new ReadableStream({

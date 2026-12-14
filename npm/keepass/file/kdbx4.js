@@ -1,9 +1,9 @@
-import { semanticToDatabase, wipeSemanticDatabase } from "../xml/model_codec.js";
+import { semanticToDatabase, wipeSemanticDatabase, } from "../xml/model_codec.js";
 import { resolveLimits } from "../limits.js";
 import { resourceLimit } from "../errors.js";
 import { importXml } from "../xml.js";
 import { writeEncryptedDatabaseXml } from "../xml/encrypted_writer.js";
-import { openKdbx4, sealKdbx4, createInnerStreamContext, disposeInnerStreamContext, withInnerStream, } from "../transport/mod.js";
+import { createInnerStreamContext, disposeInnerStreamContext, openKdbx4, sealKdbx4, withInnerStream, } from "../transport/mod.js";
 import { cancelled, invalidArgument } from "../errors.js";
 const RECOMMENDED_SAVE_SETTINGS = {
     version: 1,
@@ -30,6 +30,19 @@ function check(signal) {
  * and between transport KDF, cipher, compression, header authentication and
  * payload-block operations. An active crypto primitive cannot be interrupted;
  * abort is observed when it completes.
+ *
+ * @param bytes KDBX4 file bytes.
+ * @param compositeKey Already-derived 32-byte composite key.
+ * @param options Limits and cooperative cancellation.
+ * @returns The owned database and reusable save settings.
+ * @throws {KeePassError} For invalid arguments, malformed or unsupported input, limits, authentication, cancellation or runtime failures.
+ * @example
+ * ```ts
+ * import { openDatabase } from "@neotales/keepass";
+ * declare const fileBytes: Uint8Array, compositeKey: Uint8Array;
+ * const opened = await openDatabase(fileBytes, compositeKey);
+ * opened.database.dispose();
+ * ```
  */
 export async function openDatabase(bytes, compositeKey, options = {}) {
     if (!(compositeKey instanceof Uint8Array) || compositeKey.length !== 32) {
@@ -70,7 +83,11 @@ export async function openDatabase(bytes, compositeKey, options = {}) {
                 // parsing (see xml/tree_codec.ts), before the model exists.
                 const entryCount = countEntries(database.root);
                 if (entryCount > limits.maxEntries) {
-                    throw resourceLimit("KDBX entry count exceeds the configured limit", { limit: "maxEntries", requested: entryCount, maximum: limits.maxEntries });
+                    throw resourceLimit("KDBX entry count exceeds the configured limit", {
+                        limit: "maxEntries",
+                        requested: entryCount,
+                        maximum: limits.maxEntries,
+                    });
                 }
                 check(options.signal);
                 return { database, settings: opened.settings };
@@ -103,6 +120,19 @@ export async function openDatabase(bytes, compositeKey, options = {}) {
  * no partial output is returned. Cancellation is checked between serialization
  * and transport stages and between payload blocks. An active crypto primitive
  * cannot be interrupted.
+ *
+ * @param database Mutable database to serialize.
+ * @param compositeKey Already-derived 32-byte composite key.
+ * @param profile Explicit settings or save options; defaults to recommended settings.
+ * @param options Optional cancellation signal.
+ * @returns Encrypted KDBX4 bytes.
+ * @throws {KeePassError} For invalid settings or key, limits, cancellation or runtime failures.
+ * @example
+ * ```ts
+ * import { saveDatabase, type Database } from "@neotales/keepass";
+ * declare const database: Database, compositeKey: Uint8Array;
+ * const bytes = await saveDatabase(database, compositeKey);
+ * ```
  */
 export async function saveDatabase(database, compositeKey, profile, options = {}) {
     // Third argument may be legacy raw settings, a KeePassSaveOptions object,
@@ -110,9 +140,13 @@ export async function saveDatabase(database, compositeKey, profile, options = {}
     let resolvedProfile;
     let resolvedSignal = options.signal;
     if (profile === undefined) {
-        resolvedProfile = { ...RECOMMENDED_SAVE_SETTINGS, kdf: { ...RECOMMENDED_SAVE_SETTINGS.kdf } };
+        resolvedProfile = {
+            ...RECOMMENDED_SAVE_SETTINGS,
+            kdf: { ...RECOMMENDED_SAVE_SETTINGS.kdf },
+        };
     }
-    else if (profile === null || typeof profile !== "object" || "version" in profile || "kdf" in profile) {
+    else if (profile === null || typeof profile !== "object" || "version" in profile ||
+        "kdf" in profile) {
         resolvedProfile = profile;
     }
     else {
@@ -122,10 +156,16 @@ export async function saveDatabase(database, compositeKey, profile, options = {}
             resolvedProfile = saveOptions.settings;
         }
         else if (saveOptions.preset === "preserve") {
-            throw invalidArgument("preset \"preserve\" requires settings from openDatabase");
+            throw invalidArgument('preset "preserve" requires settings from openDatabase');
         }
         else {
-            resolvedProfile = { ...RECOMMENDED_SAVE_SETTINGS, kdf: { ...RECOMMENDED_SAVE_SETTINGS.kdf }, ...(saveOptions.preset === "compatible" ? { formatVersion: "4.0" } : {}) };
+            resolvedProfile = {
+                ...RECOMMENDED_SAVE_SETTINGS,
+                kdf: { ...RECOMMENDED_SAVE_SETTINGS.kdf },
+                ...(saveOptions.preset === "compatible"
+                    ? { formatVersion: "4.0" }
+                    : {}),
+            };
         }
         options = { ...options, signal: resolvedSignal };
     }
@@ -190,12 +230,14 @@ function validateSettings(profile) {
         throw invalidArgument("Invalid KDBX save settings");
     const kdf = profile.kdf;
     if (kdf.kind === "aes-kdf") {
-        if (!Number.isSafeInteger(kdf.rounds) || kdf.rounds < 1 || kdf.rounds > 10_000_000) {
+        if (!Number.isSafeInteger(kdf.rounds) || kdf.rounds < 1 ||
+            kdf.rounds > 10_000_000) {
             throw invalidArgument("Invalid KDBX save settings");
         }
     }
     else if (kdf.kind === "argon2d" || kdf.kind === "argon2id") {
-        if (!Number.isSafeInteger(kdf.memoryKiB) || kdf.memoryKiB < 8 * kdf.parallelism ||
+        if (!Number.isSafeInteger(kdf.memoryKiB) ||
+            kdf.memoryKiB < 8 * kdf.parallelism ||
             kdf.memoryKiB > 65_536 || !Number.isSafeInteger(kdf.iterations) ||
             kdf.iterations < 1 || kdf.iterations > 100 ||
             !Number.isSafeInteger(kdf.parallelism) || kdf.parallelism < 1 ||

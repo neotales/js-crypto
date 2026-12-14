@@ -1,0 +1,626 @@
+import { isNotFoundError, readTextFileSync, readdirSync, statSync } from "vael:fs";
+import { join, resolve } from "vael:path";
+import { cmd } from "vael:exec";
+import { get } from "vael:env";
+
+// Static JSDoc gate for the four public packages under `jsr/`.
+//
+// For every entrypoint declared in a package's `deno.json` `"exports"` map:
+//   1. `deno doc --lint` must exit 0 (this catches undocumented properties,
+//      private type references and missing explicit types).
+//   2. `deno doc --json` must expose a non-empty summary (`jsDoc.doc`) on every
+//      exported declaration.
+//   3. Every exported function, method and constructor must document every
+//      parameter with `@param`, every non-`void` return with `@returns`, every
+//      throwing body with `@throws`, and carry at least one `@example`.
+//   4. Every `@neotales/...` import inside every `@example` must name a real
+//      package, a real export subpath of that package, and real symbols that
+//      the entrypoint actually exports.
+
+const PUBLIC_PACKAGES = ["age", "crypto", "keepass", "x509"] as const;
+const SCOPE = "@neotales/";
+
+export interface ExportEntry {
+  readonly subpath: string;
+  readonly file: string;
+}
+
+export interface JsDocTag {
+  readonly kind: string;
+  readonly name?: string;
+  readonly doc?: string;
+}
+
+export interface JsDoc {
+  readonly doc?: string;
+  readonly tags?: readonly JsDocTag[];
+}
+
+export interface DocLocation {
+  readonly filename: string;
+  readonly line: number;
+  readonly col: number;
+  readonly byteIndex: number;
+}
+
+export interface DocParam {
+  readonly kind: string;
+  readonly name?: string;
+  readonly optional?: boolean;
+  readonly tsType?: { readonly repr?: string; readonly kind?: string };
+}
+
+export interface DocFunctionDef {
+  readonly params?: readonly DocParam[];
+  readonly returnType?: { readonly repr?: string; readonly kind?: string };
+  readonly hasBody?: boolean;
+  readonly tsType?: { readonly repr?: string; readonly kind?: string };
+}
+
+export interface DocDeclaration {
+  readonly kind: string;
+  readonly declarationKind: string;
+  readonly jsDoc?: JsDoc;
+  readonly location?: DocLocation;
+  readonly def?: Record<string, unknown>;
+  readonly name?: string;
+  readonly accessibility?: string;
+  readonly readonly?: boolean;
+}
+
+export interface DocSymbol {
+  readonly name: string;
+  readonly declarations: readonly DocDeclaration[];
+}
+
+export interface DocNode {
+  readonly symbols: readonly DocSymbol[];
+}
+
+export interface DocFile {
+  readonly nodes: Record<string, DocNode>;
+}
+
+export interface ExampleImport {
+  readonly specifier: string;
+  readonly names: readonly string[];
+}
+
+export interface PackageRegistry {
+  readonly name: string;
+  /** Subpath (`.`, `./pem`, ...) mapped to the exported symbol names. */
+  readonly entrypoints: Map<string, Set<string>>;
+}
+
+export interface IssueContext {
+  /** Source text for the declaration file, if it could be read. */
+  readonly source?: string;
+  /** Names of same-package callables whose bodies throw. */
+  readonly throwingNames: ReadonlySet<string>;
+}
+
+/** Normalize a `deno.json` `"exports"` value into subpath/file entries. */
+export function exportEntries(manifest: { readonly exports?: unknown }): ExportEntry[] {
+  const exports = manifest.exports;
+  if (typeof exports === "string") return [{ subpath: ".", file: exports }];
+  if (!exports || typeof exports !== "object") {
+    throw new Error("package manifest must declare string or map exports");
+  }
+  const entries: ExportEntry[] = [];
+  for (const [subpath, target] of Object.entries(exports as Record<string, unknown>)) {
+    if (typeof target !== "string") {
+      throw new Error(`export subpath '${subpath}' must map to a string target`);
+    }
+    if (!subpath.startsWith(".")) {
+      throw new Error(`export subpath '${subpath}' must start with '.'`);
+    }
+    entries.push({ subpath, file: target });
+  }
+  entries.sort((left, right) => left.subpath.localeCompare(right.subpath));
+  return entries;
+}
+
+const IMPORT_PATTERN = /\bimport\s+(?:type\s+)?([^;]*?)\s*\bfrom\s*["']([^"']+)["']/g;
+
+/** Extract `import` statements (specifier + named symbols) from example text. */
+export function exampleImports(text: string): ExampleImport[] {
+  const found: ExampleImport[] = [];
+  for (const match of text.matchAll(IMPORT_PATTERN)) {
+    const clause = (match[1] ?? "").trim();
+    const specifier = match[2] ?? "";
+    const names: string[] = [];
+    const braces = /\{([^}]*)\}/.exec(clause);
+    if (braces) {
+      for (const raw of (braces[1] ?? "").split(",")) {
+        let piece = raw.trim();
+        if (!piece) continue;
+        if (piece.startsWith("type ")) piece = piece.slice(5).trim();
+        const imported = piece.split(/\s+as\s+/)[0]?.trim();
+        if (imported && imported !== "type") names.push(imported);
+      }
+    }
+    found.push({ specifier, names });
+  }
+  return found;
+}
+
+/** Split a `@neotales/<pkg>[/<subpath>]` specifier, or return `null`. */
+export function parseNeotalesSpecifier(
+  specifier: string,
+): { name: string; subpath: string } | null {
+  if (!specifier.startsWith(SCOPE)) return null;
+  const rest = specifier.slice(SCOPE.length);
+  const slash = rest.indexOf("/");
+  const pkg = slash === -1 ? rest : rest.slice(0, slash);
+  if (!pkg) return null;
+  const sub = slash === -1 ? "" : rest.slice(slash);
+  return { name: `${SCOPE}${pkg}`, subpath: sub === "" ? "." : `.${sub === "." ? "" : sub}` };
+}
+
+/** Return a human-readable problem for one example import, or `null`. */
+export function exampleImportIssue(
+  entry: ExampleImport,
+  registry: ReadonlyMap<string, PackageRegistry>,
+): string | null {
+  const parsed = parseNeotalesSpecifier(entry.specifier);
+  if (!parsed) return null;
+  const pkg = registry.get(parsed.name);
+  if (!pkg) return `unknown package '${parsed.name}'`;
+  const symbols = pkg.entrypoints.get(parsed.subpath);
+  if (!symbols) return `unknown subpath '${parsed.subpath}' in ${parsed.name}`;
+  for (const name of entry.names) {
+    if (!symbols.has(name)) {
+      return `symbol '${name}' is not exported by '${parsed.name}' subpath '${parsed.subpath}'`;
+    }
+  }
+  return null;
+}
+
+/** Every issue for the example docs of a declaration. */
+export function exampleIssues(
+  jsDoc: JsDoc | undefined,
+  registry: ReadonlyMap<string, PackageRegistry>,
+): string[] {
+  const issues: string[] = [];
+  const examples = (jsDoc?.tags ?? []).filter((tag) => tag.kind === "example");
+  for (const example of examples) {
+    const text = example.doc ?? "";
+    if (!/```ts\b/.test(text)) issues.push("@example must contain a fenced ```ts block");
+    for (const entry of exampleImports(text)) {
+      const problem = exampleImportIssue(entry, registry);
+      if (problem) issues.push(`@example import '${entry.specifier}': ${problem}`);
+    }
+  }
+  return issues;
+}
+
+function paramNames(params: readonly DocParam[] | undefined): string[] {
+  return (params ?? []).filter((param) => param.kind === "identifier").map((param) =>
+    param.name ?? ""
+  ).filter((name) => name.length > 0);
+}
+
+function tagParamNames(jsDoc: JsDoc | undefined): Set<string> {
+  const names = new Set<string>();
+  for (const tag of jsDoc?.tags ?? []) {
+    if (tag.kind === "param" && tag.name) names.add(tag.name);
+  }
+  return names;
+}
+
+/** Issues for a function-like declaration (function, method, constructor). */
+export function functionIssues(
+  label: string,
+  jsDoc: JsDoc | undefined,
+  def: DocFunctionDef,
+  options: {
+    readonly isConstructor?: boolean;
+    readonly mayThrow?: boolean;
+    readonly registry: ReadonlyMap<string, PackageRegistry>;
+  },
+): string[] {
+  const issues: string[] = [];
+  const tags = jsDoc?.tags ?? [];
+  const documented = tagParamNames(jsDoc);
+  for (const name of paramNames(def.params)) {
+    if (!documented.has(name)) issues.push(`${label}: missing @param ${name}`);
+  }
+  const repr = def.returnType?.repr ?? "";
+  const returnsValue = repr !== "" && repr !== "void" && repr !== "Promise<void>" &&
+    repr !== "undefined" && repr !== "Promise<undefined>";
+  if (!options.isConstructor && returnsValue) {
+    if (!tags.some((tag) => tag.kind === "return")) {
+      issues.push(`${label}: missing @returns for return type ${repr}`);
+    }
+  }
+  if (options.mayThrow && !tags.some((tag) => tag.kind === "throws")) {
+    issues.push(`${label}: throws but has no @throws tag`);
+  }
+  if (!tags.some((tag) => tag.kind === "example")) {
+    issues.push(`${label}: missing @example`);
+  }
+  issues.push(...exampleIssues(jsDoc, options.registry));
+  return issues;
+}
+
+/**
+ * Strip comments and string/template contents while preserving byte offsets:
+ * every removed character becomes a space, so `indexOf`/positions still match
+ * the original source.
+ */
+export function stripNonCode(source: string): string {
+  const out = source.split("");
+  let index = 0;
+  while (index < source.length) {
+    const char = source[index];
+    const next = source[index + 1];
+    if (char === "/" && next === "/") {
+      while (index < source.length && source[index] !== "\n") {
+        out[index] = " ";
+        index++;
+      }
+      continue;
+    }
+    if (char === "/" && next === "*") {
+      out[index] = " ";
+      out[index + 1] = " ";
+      index += 2;
+      while (index < source.length && !(source[index] === "*" && source[index + 1] === "/")) {
+        out[index] = " ";
+        index++;
+      }
+      if (index < source.length) {
+        out[index] = " ";
+        out[index + 1] = " ";
+        index += 2;
+      }
+      continue;
+    }
+    if (char === '"' || char === "'" || char === "`") {
+      const quote = char;
+      index++;
+      while (index < source.length) {
+        if (source[index] === "\\") {
+          out[index] = " ";
+          out[index + 1] = " ";
+          index += 2;
+          continue;
+        }
+        if (source[index] === quote) break;
+        out[index] = " ";
+        index++;
+      }
+      index++;
+      continue;
+    }
+    index++;
+  }
+  return out.join("");
+}
+
+/** Source text of the block starting at the first `{` at/after `offset`. */
+export function blockAt(source: string, offset: number): string {
+  const code = stripNonCode(source);
+  const start = code.indexOf("{", offset);
+  if (start === -1) return "";
+  let depth = 0;
+  for (let index = start; index < code.length; index++) {
+    const char = code[index];
+    if (char === "{") depth++;
+    else if (char === "}") {
+      depth--;
+      if (depth === 0) return code.slice(start, index + 1);
+    }
+  }
+  return code.slice(start);
+}
+
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+/** Does the callable body throw directly or call a throwing same-package callable? */
+export function mayThrow(body: string, throwingNames: ReadonlySet<string>): boolean {
+  const code = stripNonCode(body);
+  if (/\bthrow\b/.test(code)) return true;
+  if (/\bnew\s+[A-Za-z_$][\w$]*Error\s*\(/.test(code)) return true;
+  for (const name of throwingNames) {
+    if (new RegExp(`\\b${escapeRegExp(name)}\\s*\\(`).test(code)) return true;
+  }
+  return false;
+}
+
+/** Issues for one exported symbol and all of its declarations. */
+export function symbolIssues(
+  symbol: DocSymbol,
+  context: IssueContext,
+  registry: ReadonlyMap<string, PackageRegistry>,
+): string[] {
+  const issues: string[] = [];
+  for (const declaration of symbol.declarations) {
+    if (declaration.declarationKind === "reference" || declaration.kind === "reference") continue;
+    const jsDoc = declaration.jsDoc;
+    if (!(jsDoc?.doc ?? "").trim()) issues.push(`${symbol.name}: missing JSDoc summary`);
+    const def = declaration.def ?? {};
+    const location = declaration.location;
+    const body = location && context.source ? blockAt(context.source, location.byteIndex) : "";
+    const throws = mayThrow(body, context.throwingNames);
+
+    switch (declaration.kind) {
+      case "function": {
+        issues.push(...functionIssues(
+          `${symbol.name}()`,
+          jsDoc,
+          def as DocFunctionDef,
+          { mayThrow: throws, registry },
+        ));
+        break;
+      }
+      case "class": {
+        for (const ctor of (def.constructors ?? []) as DocDeclaration[]) {
+          if (ctor.accessibility === "private" || ctor.accessibility === "protected") continue;
+          const ctorBody = ctor.location && context.source
+            ? blockAt(context.source, ctor.location.byteIndex)
+            : "";
+          issues.push(...functionIssues(
+            `${symbol.name}.constructor`,
+            ctor.jsDoc,
+            ctor as DocFunctionDef,
+            { isConstructor: true, mayThrow: mayThrow(ctorBody, context.throwingNames), registry },
+          ));
+        }
+        for (const method of (def.methods ?? []) as DocDeclaration[]) {
+          if (method.accessibility === "private" || method.accessibility === "protected") continue;
+          const methodBody = method.location && context.source
+            ? blockAt(context.source, method.location.byteIndex)
+            : "";
+          const fnDef = (method as unknown as { functionDef?: DocFunctionDef }).functionDef ?? {};
+          issues.push(...functionIssues(
+            `${symbol.name}.${method.name}()`,
+            method.jsDoc,
+            fnDef,
+            { mayThrow: mayThrow(methodBody, context.throwingNames), registry },
+          ));
+        }
+        for (const property of (def.properties ?? []) as DocDeclaration[]) {
+          if (property.accessibility === "private" || property.accessibility === "protected") continue;
+          if (!(property.jsDoc?.doc ?? "").trim()) {
+            issues.push(`${symbol.name}.${property.name}: missing JSDoc summary`);
+          }
+          issues.push(...exampleIssues(property.jsDoc, registry));
+        }
+        break;
+      }
+      case "interface":
+      case "typeAlias": {
+        const properties = (def.properties ?? []) as DocDeclaration[];
+        for (const property of properties) {
+          if (!(property.jsDoc?.doc ?? "").trim()) {
+            issues.push(`${symbol.name}.${property.name}: missing JSDoc summary`);
+          }
+        }
+        for (const method of (def.methods ?? []) as DocDeclaration[]) {
+          if (!(method.jsDoc?.doc ?? "").trim()) {
+            issues.push(`${symbol.name}.${method.name}: missing JSDoc summary`);
+          }
+          const methodBody = method.location && context.source
+            ? blockAt(context.source, method.location.byteIndex)
+            : "";
+          const fnDef = (method as unknown as { functionDef?: DocFunctionDef }).functionDef ?? {};
+          issues.push(...functionIssues(
+            `${symbol.name}.${method.name}()`,
+            method.jsDoc,
+            fnDef,
+            { mayThrow: mayThrow(methodBody, context.throwingNames), registry },
+          ));
+        }
+        break;
+      }
+      case "variable": {
+        const type = def.tsType as { kind?: string; params?: readonly DocParam[]; returnType?: DocFunctionDef["returnType"] } | undefined;
+        if (type?.kind === "function") {
+          issues.push(...functionIssues(
+            symbol.name,
+            jsDoc,
+            type as DocFunctionDef,
+            { mayThrow: throws, registry },
+          ));
+        }
+        break;
+      }
+      default:
+        break;
+    }
+  }
+  return issues;
+}
+
+/** Collect every public entrypoint and symbol name for all packages. */
+export function buildRegistry(
+  packages: ReadonlyArray<{
+    readonly dir: string;
+    readonly manifest: { readonly name: string; readonly exports?: unknown };
+    readonly docs: ReadonlyMap<string, DocFile>;
+  }>,
+): Map<string, PackageRegistry> {
+  const registry = new Map<string, PackageRegistry>();
+  for (const pkg of packages) {
+    const entrypoints = new Map<string, Set<string>>();
+    for (const entry of exportEntries(pkg.manifest)) {
+      const doc = pkg.docs.get(entry.subpath);
+      if (!doc) continue;
+      const names = new Set<string>();
+      for (const node of Object.values(doc.nodes)) {
+        for (const symbol of node.symbols) names.add(symbol.name);
+      }
+      entrypoints.set(entry.subpath, names);
+    }
+    registry.set(pkg.manifest.name, { name: pkg.manifest.name, entrypoints });
+  }
+  return registry;
+}
+
+function exists(path: string): boolean {
+  try {
+    statSync(path);
+    return true;
+  } catch (error) {
+    if (isNotFoundError(error)) return false;
+    throw error;
+  }
+}
+
+function packageFiles(dir: string): string[] {
+  const files: string[] = [];
+  for (const entry of readdirSync(dir)) {
+    if (entry.isDirectory) {
+      if (entry.name === "node_modules" || entry.name.startsWith(".")) continue;
+      files.push(...packageFiles(join(dir, entry.name)));
+      continue;
+    }
+    if (!entry.name.endsWith(".ts")) continue;
+    if (/\.test\.ts$|_test\.ts$|\.spec\.ts$/.test(entry.name)) continue;
+    files.push(join(dir, entry.name));
+  }
+  files.sort();
+  return files;
+}
+
+if ((import.meta as { main?: boolean }).main) {
+  const repoRoot = resolve(join((import.meta as { dirname: string }).dirname, "..", ".."));
+  const requested = (get("JSDOC_PACKAGES") ?? "").split(",").map((value) => value.trim())
+    .filter((value) => value.length > 0);
+  const selected = requested.length
+    ? PUBLIC_PACKAGES.filter((pkg) => requested.includes(pkg))
+    : [...PUBLIC_PACKAGES];
+  if (!selected.length) throw new Error(`JSDOC_PACKAGES must name one of ${PUBLIC_PACKAGES.join(", ")}`);
+
+  const summaries: string[] = [];
+  const failures: string[] = [];
+  const loaded: Array<{
+    dir: string;
+    manifest: { name: string; exports?: unknown };
+    docs: Map<string, DocFile>;
+    sources: Map<string, string>;
+  }> = [];
+
+  for (const pkg of selected) {
+    const dir = join(repoRoot, "jsr", pkg);
+    const manifestPath = join(dir, "deno.json");
+    if (!exists(manifestPath)) throw new Error(`missing package manifest ${manifestPath}`);
+    const manifest = JSON.parse(readTextFileSync(manifestPath)) as {
+      name?: string;
+      exports?: unknown;
+    };
+    if (typeof manifest.name !== "string") throw new Error(`${manifestPath} has no package name`);
+    const entries = exportEntries(manifest);
+    const entryFiles = entries.map((entry) => join(dir, entry.file));
+    for (const file of entryFiles) {
+      if (!exists(file)) throw new Error(`${manifest.name}: export target ${file} does not exist`);
+    }
+    const sources = new Map<string, string>();
+    for (const file of packageFiles(dir)) {
+      sources.set(resolve(file), readTextFileSync(file));
+    }
+
+    const lint = await cmd("deno", ["doc", "--lint", ...entryFiles])
+      .cwd(repoRoot).env("NO_COLOR", "1").maxOutputBytes(8_000_000).timeout(300_000)
+      .output();
+    if (!lint.success) {
+      failures.push(`deno doc --lint failed for ${manifest.name}:\n${lint.text()}\n${lint.errorText()}`);
+    }
+
+    const docs = new Map<string, DocFile>();
+    for (const entry of entries) {
+      const doc = await cmd("deno", [
+        "doc",
+        "--json",
+        join(dir, entry.file),
+      ]).cwd(repoRoot).env("NO_COLOR", "1").maxOutputBytes(64 * 1024 * 1024).timeout(300_000)
+        .output();
+      if (!doc.success) {
+        failures.push(`deno doc --json failed for ${manifest.name} ${entry.subpath}: ${doc.errorText()}`);
+        continue;
+      }
+      docs.set(entry.subpath, JSON.parse(doc.text()) as DocFile);
+    }
+    loaded.push({ dir, manifest: { name: manifest.name, exports: manifest.exports }, docs, sources });
+  }
+
+  const registry = buildRegistry(loaded);
+
+  const throwingNames = new Map<string, Set<string>>();
+  for (const pkg of loaded) {
+    const names = new Set<string>();
+    for (const doc of pkg.docs.values()) {
+      for (const node of Object.values(doc.nodes)) {
+        for (const symbol of node.symbols) {
+          for (const declaration of symbol.declarations) {
+            if (declaration.declarationKind === "reference" || declaration.kind === "reference") continue;
+            const def = declaration.def ?? {};
+            const candidates: Array<{ name?: string; location?: DocLocation }> = [
+              { name: symbol.name, location: declaration.location },
+              ...(((def.methods ?? []) as DocDeclaration[])),
+              ...(((def.constructors ?? []) as DocDeclaration[])),
+            ];
+            for (const candidate of candidates) {
+              const location = candidate.location;
+              if (!location) continue;
+              const source = pkg.sources.get(resolve(location.filename.replace("file://", "")));
+              if (!source) continue;
+              if (/\bthrow\b/.test(stripNonCode(blockAt(source, location.byteIndex)))) {
+                if (candidate.name) names.add(candidate.name);
+                if (declaration.kind === "function") names.add(symbol.name);
+              }
+            }
+          }
+        }
+      }
+    }
+    throwingNames.set(pkg.manifest.name, names);
+  }
+
+  for (const pkg of loaded) {
+    const entries = exportEntries(pkg.manifest);
+    let symbols = 0;
+    const issues = new Map<string, string>();
+    for (const entry of entries) {
+      const doc = pkg.docs.get(entry.subpath);
+      if (!doc) continue;
+      const seen = new Set<string>();
+      for (const node of Object.values(doc.nodes)) {
+        for (const symbol of node.symbols) {
+          if (seen.has(symbol.name)) continue;
+          seen.add(symbol.name);
+          symbols++;
+          const declaration = symbol.declarations[0];
+          const location = declaration?.location;
+          const source = location
+            ? pkg.sources.get(resolve(location.filename.replace("file://", "")))
+            : undefined;
+          const where = location
+            ? `${location.filename.replace(`file://${repoRoot}/`, "")}:${location.line}`
+            : entry.subpath;
+          for (const issue of symbolIssues(symbol, {
+            source,
+            throwingNames: throwingNames.get(pkg.manifest.name) ?? new Set(),
+          }, registry)) {
+            const key = `${where}: ${issue}`;
+            if (!issues.has(key)) issues.set(key, `${issue} (${where})`);
+          }
+        }
+      }
+    }
+    if (issues.size) {
+      for (const issue of issues.values()) failures.push(`${pkg.manifest.name}: ${issue}`);
+    }
+    summaries.push(`${pkg.manifest.name}: ${symbols} exported symbol(s), ${issues.size} JSDoc issue(s)`);
+  }
+
+  for (const line of summaries) console.log(line);
+  if (failures.length) {
+    for (const failure of failures) console.error(`ERROR: ${failure}`);
+    throw new Error(`JSDoc gate failed (${failures.length} issue group(s)).`);
+  }
+  console.log(`jsdoc OK (${selected.length} package(s))`);
+}

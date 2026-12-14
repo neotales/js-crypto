@@ -76,10 +76,12 @@ export function utf8Encode(input) {
             out.push(cp);
         else if (cp < 0x800)
             out.push(0xc0 | (cp >> 6), 0x80 | (cp & 0x3f));
-        else if (cp < 0x10000)
+        else if (cp < 0x10000) {
             out.push(0xe0 | (cp >> 12), 0x80 | ((cp >> 6) & 0x3f), 0x80 | (cp & 0x3f));
-        else
+        }
+        else {
             out.push(0xf0 | (cp >> 18), 0x80 | ((cp >> 12) & 0x3f), 0x80 | ((cp >> 6) & 0x3f), 0x80 | (cp & 0x3f));
+        }
     }
     return Uint8Array.from(out);
 }
@@ -102,8 +104,11 @@ export function utf8Decode(input, fatal = true) {
     }
     let result = "";
     let i = 0;
-    const fail = () => { if (fatal)
-        throw new TypeError("Invalid UTF-8"); return "�"; };
+    const fail = () => {
+        if (fatal)
+            throw new TypeError("Invalid UTF-8");
+        return "�";
+    };
     while (i < input.length) {
         const b0 = input[i];
         if (b0 < 0x80) {
@@ -196,8 +201,9 @@ function pureB64Decode(input, urlSafe) {
     const core = pad ? input.slice(0, -pad) : input;
     if (pad && input.length % 4 !== 0)
         throw new TypeError("Invalid base64");
-    if (!pad && urlSafe === false && input.length % 4 === 1)
+    if (!pad && urlSafe === false && input.length % 4 === 1) {
         throw new TypeError("Invalid base64");
+    }
     const byteLen = Math.floor((core.length * 6) / 8);
     const result = new Uint8Array(byteLen);
     let acc = 0;
@@ -238,14 +244,16 @@ export function base64Decode(input) {
             return Uint8Array.from(bytes);
         }
         catch (e) {
-            if (e instanceof TypeError && e.message === "Invalid base64")
+            if (e instanceof TypeError && e.message === "Invalid base64") {
                 throw e; /* fall through to pure for validation errors */
+            }
             throw e;
         }
     }
     const bytes = pureB64Decode(input, false);
-    if (pureB64Encode(bytes, B64, true) !== input)
+    if (pureB64Encode(bytes, B64, true) !== input) {
         throw new TypeError("Invalid base64");
+    }
     return bytes;
 }
 /** Base64url (unpadded) encode/decode helpers. */
@@ -263,9 +271,13 @@ export function base64UrlDecode(input) {
     const fromB64 = Uint8Array.fromBase64;
     if (typeof fromB64 === "function") {
         try {
-            const bytes = fromB64.call(Uint8Array, input, { alphabet: "base64url", omitPadding: true });
-            if (base64UrlEncode(bytes) !== input)
+            const bytes = fromB64.call(Uint8Array, input, {
+                alphabet: "base64url",
+                omitPadding: true,
+            });
+            if (base64UrlEncode(bytes) !== input) {
                 throw new TypeError("Invalid base64url");
+            }
             return Uint8Array.from(bytes);
         }
         catch (e) {
@@ -278,8 +290,9 @@ export function base64UrlDecode(input) {
     const std = input.replaceAll("-", "+").replaceAll("_", "/");
     const padded = std + "=".repeat((4 - (std.length % 4)) % 4);
     const bytes = pureB64Decode(padded, true);
-    if (base64UrlEncode(bytes) !== input)
+    if (base64UrlEncode(bytes) !== input) {
         throw new TypeError("Invalid base64url");
+    }
     return bytes;
 }
 /** ASCII bytes without a codec (bytes are char codes; input must be ASCII). */

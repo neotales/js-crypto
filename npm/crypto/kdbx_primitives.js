@@ -2,57 +2,191 @@ import { cbc, ecb } from "@noble/ciphers/aes.js";
 import { argon2d as nobleArgon2d, argon2dAsync as nobleArgon2dAsync, argon2id as nobleArgon2id, argon2idAsync as nobleArgon2idAsync, } from "@noble/hashes/argon2.js";
 import { hmac } from "@noble/hashes/hmac.js";
 import { sha1 } from "@noble/hashes/legacy.js";
-import { sha256 as nobleSha256, sha512 as nobleSha512 } from "@noble/hashes/sha2.js";
+import { sha256 as nobleSha256, sha512 as nobleSha512, } from "@noble/hashes/sha2.js";
 import { assertAttachedBytes } from "./utils.js";
 import { CryptoError } from "./errors.js";
 import { utf8Encode } from "./text.js";
 import { chacha20, salsa20 } from "./stream_ciphers.js";
-/** Clear byte buffers owned by the caller. */
+/**
+ * Clear byte buffers owned by the caller by filling them with zeroes.
+ *
+ * @param values Byte buffers to wipe; `undefined` values are ignored.
+ * @example
+ * ```ts
+ * import { wipeBytes } from "@neotales/crypto";
+ * const key = new Uint8Array(32);
+ * wipeBytes(key);
+ * ```
+ */
 export function wipeBytes(...values) {
     for (const value of values)
         value?.fill(0);
 }
-/** Return SHA-256 of `data` without modifying it. */
+/**
+ * Compute SHA-256 of `data` without modifying it.
+ *
+ * @param data Bytes to hash.
+ * @returns 32-byte SHA-256 digest.
+ * @throws {TypeError} If `data` is not a byte-sized array view.
+ * @throws {CryptoError} With `CRYPTO_DETACHED` for a detached buffer.
+ * @example
+ * ```ts
+ * import { sha256Sync } from "@neotales/crypto";
+ * const digest = sha256Sync(new TextEncoder().encode("message"));
+ * ```
+ */
 export function sha256Sync(data) {
     assertAttachedBytes(data);
     return nobleSha256(data);
 }
-/** Synchronous SHA-256 (preferred unsuffixed name). */
+/**
+ * Synchronous SHA-256 (preferred unsuffixed name).
+ *
+ * @param data Bytes to hash.
+ * @returns 32-byte SHA-256 digest.
+ * @throws {TypeError} If `data` is not a byte-sized array view.
+ * @throws {CryptoError} With `CRYPTO_DETACHED` for a detached buffer.
+ * @example
+ * ```ts
+ * import { sha256 } from "@neotales/crypto";
+ * const digest = sha256(new Uint8Array([1, 2, 3]));
+ * ```
+ */
 export const sha256 = sha256Sync;
-/** Return SHA-512 of `data` without modifying it. */
+/**
+ * Compute SHA-512 of `data` without modifying it.
+ *
+ * @param data Bytes to hash.
+ * @returns 64-byte SHA-512 digest.
+ * @throws {TypeError} If `data` is not a byte-sized array view.
+ * @throws {CryptoError} With `CRYPTO_DETACHED` for a detached buffer.
+ * @example
+ * ```ts
+ * import { sha512Sync } from "@neotales/crypto";
+ * const digest = sha512Sync(new Uint8Array([4, 5, 6]));
+ * ```
+ */
 export function sha512Sync(data) {
     assertAttachedBytes(data);
     return nobleSha512(data);
 }
-/** Synchronous SHA-512 (preferred unsuffixed name). */
+/**
+ * Synchronous SHA-512 (preferred unsuffixed name).
+ *
+ * @param data Bytes to hash.
+ * @returns 64-byte SHA-512 digest.
+ * @throws {TypeError} If `data` is not a byte-sized array view.
+ * @throws {CryptoError} With `CRYPTO_DETACHED` for a detached buffer.
+ * @example
+ * ```ts
+ * import { sha512 } from "@neotales/crypto";
+ * const digest = sha512(new Uint8Array([7, 8, 9]));
+ * ```
+ */
 export const sha512 = sha512Sync;
-/** Return HMAC-SHA-1 of `data`. */
+/**
+ * Compute HMAC-SHA-1 of `data` (legacy KDBX compatibility).
+ *
+ * @param key HMAC key bytes.
+ * @param data Message bytes.
+ * @returns 20-byte HMAC-SHA-1 tag.
+ * @throws {TypeError} If an argument is not a byte-sized array view.
+ * @throws {CryptoError} With `CRYPTO_DETACHED` for a detached buffer.
+ * @example
+ * ```ts
+ * import { hmacSha1 } from "@neotales/crypto";
+ * const tag = hmacSha1(new Uint8Array(4), new Uint8Array([1, 2]));
+ * ```
+ */
 export function hmacSha1(key, data) {
     assertAttachedBytes(key);
     assertAttachedBytes(data);
     return hmac(sha1, key, data);
 }
-/** Return HMAC-SHA-256 of `data`. */
+/**
+ * Compute HMAC-SHA-256 of `data`.
+ *
+ * @param key HMAC key bytes.
+ * @param data Message bytes.
+ * @returns 32-byte HMAC-SHA-256 tag.
+ * @throws {TypeError} If an argument is not a byte-sized array view.
+ * @throws {CryptoError} With `CRYPTO_DETACHED` for a detached buffer.
+ * @example
+ * ```ts
+ * import { hmacSha256 } from "@neotales/crypto";
+ * const tag = hmacSha256(new Uint8Array(4), new Uint8Array([1, 2]));
+ * ```
+ */
 export function hmacSha256(key, data) {
     assertAttachedBytes(key);
     assertAttachedBytes(data);
     return hmac(nobleSha256, key, data);
 }
-/** Return HMAC-SHA-512 of `data`. */
+/**
+ * Compute HMAC-SHA-512 of `data`.
+ *
+ * @param key HMAC key bytes.
+ * @param data Message bytes.
+ * @returns 64-byte HMAC-SHA-512 tag.
+ * @throws {TypeError} If an argument is not a byte-sized array view.
+ * @throws {CryptoError} With `CRYPTO_DETACHED` for a detached buffer.
+ * @example
+ * ```ts
+ * import { hmacSha512 } from "@neotales/crypto";
+ * const tag = hmacSha512(new Uint8Array(4), new Uint8Array([1, 2]));
+ * ```
+ */
 export function hmacSha512(key, data) {
     assertAttachedBytes(key);
     assertAttachedBytes(data);
     return hmac(nobleSha512, key, data);
 }
-/** Synchronous HMAC-SHA-256 compatibility alias. */
+/**
+ * Synchronous HMAC-SHA-256 compatibility alias.
+ *
+ * @param key HMAC key bytes.
+ * @param data Message bytes.
+ * @returns 32-byte HMAC-SHA-256 tag.
+ * @throws {TypeError} If an argument is not a byte-sized array view.
+ * @throws {CryptoError} With `CRYPTO_DETACHED` for a detached buffer.
+ * @example
+ * ```ts
+ * import { hmacSha256Sync } from "@neotales/crypto";
+ * const tag = hmacSha256Sync(new Uint8Array(4), new Uint8Array([1, 2]));
+ * ```
+ */
 export const hmacSha256Sync = hmacSha256;
-/** Synchronous HMAC-SHA-512 compatibility alias. */
+/**
+ * Synchronous HMAC-SHA-512 compatibility alias.
+ *
+ * @param key HMAC key bytes.
+ * @param data Message bytes.
+ * @returns 64-byte HMAC-SHA-512 tag.
+ * @throws {TypeError} If an argument is not a byte-sized array view.
+ * @throws {CryptoError} With `CRYPTO_DETACHED` for a detached buffer.
+ * @example
+ * ```ts
+ * import { hmacSha512Sync } from "@neotales/crypto";
+ * const tag = hmacSha512Sync(new Uint8Array(4), new Uint8Array([1, 2]));
+ * ```
+ */
 export const hmacSha512Sync = hmacSha512;
 /**
  * Apply the KeePass AES-KDF to a 32-byte composite key.
  * Costs are capped at ten million rounds. The result is SHA-256 of the
  * transformed key; inputs are not modified. Yields to the event loop every
  * 2,048 rounds; at the maximum cost this still takes substantial time.
+ *
+ * @param key 32-byte composite key.
+ * @param seed 32-byte AES-KDF seed.
+ * @param rounds Number of AES-256-ECB rounds (`1..10_000_000`).
+ * @returns 32-byte derived key (SHA-256 of the transformed key).
+ * @throws {RangeError} If `key`/`seed` are not 32 bytes or `rounds` is out of range.
+ * @example
+ * ```ts
+ * import { aesKdf } from "@neotales/crypto";
+ * const derived = await aesKdf(new Uint8Array(32), new Uint8Array(32), 600_000);
+ * ```
  */
 export async function aesKdf(key, seed, rounds) {
     if (key.length !== 32 || seed.length !== 32) {
@@ -80,6 +214,17 @@ export async function aesKdf(key, seed, rounds) {
 /**
  * Derive a KeePass Argon2d/Argon2id key. Costs are bounded to 100 iterations,
  * 64 MiB memory, 16 lanes and 64 output bytes to limit attacker-controlled work.
+ *
+ * @param password Password bytes or a UTF-8 string.
+ * @param salt Salt of at least 8 bytes.
+ * @param options Optional bounded Argon2 parameters.
+ * @returns Derived key bytes (`tagLength`, default 32).
+ * @throws {RangeError} If the variant, salt, iterations, lanes, memory, or tag length is out of range.
+ * @example
+ * ```ts
+ * import { argon2 } from "@neotales/crypto";
+ * const key = argon2("password", new Uint8Array(16));
+ * ```
  */
 export function argon2(password, salt, options = {}) {
     const prepared = prepareArgon2(password, salt, options);
@@ -97,6 +242,17 @@ export function argon2(password, salt, options = {}) {
  * event loop. Prefer this over {@link argon2} for UI and server event-loop use.
  * It has the same bounded parameters and defaults (3 iterations, 64 MiB,
  * one lane, 32-byte output); each scheduled work slice is at most about 10 ms.
+ *
+ * @param password Password bytes or a UTF-8 string.
+ * @param salt Salt of at least 8 bytes.
+ * @param options Optional bounded Argon2 parameters.
+ * @returns Derived key bytes (`tagLength`, default 32).
+ * @throws {RangeError} If the variant, salt, iterations, lanes, memory, or tag length is out of range.
+ * @example
+ * ```ts
+ * import { argon2Async } from "@neotales/crypto";
+ * const key = await argon2Async("password", new Uint8Array(16));
+ * ```
  */
 export async function argon2Async(password, salt, options = {}) {
     const prepared = prepareArgon2(password, salt, options);
@@ -157,14 +313,47 @@ function prepareArgon2(password, salt, options) {
         },
     };
 }
-/** Encrypt AES-CBC using PKCS#7 padding; CBC is unauthenticated. */
+/**
+ * Encrypt AES-CBC using PKCS#7 padding; CBC is unauthenticated.
+ *
+ * @param key AES key (16, 24, or 32 bytes).
+ * @param iv 16-byte initialization vector.
+ * @param plaintext Bytes to encrypt.
+ * @returns Ciphertext with PKCS#7 padding.
+ * @throws {RangeError} If the key or IV length is unsupported.
+ * @throws {TypeError} If an argument is not a byte-sized array view.
+ * @throws {CryptoError} With `CRYPTO_DETACHED` for a detached buffer.
+ * @example
+ * ```ts
+ * import { aesCbcEncrypt } from "@neotales/crypto";
+ * const ciphertext = await aesCbcEncrypt(new Uint8Array(32), new Uint8Array(16), new Uint8Array(5));
+ * ```
+ */
 export async function aesCbcEncrypt(key, iv, plaintext) {
     assertAttachedBytes(key);
     assertAttachedBytes(iv);
     assertAttachedBytes(plaintext);
     return cbc(key, iv).encrypt(plaintext);
 }
-/** Decrypt AES-CBC with PKCS#7 padding; callers must authenticate ciphertext separately. */
+/**
+ * Decrypt AES-CBC with PKCS#7 padding; callers must authenticate ciphertext separately.
+ *
+ * @param key AES key (16, 24, or 32 bytes).
+ * @param iv 16-byte initialization vector.
+ * @param ciphertext Ciphertext with PKCS#7 padding.
+ * @returns Unpadded plaintext bytes.
+ * @throws {RangeError} If the key, IV, or ciphertext length is invalid.
+ * @throws {Error} If PKCS#7 padding is invalid.
+ * @throws {TypeError} If an argument is not a byte-sized array view.
+ * @throws {CryptoError} With `CRYPTO_DETACHED` for a detached buffer.
+ * @example
+ * ```ts
+ * import { aesCbcEncrypt, aesCbcDecrypt } from "@neotales/crypto";
+ * const key = new Uint8Array(32);
+ * const iv = new Uint8Array(16);
+ * const plaintext = await aesCbcDecrypt(key, iv, await aesCbcEncrypt(key, iv, new Uint8Array(5)));
+ * ```
+ */
 export async function aesCbcDecrypt(key, iv, ciphertext) {
     assertAttachedBytes(key);
     assertAttachedBytes(iv);
@@ -178,6 +367,20 @@ export class ChaCha20StreamCipher {
     key;
     nonce;
     /** Create a protected-value stream with a 32-byte key and 12-byte nonce. */
+    /**
+     * Create a protected-value stream with a 32-byte key and 12-byte nonce.
+     *
+     * @param key 32-byte ChaCha20 key; copied, not retained by reference.
+     * @param nonce 12-byte nonce; copied, not retained by reference.
+     * @throws {RangeError} If the key or nonce length is wrong.
+     * @throws {TypeError} If an argument is not a byte-sized array view.
+     * @throws {CryptoError} With `CRYPTO_DETACHED` for a detached buffer.
+     * @example
+     * ```ts
+     * import { ChaCha20StreamCipher } from "@neotales/crypto";
+     * const stream = new ChaCha20StreamCipher(new Uint8Array(32), new Uint8Array(12));
+     * ```
+     */
     constructor(key, nonce) {
         assertAttachedBytes(key);
         assertAttachedBytes(nonce);
@@ -187,10 +390,24 @@ export class ChaCha20StreamCipher {
         this.key = Uint8Array.from(key);
         this.nonce = Uint8Array.from(nonce);
     }
-    /** XOR the next keystream bytes into `data`; mutates the supplied buffer. */
+    /**
+     * XOR the next keystream bytes into `data`; mutates the supplied buffer.
+     *
+     * @param data Bytes to transform in place.
+     * @throws {CryptoError} With `CRYPTO_CLOSED` after disposal, or `CRYPTO_DETACHED` for a detached buffer.
+     * @throws {TypeError} If `data` is not a byte-sized array view.
+     * @example
+     * ```ts
+     * import { ChaCha20StreamCipher } from "@neotales/crypto";
+     * const stream = new ChaCha20StreamCipher(new Uint8Array(32), new Uint8Array(12));
+     * const value = new Uint8Array(8);
+     * stream.transform(value);
+     * ```
+     */
     transform(data) {
-        if (this.disposed)
+        if (this.disposed) {
             throw new CryptoError("CRYPTO_CLOSED", "ChaCha20 stream is disposed");
+        }
         assertAttachedBytes(data);
         let done = 0;
         while (done < data.length) {
@@ -200,8 +417,9 @@ export class ChaCha20StreamCipher {
             try {
                 const stream = chacha20(this.key, this.nonce, scratch, Math.floor(this.offset / 64));
                 try {
-                    for (let i = 0; i < take; i++)
+                    for (let i = 0; i < take; i++) {
                         data[done + i] ^= stream[withinBlock + i];
+                    }
                 }
                 finally {
                     wipeBytes(stream);
@@ -214,8 +432,29 @@ export class ChaCha20StreamCipher {
             done += take;
         }
     }
-    [Symbol.dispose]() { this.dispose(); }
-    /** Wipe the owned key and nonce. */
+    /**
+     * Release the stream through explicit resource management.
+     *
+     * @example
+     * ```ts
+     * import { ChaCha20StreamCipher } from "@neotales/crypto";
+     * using stream = new ChaCha20StreamCipher(new Uint8Array(32), new Uint8Array(12));
+     * stream.transform(new Uint8Array(4));
+     * ```
+     */
+    [Symbol.dispose]() {
+        this.dispose();
+    }
+    /**
+     * Wipe the owned key and nonce.
+     *
+     * @example
+     * ```ts
+     * import { ChaCha20StreamCipher } from "@neotales/crypto";
+     * const stream = new ChaCha20StreamCipher(new Uint8Array(32), new Uint8Array(12));
+     * stream.dispose();
+     * ```
+     */
     dispose() {
         this.disposed = true;
         wipeBytes(this.key, this.nonce);
@@ -227,7 +466,20 @@ export class Salsa20StreamCipher {
     disposed = false;
     key;
     nonce;
-    /** Create a protected-value stream with a 16/32-byte key and 8-byte nonce. */
+    /**
+     * Create a protected-value stream with a 16/32-byte key and 8-byte nonce.
+     *
+     * @param key 16- or 32-byte Salsa20 key; copied, not retained by reference.
+     * @param nonce 8-byte nonce; copied, not retained by reference.
+     * @throws {RangeError} If the key or nonce length is wrong.
+     * @throws {TypeError} If an argument is not a byte-sized array view.
+     * @throws {CryptoError} With `CRYPTO_DETACHED` for a detached buffer.
+     * @example
+     * ```ts
+     * import { Salsa20StreamCipher } from "@neotales/crypto";
+     * const stream = new Salsa20StreamCipher(new Uint8Array(32), new Uint8Array(8));
+     * ```
+     */
     constructor(key, nonce) {
         assertAttachedBytes(key);
         assertAttachedBytes(nonce);
@@ -237,10 +489,24 @@ export class Salsa20StreamCipher {
         this.key = Uint8Array.from(key);
         this.nonce = Uint8Array.from(nonce);
     }
-    /** XOR the next keystream bytes into `data`; mutates the supplied buffer. */
+    /**
+     * XOR the next keystream bytes into `data`; mutates the supplied buffer.
+     *
+     * @param data Bytes to transform in place.
+     * @throws {CryptoError} With `CRYPTO_CLOSED` after disposal, or `CRYPTO_DETACHED` for a detached buffer.
+     * @throws {TypeError} If `data` is not a byte-sized array view.
+     * @example
+     * ```ts
+     * import { Salsa20StreamCipher } from "@neotales/crypto";
+     * const stream = new Salsa20StreamCipher(new Uint8Array(32), new Uint8Array(8));
+     * const value = new Uint8Array(8);
+     * stream.transform(value);
+     * ```
+     */
     transform(data) {
-        if (this.disposed)
+        if (this.disposed) {
             throw new CryptoError("CRYPTO_CLOSED", "Salsa20 stream is disposed");
+        }
         assertAttachedBytes(data);
         let done = 0;
         while (done < data.length) {
@@ -250,8 +516,9 @@ export class Salsa20StreamCipher {
             try {
                 const stream = salsa20(this.key, this.nonce, scratch, Math.floor(this.offset / 64));
                 try {
-                    for (let i = 0; i < take; i++)
+                    for (let i = 0; i < take; i++) {
                         data[done + i] ^= stream[withinBlock + i];
+                    }
                 }
                 finally {
                     wipeBytes(stream);
@@ -264,8 +531,29 @@ export class Salsa20StreamCipher {
             done += take;
         }
     }
-    [Symbol.dispose]() { this.dispose(); }
-    /** Wipe the owned key and nonce. */
+    /**
+     * Release the stream through explicit resource management.
+     *
+     * @example
+     * ```ts
+     * import { Salsa20StreamCipher } from "@neotales/crypto";
+     * using stream = new Salsa20StreamCipher(new Uint8Array(32), new Uint8Array(8));
+     * stream.transform(new Uint8Array(4));
+     * ```
+     */
+    [Symbol.dispose]() {
+        this.dispose();
+    }
+    /**
+     * Wipe the owned key and nonce.
+     *
+     * @example
+     * ```ts
+     * import { Salsa20StreamCipher } from "@neotales/crypto";
+     * const stream = new Salsa20StreamCipher(new Uint8Array(32), new Uint8Array(8));
+     * stream.dispose();
+     * ```
+     */
     dispose() {
         this.disposed = true;
         wipeBytes(this.key, this.nonce);

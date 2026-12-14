@@ -1,0 +1,165 @@
+import assert from "vael:assert";
+import test, { run } from "vael:test";
+import {
+  exampleImports,
+  exampleIssues,
+  exportEntries,
+  functionIssues,
+  mayThrow,
+  parseNeotalesSpecifier,
+  stripNonCode,
+  type JsDoc,
+  type PackageRegistry,
+} from "./check-jsdoc.vts";
+
+const registry = new Map<string, PackageRegistry>([
+  ["@neotales/sample", {
+    name: "@neotales/sample",
+    entrypoints: new Map([
+      [".", new Set(["run", "Sample"])],
+      ["./extra", new Set(["helper"])],
+    ]),
+  }],
+]);
+
+function doc(tags: JsDoc["tags"], summary = "Summary."): JsDoc {
+  return { doc: summary, tags };
+}
+
+const example = { kind: "example", doc: "```ts\nimport { run } from \"@neotales/sample\";\nrun();\n```" };
+
+test("accepts a fully documented function", () => {
+  const issues = functionIssues(
+    "run()",
+    doc([
+      { kind: "param", name: "input", doc: "Input value." },
+      { kind: "return", doc: "Result." },
+      { kind: "throws", doc: "When input is invalid." },
+      example,
+    ]),
+    { params: [{ kind: "identifier", name: "input" }], returnType: { repr: "string" } },
+    { mayThrow: true, registry },
+  );
+  assert.strictEquals(issues.length, 0);
+});
+
+test("reports a missing @param", () => {
+  const issues = functionIssues(
+    "run()",
+    doc([{ kind: "return", doc: "Result." }, example]),
+    { params: [{ kind: "identifier", name: "input" }], returnType: { repr: "string" } },
+    { registry },
+  );
+  assert.strictEquals(issues.some((issue) => issue.includes("missing @param input")), true);
+});
+
+test("reports a missing @returns for a non-void return", () => {
+  const issues = functionIssues(
+    "run()",
+    doc([{ kind: "param", name: "input", doc: "Input." }, example]),
+    { params: [{ kind: "identifier", name: "input" }], returnType: { repr: "Promise<string>" } },
+    { registry },
+  );
+  assert.strictEquals(issues.some((issue) => issue.includes("missing @returns")), true);
+});
+
+test("accepts a void function without @returns", () => {
+  const issues = functionIssues(
+    "run()",
+    doc([example]),
+    { params: [], returnType: { repr: "void" } },
+    { registry },
+  );
+  assert.strictEquals(issues.length, 0);
+});
+
+test("reports a throwing function without @throws", () => {
+  const issues = functionIssues(
+    "run()",
+    doc([example]),
+    { params: [], returnType: { repr: "void" } },
+    { mayThrow: true, registry },
+  );
+  assert.strictEquals(issues.some((issue) => issue.includes("no @throws")), true);
+});
+
+test("reports a missing @example", () => {
+  const issues = functionIssues(
+    "run()",
+    doc([]),
+    { params: [], returnType: { repr: "void" } },
+    { registry },
+  );
+  assert.strictEquals(issues.some((issue) => issue.includes("missing @example")), true);
+});
+
+test("parses named imports from an example", () => {
+  const found = exampleImports(
+    "```ts\nimport { run, Sample as Thing } from \"@neotales/sample\";\nimport * as ns from \"./local.ts\";\n```",
+  );
+  assert.strictEquals(found.length, 2);
+  assert.strictEquals(found[0]?.specifier, "@neotales/sample");
+  assert.strictEquals(found[0]?.names.join(","), "run,Sample");
+  assert.strictEquals(found[1]?.names.length, 0);
+});
+
+test("splits package names and subpaths", () => {
+  assert.strictEquals(JSON.stringify(parseNeotalesSpecifier("@neotales/sample")), JSON.stringify({ name: "@neotales/sample", subpath: "." }));
+  assert.strictEquals(JSON.stringify(parseNeotalesSpecifier("@neotales/sample/extra")), JSON.stringify({ name: "@neotales/sample", subpath: "./extra" }));
+  assert.strictEquals(parseNeotalesSpecifier("npm:left-pad"), null);
+});
+
+test("reports an unknown subpath in an example import", () => {
+  const issues = exampleIssues(doc([{
+    kind: "example",
+    doc: "```ts\nimport { run } from \"@neotales/sample/missing\";\n```",
+  }]), registry);
+  assert.strictEquals(issues.some((issue) => issue.includes("unknown subpath")), true);
+});
+
+test("reports an unknown package in an example import", () => {
+  const issues = exampleIssues(doc([{
+    kind: "example",
+    doc: "```ts\nimport { run } from \"@neotales/other\";\n```",
+  }]), registry);
+  assert.strictEquals(issues.some((issue) => issue.includes("unknown package")), true);
+});
+
+test("reports an unknown symbol in an example import", () => {
+  const issues = exampleIssues(doc([{
+    kind: "example",
+    doc: "```ts\nimport { nope } from \"@neotales/sample/extra\";\n```",
+  }]), registry);
+  assert.strictEquals(issues.some((issue) => issue.includes("symbol 'nope'")), true);
+});
+
+test("reports an unfenced example", () => {
+  const issues = exampleIssues(doc([{ kind: "example", doc: "import { run } from \"@neotales/sample\";" }]), registry);
+  assert.strictEquals(issues.some((issue) => issue.includes("fenced")), true);
+});
+
+test("accepts an example that imports an existing symbol", () => {
+  const issues = exampleIssues(doc([{
+    kind: "example",
+    doc: "```ts\nimport { helper } from \"@neotales/sample/extra\";\nhelper();\n```",
+  }]), registry);
+  assert.strictEquals(issues.length, 0);
+});
+
+test("normalizes string and map exports", () => {
+  assert.strictEquals(JSON.stringify(exportEntries({ exports: "./mod.ts" })), JSON.stringify([{ subpath: ".", file: "./mod.ts" }]));
+  const entries = exportEntries({ exports: { ".": "./mod.ts", "./pem": "./pem.ts" } });
+  assert.strictEquals(entries.length, 2);
+  assert.strictEquals(entries[1]?.subpath, "./pem");
+});
+
+test("ignores braces and throws inside strings and comments", () => {
+  const source = "function f() { // throw x\n const s = \"}\"; return s; }";
+  const code = stripNonCode(source);
+  assert.strictEquals(code.includes("throw"), false);
+  assert.strictEquals(mayThrow("function f() { throw new RangeError('x'); }", new Set()), true);
+  assert.strictEquals(mayThrow("function f() { return helper(); }", new Set(["helper"])), true);
+  assert.strictEquals(mayThrow("function f() { return 1; }", new Set(["helper"])), false);
+});
+
+if ((import.meta as { main?: boolean }).main) await run();

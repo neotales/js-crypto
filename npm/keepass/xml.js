@@ -12,6 +12,19 @@ import { parseTreeXml } from "./xml/tree_codec.js";
  * Parses bounded KeePass XML into a semantic document. Plain XML attachment
  * references default to legacy binary IDs; unknown XML is retained only when
  * `preserveUnknown` is enabled and still blocks lossless export.
+ *
+ * @param input XML text, UTF-8 bytes, or a byte stream.
+ * @param options Limits, cancellation, protected-value stream, and import settings.
+ * @returns The semantic database.
+ * @throws {KeePassError} With `KEEPASS_MALFORMED` for invalid XML, UTF-8 or values;
+ * `KEEPASS_UNSUPPORTED` for unsupported XML or protected values without a stream;
+ * `KEEPASS_LIMIT` for exceeded limits; or `KEEPASS_CANCELLED` on cancellation.
+ * @throws {TypeError} If an input stream cannot be read.
+ * @example
+ * ```ts
+ * import { importXml } from "@neotales/keepass";
+ * const db = await importXml('<KeePassFile><Root><Group><UUID>AAAAAAAAAAAAAAAAAAAAAA==</UUID></Group></Root></KeePassFile>');
+ * ```
  */
 export async function importXml(input, options = {}) {
     let document;
@@ -29,9 +42,39 @@ export async function importXml(input, options = {}) {
     }
     return await parseSemanticDocument(document, options);
 }
+/**
+ * Parses KeePass XML into a semantic database, as an alias of importXml.
+ *
+ * @param input XML text, UTF-8 bytes, or a byte stream.
+ * @param options Limits, cancellation, protected-value stream, and import settings.
+ * @returns The semantic database.
+ * @throws {KeePassError} For malformed or unsupported input, exceeded limits, or cancellation.
+ * @throws {TypeError} If an input stream cannot be read.
+ * @example
+ * ```ts
+ * import { parseSemanticXml } from "@neotales/keepass";
+ * const db = await parseSemanticXml('<KeePassFile><Root><Group><UUID>AAAAAAAAAAAAAAAAAAAAAA==</UUID></Group></Root></KeePassFile>');
+ * ```
+ */
 export async function parseSemanticXml(input, options = {}) {
     return await importXml(input, options);
 }
+/**
+ * Converts a parsed XML document into a semantic database.
+ *
+ * @param document Parsed XML document.
+ * @param options Limits, cancellation, protected-value stream, and import settings.
+ * @returns The semantic database.
+ * @throws {KeePassError} With `KEEPASS_MALFORMED` for invalid values or stream offset;
+ * `KEEPASS_UNSUPPORTED` for unsupported features or missing protected-value stream;
+ * `KEEPASS_LIMIT` for exceeded limits; or `KEEPASS_CANCELLED` on cancellation.
+ * @example
+ * ```ts
+ * import { parseSemanticDocument, type XmlDocument } from "@neotales/keepass";
+ * declare const document: XmlDocument;
+ * const db = await parseSemanticDocument(document);
+ * ```
+ */
 export async function parseSemanticDocument(document, options = {}) {
     const limits = resolveLimits(options.limits);
     const report = analyzeXmlExtensions(document.root, {
@@ -95,6 +138,17 @@ export async function parseSemanticDocument(document, options = {}) {
 /**
  * Exports semantic data as plain KeePass XML, never an encrypted KDBX file.
  * Refuses unknown/lossy input and protected fields or binaries.
+ *
+ * @param database Semantic database to serialize.
+ * @returns UTF-8 XML bytes.
+ * @throws {KeePassError} With `KEEPASS_UNSUPPORTED` for lossy data, protected values,
+ * unresolved attachments, or metadata that cannot be represented.
+ * @example
+ * ```ts
+ * import { exportXml, type SemanticDatabase } from "@neotales/keepass";
+ * declare const database: SemanticDatabase;
+ * const xml = exportXml(database);
+ * ```
  */
 export function exportXml(database) {
     if (!database.canSaveLosslessly) {
@@ -169,6 +223,20 @@ function parseXmlTimestampValue(value) {
 function parseTimestamp(value) {
     return toKeePassTimestamp(value);
 }
+/**
+ * Serializes a semantic database as plain UTF-8 KeePass XML.
+ *
+ * @param database Semantic database to serialize.
+ * @returns UTF-8 XML bytes.
+ * @throws {KeePassError} With `KEEPASS_UNSUPPORTED` for lossy data, protected values,
+ * unresolved attachments, or metadata that cannot be represented.
+ * @example
+ * ```ts
+ * import { exportSemanticXml, type SemanticDatabase } from "@neotales/keepass";
+ * declare const database: SemanticDatabase;
+ * const xml = exportSemanticXml(database);
+ * ```
+ */
 export function exportSemanticXml(database) {
     return writeSemanticXml(database, {
         binaryStorage: "legacy-xml",
@@ -181,6 +249,19 @@ export function exportSemanticXml(database) {
  * Protected values are transformed in XML traversal order using the supplied
  * caller-owned inner stream. This is internal codec support; plain export
  * remains fail-closed and does not accept a stream.
+ *
+ * @param database Semantic database to serialize.
+ * @param protectedStream Caller-owned stream for protected values.
+ * @param binaryStorage Location used for binary payloads.
+ * @returns UTF-8 XML bytes for the encrypted payload.
+ * @throws {KeePassError} With `KEEPASS_UNSUPPORTED` for lossy data, unresolved
+ * attachments, or metadata that cannot be represented.
+ * @example
+ * ```ts
+ * import { exportXml, type SemanticDatabase } from "@neotales/keepass";
+ * declare const database: SemanticDatabase;
+ * const xml = exportXml(database);
+ * ```
  */
 export function writeEncryptedSemanticXml(database, protectedStream, binaryStorage) {
     return writeSemanticXml(database, {

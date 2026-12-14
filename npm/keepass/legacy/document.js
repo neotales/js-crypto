@@ -1,6 +1,7 @@
 import { asciiBytes } from "../text.js";
 import { aesCbcDecrypt, aesCbcEncrypt, aesKdf } from "@neotales/crypto";
 import { DEFAULT_LEGACY_LIMITS, LegacyCodecError, readHashedBlocks, readKdbx3Header, readStreamStart, writeHashedBlocks, writeKdbx3Header, } from "./codec.js";
+/** Default legacy document limits, including one million KDF rounds and 64 MiB gzip output. */
 export const DEFAULT_LEGACY_DOCUMENT_LIMITS = Object.freeze({
     ...DEFAULT_LEGACY_LIMITS,
     maxAesKdfRounds: 1_000_000,
@@ -12,7 +13,21 @@ export const DEFAULT_LEGACY_DOCUMENT_LIMITS = Object.freeze({
  * file. Cancellation is cooperative: AES-KDF and crypto digest/decrypt steps
  * cannot be interrupted, so an abort waits for the active step and is checked
  * immediately afterward. Returned byte arrays are caller-owned. Temporary
- * buffer wiping is best-effort in a managed runtime. */
+ * buffer wiping is best-effort in a managed runtime.
+ *
+ * @param input KDBX3 file bytes.
+ * @param compositeKey Already-derived 32-byte key.
+ * @param overrides Resource-limit overrides.
+ * @param signal Cooperative cancellation signal.
+ * @returns Decrypted document and nonsecret settings.
+ * @throws {LegacyCodecError} For malformed, truncated, unsupported or oversized data, checksum failure, or cancellation.
+ * @example
+ * ```ts
+ * import { readLegacyDatabase } from "@neotales/keepass";
+ * const opened = await readLegacyDatabase(fileBytes, compositeKey, { allowLegacyKdbx3: true });
+ * opened.database.dispose();
+ * ```
+ */
 export async function readLegacyDocument(input, compositeKey, overrides = {}, signal) {
     checkCancelled(signal);
     const limits = documentLimits(overrides);
@@ -124,7 +139,20 @@ export async function readLegacyDocument(input, compositeKey, overrides = {}, si
  * with SHA-256 of the emitted header. An optional signal cancels cooperatively:
  * KDF and Web Crypto operations are not interruptible and cancellation waits
  * for the active stage. Temporary-buffer wiping is best-effort in a managed
- * runtime. Legacy CBC/block checksums do not authenticate the resulting file. */
+ * runtime. Legacy CBC/block checksums do not authenticate the resulting file.
+ *
+ * @param xml XML bytes with a HeaderHash element.
+ * @param options Explicit encryption settings and seeds.
+ * @param overrides Resource-limit overrides.
+ * @param signal Cooperative cancellation signal.
+ * @returns Encoded KDBX3.1 file bytes.
+ * @throws {LegacyCodecError} For malformed or unsupported settings, exceeded limits, or cancellation.
+ * @example
+ * ```ts
+ * import { writeLegacyDatabase } from "@neotales/keepass";
+ * const bytes = await writeLegacyDatabase(database, compositeKey, { allowLegacyKdbx3: true, transformRounds: 600000 });
+ * ```
+ */
 export async function writeLegacyDocument(xml, options, overrides = {}, signal) {
     checkCancelled(signal);
     const limits = documentLimits(overrides);

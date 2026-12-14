@@ -1,4 +1,5 @@
 import { invalidArgument } from "./errors.js";
+/** Default resource ceilings used when no override is supplied. */
 export const DEFAULT_LIMITS = Object.freeze({
     maxInputBytes: 64 * 1024 * 1024,
     maxHeaderBytes: 1024 * 1024,
@@ -16,12 +17,24 @@ export const DEFAULT_LIMITS = Object.freeze({
     maxArgon2WorkKibPasses: 16_777_216,
     maxEntries: 1_000_000,
 });
+/**
+ * Validates resource ceilings without modifying the input.
+ *
+ * @param limits Limits to validate; defaults to {@link DEFAULT_LIMITS}.
+ * @throws {KeePassError} With code `KEEPASS_INVALID` for invalid ceilings.
+ * @example
+ * ```ts
+ * import { resolveLimits } from "@neotales/keepass";
+ * resolveLimits();
+ * ```
+ */
 export function validateLimits(limits = DEFAULT_LIMITS) {
     // Tolerate limit objects constructed before maxArgon2WorkKibPasses/maxEntries existed.
     // Never mutate the caller's object: missing fields are read as defaults locally.
     const effective = {
         ...limits,
-        maxArgon2WorkKibPasses: limits.maxArgon2WorkKibPasses ?? DEFAULT_LIMITS.maxArgon2WorkKibPasses,
+        maxArgon2WorkKibPasses: limits.maxArgon2WorkKibPasses ??
+            DEFAULT_LIMITS.maxArgon2WorkKibPasses,
         maxEntries: limits.maxEntries ?? DEFAULT_LIMITS.maxEntries,
     };
     if (!Number.isSafeInteger(limits.maxInputBytes) || limits.maxInputBytes < 1 ||
@@ -49,6 +62,18 @@ export function validateLimits(limits = DEFAULT_LIMITS) {
         throw invalidArgument("KDBX resource limits must be finite and primitive-safe");
     }
 }
+/**
+ * Merges resource ceiling overrides with the defaults and validates the result.
+ *
+ * @param limits Optional overrides.
+ * @returns A new complete limits object.
+ * @throws {KeePassError} With code `KEEPASS_INVALID` for invalid ceilings.
+ * @example
+ * ```ts
+ * import { resolveLimits } from "@neotales/keepass";
+ * const limits = resolveLimits({ maxEntries: 1000 });
+ * ```
+ */
 export function resolveLimits(limits) {
     const resolved = { ...DEFAULT_LIMITS, ...limits };
     // Tolerate previously-constructed full limit objects lacking the new fields.

@@ -1,7 +1,20 @@
 import { utf8Decode } from "./text.js";
 /** Error parsing an untrusted KDBX header. */
 export class KdbxHeaderError extends Error {
+    /** Stable header failure code. */
     code;
+    /**
+     * Creates a header error.
+     *
+     * @param code Stable failure code.
+     * @param message Description of the failure.
+     * @throws {TypeError} If the runtime cannot construct the error.
+     * @example
+     * ```ts
+     * import { KdbxHeaderError } from "@neotales/keepass";
+     * const error = new KdbxHeaderError("MALFORMED_HEADER", "Invalid header");
+     * ```
+     */
     constructor(code, message) {
         super(message);
         this.name = "KdbxHeaderError";
@@ -25,6 +38,15 @@ const MAX_HEADER_BYTES = 1024 * 1024;
  * The header is limited to 1 MiB and 64 fields; the rest of a larger file is
  * not read or copied. Malformed/unsupported headers fail with
  * {@link KdbxHeaderError}.
+ *
+ * @param input KDBX file bytes.
+ * @returns Unauthenticated public header metadata.
+ * @throws {KdbxHeaderError} If the header is malformed, truncated, unsupported, too large, or contains invalid UTF-8.
+ * @example
+ * ```ts
+ * import { readKdbx4Header } from "@neotales/keepass";
+ * const parse = (bytes: Uint8Array) => readKdbx4Header(bytes);
+ * ```
  */
 export function readKdbx4Header(input) {
     if (!(input instanceof Uint8Array)) {
@@ -121,13 +143,14 @@ export { PathComparison, PathError, PathOptions } from "./path.js";
 export { entriesByPath, findEntryByPath, findGroupByPath } from "./path.js";
 export { KeePassColor, KeePassTimestamp, KeePassUuid } from "./primitives.js";
 export { VariantDictionary } from "./variant_dictionary.js";
+export { InnerRandomStream } from "./inner_stream.js";
 export { KeePassError } from "./errors.js";
 export { DEFAULT_LIMITS, resolveLimits } from "./limits.js";
 export { ProtectedValue, SecretBytes, SecretString } from "./secrets.js";
 export { decodeOtpSecret, encodeOtpSecret, formatOtpUri, hotp, OtpError, parseOtpUri, totp, verifyHotp, verifyTotp, } from "./otp.js";
 export { exportSemanticXml, exportXml, importXml, parseSemanticDocument, parseSemanticXml, } from "./xml.js";
 export { openDatabase, saveDatabase, } from "./file/kdbx4.js";
-export { readLegacyDatabase, writeLegacyDatabase, } from "./file/legacy.js";
+export { readLegacyDatabase, writeLegacyDatabase } from "./file/legacy.js";
 export { DEFAULT_LEGACY_DOCUMENT_LIMITS } from "./legacy/document.js";
 function readKdf(bytes) {
     // KDBX VariantDictionary v1: version bytes, typed key/value pairs, terminator.

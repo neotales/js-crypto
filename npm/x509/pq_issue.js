@@ -23,10 +23,12 @@ const SIGNATURE_LENGTHS = {
     mldsa87: 4627,
 };
 function bytesEqual(left, right) {
-    return left.length === right.length && left.every((byte, index) => byte === right[index]);
+    return left.length === right.length &&
+        left.every((byte, index) => byte === right[index]);
 }
 function snapshotDer(input, label, maxBytes) {
-    if (!(input instanceof Uint8Array) || input.length === 0 || input.length > maxBytes) {
+    if (!(input instanceof Uint8Array) || input.length === 0 ||
+        input.length > maxBytes) {
         throw new X509Error("X509_FORMAT", `${label} must be non-empty DER no larger than ${maxBytes} bytes`);
     }
     return Uint8Array.from(input);
@@ -34,33 +36,40 @@ function snapshotDer(input, label, maxBytes) {
 function validateIssuerDerShape(bytes) {
     let valueCount = 0;
     function scan(offset, limit, depth) {
-        if (depth > MAX_ISSUER_DER_DEPTH || ++valueCount > MAX_ISSUER_DER_VALUES || offset + 2 > limit) {
+        if (depth > MAX_ISSUER_DER_DEPTH || ++valueCount > MAX_ISSUER_DER_VALUES ||
+            offset + 2 > limit) {
             throw new X509Error("X509_FORMAT", "issuerCertificate exceeds DER structural limits");
         }
         const tag = bytes[offset++];
-        if ((tag & 0x1f) === 0x1f)
+        if ((tag & 0x1f) === 0x1f) {
             throw new X509Error("X509_FORMAT", "issuerCertificate uses an unsupported DER tag");
+        }
         const firstLength = bytes[offset++];
         let length = firstLength;
         if (firstLength >= 0x80) {
             const count = firstLength & 0x7f;
-            if (count === 0 || count > 4 || offset + count > limit || bytes[offset] === 0) {
+            if (count === 0 || count > 4 || offset + count > limit ||
+                bytes[offset] === 0) {
                 throw new X509Error("X509_FORMAT", "issuerCertificate has an invalid DER length");
             }
             length = 0;
-            for (let index = 0; index < count; index++)
+            for (let index = 0; index < count; index++) {
                 length = length * 256 + bytes[offset++];
-            if (length < 128)
+            }
+            if (length < 128) {
                 throw new X509Error("X509_FORMAT", "issuerCertificate has a non-minimal DER length");
+            }
         }
         const end = offset + length;
-        if (end > limit)
+        if (end > limit) {
             throw new X509Error("X509_FORMAT", "issuerCertificate DER value exceeds its container");
+        }
         if ((tag & 0x20) !== 0) {
             while (offset < end)
                 offset = scan(offset, end, depth + 1);
-            if (offset !== end)
+            if (offset !== end) {
                 throw new X509Error("X509_FORMAT", "issuerCertificate has malformed constructed DER");
+            }
         }
         return end;
     }
@@ -69,7 +78,8 @@ function validateIssuerDerShape(bytes) {
     }
 }
 function derName(input, label) {
-    if (!(input instanceof Uint8Array) || input.length === 0 || input.length > MAX_NAME_DER_BYTES) {
+    if (!(input instanceof Uint8Array) || input.length === 0 ||
+        input.length > MAX_NAME_DER_BYTES) {
         throw new X509Error("X509_FORMAT", `${label} must be non-empty DER no larger than ${MAX_NAME_DER_BYTES} bytes`);
     }
     const name = AsnConvert.parse(input, Name);
@@ -82,14 +92,16 @@ function algorithmIdentifier(algorithm) {
     return new AlgorithmIdentifier({ algorithm: PQ_OIDS[algorithm] });
 }
 function parseSubjectPublicKeyInfo(algorithm, input) {
-    if (!(input instanceof Uint8Array) || input.length === 0 || input.length > MAX_SPKI_DER_BYTES) {
+    if (!(input instanceof Uint8Array) || input.length === 0 ||
+        input.length > MAX_SPKI_DER_BYTES) {
         throw new X509Error("X509_FORMAT", `subjectPublicKeyInfo must be DER no larger than ${MAX_SPKI_DER_BYTES} bytes`);
     }
     const info = AsnConvert.parse(input, SubjectPublicKeyInfo);
     if (!bytesEqual(new Uint8Array(AsnConvert.serialize(info)), input)) {
         throw new X509Error("X509_FORMAT", "subjectPublicKeyInfo must be canonical DER");
     }
-    if (info.algorithm.algorithm !== PQ_OIDS[algorithm] || info.algorithm.parameters !== undefined) {
+    if (info.algorithm.algorithm !== PQ_OIDS[algorithm] ||
+        info.algorithm.parameters !== undefined) {
         throw new X509Error("X509_FORMAT", "subjectPublicKeyInfo algorithm or parameters do not match subjectKeyAlgorithm");
     }
     const expectedLength = PUBLIC_KEY_LENGTHS[algorithm];
@@ -100,12 +112,14 @@ function parseSubjectPublicKeyInfo(algorithm, input) {
     return { info, rawKey };
 }
 function parseSignerInfo(signer) {
-    if (!signer || typeof signer.sign !== "function")
+    if (!signer || typeof signer.sign !== "function") {
         throw new X509Error("X509_FORMAT", "A signer with an opaque sign method is required");
+    }
     if (!["mldsa44", "mldsa65", "mldsa87"].includes(signer.algorithm)) {
         throw new X509Error("X509_FORMAT", "Signer algorithm must be ML-DSA-44, ML-DSA-65, or ML-DSA-87");
     }
-    if (!(signer.publicKeyInfo instanceof Uint8Array) || signer.publicKeyInfo.length === 0 ||
+    if (!(signer.publicKeyInfo instanceof Uint8Array) ||
+        signer.publicKeyInfo.length === 0 ||
         signer.publicKeyInfo.length > MAX_SPKI_DER_BYTES) {
         throw new X509Error("X509_FORMAT", `Signer publicKeyInfo must be DER no larger than ${MAX_SPKI_DER_BYTES} bytes`);
     }
@@ -114,7 +128,8 @@ function parseSignerInfo(signer) {
         throw new X509Error("X509_FORMAT", "Signer publicKeyInfo must be canonical DER");
     }
     const expectedOid = PQ_OIDS[signer.algorithm];
-    if (info.algorithm.algorithm !== expectedOid || info.algorithm.parameters !== undefined) {
+    if (info.algorithm.algorithm !== expectedOid ||
+        info.algorithm.parameters !== undefined) {
         throw new X509Error("X509_FORMAT", "Signer publicKeyInfo algorithm or parameters do not match signer algorithm");
     }
     const rawPublicKey = new Uint8Array(info.subjectPublicKey);
@@ -127,28 +142,39 @@ function positiveSerial(serialNumber) {
     if (typeof serialNumber !== "bigint" || serialNumber <= 0n) {
         throw new X509Error("X509_FORMAT", "serialNumber must be a positive bigint");
     }
-    if (serialNumber > MAX_SERIAL_VALUE)
+    if (serialNumber > MAX_SERIAL_VALUE) {
         throw new RangeError("serialNumber exceeds the 20-octet RFC 5280 limit");
+    }
     const encoded = [];
-    for (let value = serialNumber; value > 0n; value >>= 8n)
+    for (let value = serialNumber; value > 0n; value >>= 8n) {
         encoded.unshift(Number(value & 0xffn));
+    }
     if (encoded[0] & 0x80)
         encoded.unshift(0);
     return Uint8Array.from(encoded).buffer;
 }
 function der(tag, content) {
-    if (content.length < 128)
+    if (content.length < 128) {
         return Uint8Array.from([tag, content.length, ...content]);
+    }
     const lengthBytes = [];
     for (let length = content.length; length > 0; length = Math.floor(length / 256)) {
         lengthBytes.unshift(length & 0xff);
     }
-    return Uint8Array.from([tag, 0x80 | lengthBytes.length, ...lengthBytes, ...content]);
+    return Uint8Array.from([
+        tag,
+        0x80 | lengthBytes.length,
+        ...lengthBytes,
+        ...content,
+    ]);
 }
 function certificateExtensions(subjectAlgorithm, isCa, pathLength) {
     const extensions = [];
     if (isCa) {
-        const constraints = new BasicConstraints({ cA: true, pathLenConstraint: pathLength });
+        const constraints = new BasicConstraints({
+            cA: true,
+            pathLenConstraint: pathLength,
+        });
         extensions.push(new Extension({
             extnID: "2.5.29.19",
             critical: true,
@@ -183,6 +209,19 @@ function certificateExtensions(subjectAlgorithm, isCa, pathLength) {
  * confirm its CA authorization and keyCertSign usage, enforce its path-length
  * and validity constraints, and apply any other issuance policy. This function
  * does not inspect an issuer certificate, validate a chain, or establish trust.
+ *
+ * @param options Certificate fields and signer.
+ * @returns DER-encoded certificate.
+ * @throws {X509Error} With code `X509_FORMAT` for invalid inputs or `X509_SIGNATURE` for a bad signature.
+ * @throws {RangeError} If the serial exceeds the RFC 5280 limit.
+ * @throws {Error} If ASN.1 parsing or the signer or verifier fails.
+ * @example
+ * ```ts
+ * import { issuePqCertificate } from "@neotales/x509";
+ * import type { IssuePqCertificateOptions } from "@neotales/x509";
+ * declare const options: IssuePqCertificateOptions;
+ * const der = await issuePqCertificate(options);
+ * ```
  */
 export async function issuePqCertificate(options) {
     if (!options.signer || typeof options.signer.sign !== "function") {
@@ -191,7 +230,8 @@ export async function issuePqCertificate(options) {
     if (!["mldsa44", "mldsa65", "mldsa87"].includes(options.signer.algorithm)) {
         throw new X509Error("X509_FORMAT", "Signer algorithm must be ML-DSA-44, ML-DSA-65, or ML-DSA-87");
     }
-    if (options.isCertificateAuthority !== undefined && typeof options.isCertificateAuthority !== "boolean") {
+    if (options.isCertificateAuthority !== undefined &&
+        typeof options.isCertificateAuthority !== "boolean") {
         throw new X509Error("X509_FORMAT", "isCertificateAuthority must be a boolean");
     }
     const isCa = options.isCertificateAuthority ?? false;
@@ -206,15 +246,21 @@ export async function issuePqCertificate(options) {
     const issuerNameBytes = snapshotDer(options.issuerName, "issuerName", MAX_NAME_DER_BYTES);
     const subjectNameBytes = snapshotDer(options.subjectName, "subjectName", MAX_NAME_DER_BYTES);
     const subjectSpkiBytes = snapshotDer(options.subjectPublicKeyInfo, "subjectPublicKeyInfo", MAX_SPKI_DER_BYTES);
-    const notBefore = options.notBefore instanceof Date ? new Date(options.notBefore.getTime()) : options.notBefore;
-    const notAfter = options.notAfter instanceof Date ? new Date(options.notAfter.getTime()) : options.notAfter;
+    const notBefore = options.notBefore instanceof Date
+        ? new Date(options.notBefore.getTime())
+        : options.notBefore;
+    const notAfter = options.notAfter instanceof Date
+        ? new Date(options.notAfter.getTime())
+        : options.notAfter;
     const serialNumber = options.serialNumber;
     if (options.pathLength !== undefined &&
-        (!isCa || !Number.isSafeInteger(options.pathLength) || options.pathLength < 0)) {
+        (!isCa || !Number.isSafeInteger(options.pathLength) ||
+            options.pathLength < 0)) {
         throw new X509Error("X509_FORMAT", "pathLength requires an ML-DSA CA certificate and a non-negative safe integer");
     }
     if (!(notBefore instanceof Date) || !(notAfter instanceof Date) ||
-        !Number.isFinite(notBefore.getTime()) || !Number.isFinite(notAfter.getTime()) || notAfter <= notBefore) {
+        !Number.isFinite(notBefore.getTime()) ||
+        !Number.isFinite(notAfter.getTime()) || notAfter <= notBefore) {
         throw new X509Error("X509_FORMAT", "Certificate validity dates must be valid and notAfter must follow notBefore");
     }
     const serial = positiveSerial(serialNumber);
@@ -242,8 +288,9 @@ export async function issuePqCertificate(options) {
     });
     const encodedTbs = new Uint8Array(AsnConvert.serialize(tbs));
     const providerSignature = await stableSigner.sign(encodedTbs.slice());
-    if (!(providerSignature instanceof Uint8Array))
+    if (!(providerSignature instanceof Uint8Array)) {
         throw new X509Error("X509_FORMAT", "Signer must return signature bytes");
+    }
     if (providerSignature.length !== SIGNATURE_LENGTHS[signerAlgorithm]) {
         throw new X509Error("X509_FORMAT", `${signerAlgorithm} signature must be ${SIGNATURE_LENGTHS[signerAlgorithm]} bytes`);
     }
@@ -273,6 +320,19 @@ export async function issuePqCertificate(options) {
  * validate its chain, check revocation, or establish trust. Its path-length and
  * critical-extension requirements are a conservative local issuance profile,
  * not general RFC 5280 path validation.
+ *
+ * @param options Certificate fields, issuer certificate, and signer.
+ * @returns DER-encoded certificate.
+ * @throws {X509Error} With code `X509_FORMAT` for invalid inputs or issuer policy, or `X509_SIGNATURE` for a bad signature.
+ * @throws {RangeError} If the serial exceeds the RFC 5280 limit.
+ * @throws {Error} If ASN.1 parsing or the signer or verifier fails.
+ * @example
+ * ```ts
+ * import { issuePqCertificateFromIssuer } from "@neotales/x509";
+ * import type { IssuePqCertificateFromIssuerOptions } from "@neotales/x509";
+ * declare const options: IssuePqCertificateFromIssuerOptions;
+ * const der = await issuePqCertificateFromIssuer(options);
+ * ```
  */
 export async function issuePqCertificateFromIssuer(options) {
     const issuerBytes = snapshotDer(options.issuerCertificate, "issuerCertificate", MAX_ISSUER_CERTIFICATE_DER_BYTES);
@@ -314,19 +374,26 @@ export async function issuePqCertificateFromIssuer(options) {
     if (!constraints.cA || (usage.toNumber() & KeyUsageFlags.keyCertSign) === 0) {
         throw new X509Error("X509_FORMAT", "Issuer must be a CA with keyCertSign usage");
     }
-    const childNotBefore = options.notBefore instanceof Date ? new Date(options.notBefore.getTime()) : null;
-    const childNotAfter = options.notAfter instanceof Date ? new Date(options.notAfter.getTime()) : null;
+    const childNotBefore = options.notBefore instanceof Date
+        ? new Date(options.notBefore.getTime())
+        : null;
+    const childNotAfter = options.notAfter instanceof Date
+        ? new Date(options.notAfter.getTime())
+        : null;
     const now = options.now === undefined
         ? new Date()
         : options.now instanceof Date
             ? new Date(options.now.getTime())
             : null;
-    if (!childNotBefore || !childNotAfter || !now || !Number.isFinite(childNotBefore.getTime()) ||
-        !Number.isFinite(childNotAfter.getTime()) || !Number.isFinite(now.getTime()) ||
+    if (!childNotBefore || !childNotAfter || !now ||
+        !Number.isFinite(childNotBefore.getTime()) ||
+        !Number.isFinite(childNotAfter.getTime()) ||
+        !Number.isFinite(now.getTime()) ||
         childNotAfter <= childNotBefore) {
         throw new X509Error("X509_FORMAT", "Validity dates and now must be valid Date values");
     }
-    const issuerNotBefore = certificate.tbsCertificate.validity.notBefore.getTime();
+    const issuerNotBefore = certificate.tbsCertificate.validity.notBefore
+        .getTime();
     const issuerNotAfter = certificate.tbsCertificate.validity.notAfter.getTime();
     if (now < issuerNotBefore || now > issuerNotAfter) {
         throw new X509Error("X509_FORMAT", "Issuer certificate is not currently valid");
@@ -340,7 +407,8 @@ export async function issuePqCertificateFromIssuer(options) {
             throw new X509Error("X509_FORMAT", "Issuer path length does not permit a subordinate CA");
         }
         const maximumChildPathLength = constraints.pathLenConstraint - 1;
-        if (options.pathLength === undefined || options.pathLength > maximumChildPathLength) {
+        if (options.pathLength === undefined ||
+            options.pathLength > maximumChildPathLength) {
             throw new X509Error("X509_FORMAT", "Child pathLength exceeds issuer path-length authority");
         }
     }

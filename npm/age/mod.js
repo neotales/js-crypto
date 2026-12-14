@@ -1,9 +1,9 @@
-import { Decrypter, Encrypter, generateX25519Identity, generateHybridIdentity, identityToRecipient as identityToRecipientUpstream, armor, Stanza, } from "age-encryption";
+import { armor, Decrypter, Encrypter, generateHybridIdentity, generateX25519Identity, identityToRecipient as identityToRecipientUpstream, Stanza, } from "age-encryption";
 import { p256 } from "@noble/curves/nist.js";
 import { extract } from "@noble/hashes/hkdf.js";
 import { sha256 } from "@noble/hashes/sha2.js";
 import { AEAD_ChaCha20Poly1305, KDF_HKDF_SHA256, KEM_DHKEM_P256_HKDF_SHA256, KEM_MLKEM768_P256, } from "@panva/hpke-noble";
-import { bech32, base64nopad } from "@scure/base";
+import { base64nopad, bech32 } from "@scure/base";
 import { CipherSuite } from "hpke";
 import { SshRecipient } from "./ssh_recipient.js";
 import { asciiBytes, utf8Decode } from "./text.js";
@@ -60,7 +60,9 @@ function createTaggedV2Recipient(recipient) {
             if (fileKey.byteLength !== 16) {
                 throw new AgeError("AGE_INVALID_INPUT", "Age file key must be 16 bytes");
             }
-            const publicBytes = hybrid ? key : p256.Point.fromBytes(key).toBytes(false);
+            const publicBytes = hybrid
+                ? key
+                : p256.Point.fromBytes(key).toBytes(false);
             const publicKey = await suite.DeserializePublicKey(publicBytes);
             const { encapsulatedSecret, ciphertext } = await suite.Seal(publicKey, fileKey, { info: label });
             const tagInput = new Uint8Array(encapsulatedSecret.length + 32);
@@ -91,6 +93,19 @@ function upstreamRecipient(recipient) {
  * `maxOutputBytes` independently caps one returned plaintext range. Concurrent
  * reads are supported. `dispose()` aborts in-flight source reads where
  * supported, wipes retained material, and makes pending calls reject.
+ *
+ * @param header Detached age header bytes.
+ * @param identity Native age identity used to authenticate the header.
+ * @param source Source whose zero-based offsets address the detached payload.
+ * @param limits Optional independent header, ciphertext, read, and output limits.
+ * @returns An authenticated random-access reader.
+ * @throws {AgeError} If the input, limits, header, or payload are invalid or authentication fails.
+ * @example
+ * ```ts
+ * import { createAgeSeekReader, type AgePayloadSource } from "@neotales/age";
+ * declare const header: Uint8Array, identity: string, source: AgePayloadSource;
+ * const reader = await createAgeSeekReader(header, identity, source);
+ * ```
  */
 export function createAgeSeekReader(header, identity, source, limits = {}) {
     return createAgeSeekReaderInternal(header, identity, source, limits);
@@ -105,6 +120,18 @@ export function createAgeSeekReader(header, identity, source, limits = {}) {
  * Header parsing starts only after the configured limits and source size pass
  * validation. See `createAgeSeekReader` for chunk authentication and disposal
  * semantics. `source` remains caller-owned and must be stable while open.
+ *
+ * @param source Source whose zero-based offsets address the complete age file.
+ * @param identity Native age identity used to authenticate the header.
+ * @param limits Optional independent header, ciphertext, read, and output limits.
+ * @returns An authenticated random-access reader.
+ * @throws {AgeError} If the input, limits, header, or payload are invalid or authentication fails.
+ * @example
+ * ```ts
+ * import { openSeekableAge, type AgePayloadSource } from "@neotales/age";
+ * declare const source: AgePayloadSource, identity: string;
+ * const reader = await openSeekableAge(source, identity);
+ * ```
  */
 export function openSeekableAge(source, identity, limits = {}) {
     return openSeekableAgeInternal(source, identity, limits);
@@ -132,8 +159,9 @@ function validateHeaderWorkFactor(bytes) {
         }
     }
     if (end < 0) {
-        if (bytes.length > 1024 * 1024)
+        if (bytes.length > 1024 * 1024) {
             throw new AgeError("AGE_INVALID_INPUT", "Age header exceeds 1 MiB");
+        }
         throw new AgeError("AGE_INVALID_INPUT", "Truncated age header");
     }
     const headerText = utf8Decode(bytes.subarray(0, end), false);
@@ -142,7 +170,8 @@ function validateHeaderWorkFactor(bytes) {
         return;
     const args = stanza.split(" ");
     const logN = Number(args[3]);
-    if (args.length !== 4 || !Number.isInteger(logN) || logN < 1 || logN > MAX_SCRYPT_LOG_N) {
+    if (args.length !== 4 || !Number.isInteger(logN) || logN < 1 ||
+        logN > MAX_SCRYPT_LOG_N) {
         throw new AgeError("AGE_INVALID_INPUT", "scrypt header work factor exceeds the supported cap");
     }
 }
@@ -176,17 +205,20 @@ function guardHeaderWorkFactor() {
             }
         },
         flush() {
-            if (!checked)
+            if (!checked) {
                 throw new AgeError("AGE_INVALID_INPUT", "Truncated age header");
+            }
         },
     });
 }
 function checkSignal(signal) {
-    if (signal?.aborted)
+    if (signal?.aborted) {
         throw new AgeError("AGE_ABORTED", "Age operation was aborted");
+    }
 }
 function checkLogN(logN) {
-    if (!Number.isInteger(logN) || logN < MIN_SCRYPT_LOG_N || logN > MAX_SCRYPT_LOG_N) {
+    if (!Number.isInteger(logN) || logN < MIN_SCRYPT_LOG_N ||
+        logN > MAX_SCRYPT_LOG_N) {
         throw new AgeError("AGE_INVALID_INPUT", "scrypt logN must be an integer from 10 through 20");
     }
 }
@@ -252,23 +284,50 @@ function checkRecipients(recipients) {
             return "x25519";
         throw new AgeError("AGE_UNSUPPORTED_CAPABILITY", "Recipient type is not supported by this API");
     }));
-    if (classes.size > 1)
+    if (classes.size > 1) {
         throw new AgeError("AGE_INVALID_INPUT", "Mixed recipient security labels are not allowed");
+    }
 }
 /**
  * Generate an age X25519 identity and its corresponding recipient string.
  * Keep the returned identity secret; it is the private decryption key.
+ *
+ * @returns The private identity and its public recipient.
+ * @throws {Error} If the underlying key generation or recipient derivation fails.
+ * @example
+ * ```ts
+ * import { generateX25519KeyPair } from "@neotales/age";
+ * const keys = await generateX25519KeyPair();
+ * ```
  */
 export async function generateX25519KeyPair() {
     const identity = await generateX25519Identity();
     return { identity, recipient: await identityToRecipientUpstream(identity) };
 }
-/** Generate a native ML-KEM-768 + X25519 hybrid age identity (no fallback). */
+/**
+ * Generate a native ML-KEM-768 + X25519 hybrid age identity (no fallback).
+ *
+ * @returns The private identity and its public recipient.
+ * @example
+ * ```ts
+ * import { generateHybridKeyPair } from "@neotales/age";
+ * const keys = await generateHybridKeyPair();
+ * ```
+ */
 export async function generateHybridKeyPair() {
     const identity = await generateHybridIdentity();
     return { identity, recipient: await identityToRecipientUpstream(identity) };
 }
-/** Generate a new hybrid age identity by default. Use generateX25519KeyPair for classical compatibility. */
+/**
+ * Generate a new hybrid age identity by default. Use generateX25519KeyPair for classical compatibility.
+ *
+ * @returns The private identity and its public recipient.
+ * @example
+ * ```ts
+ * import { generateKeyPair } from "@neotales/age";
+ * const keys = await generateKeyPair();
+ * ```
+ */
 export async function generateKeyPair() {
     const identity = await generateHybridIdentity();
     return { identity, recipient: await identityToRecipientUpstream(identity) };
@@ -276,15 +335,38 @@ export async function generateKeyPair() {
 /**
  * Generate an age identity and recipient (vael:age-aligned).
  * Defaults to post-quantum hybrid `mlkem768x25519`; pass `{ algorithm: "x25519" }` for classical.
+ *
+ * @param options Key-generation algorithm selection.
+ * @returns The private identity and its public recipient.
+ * @throws {AgeError} With code `AGE_INVALID_INPUT` for an unsupported algorithm.
+ * @example
+ * ```ts
+ * import { generateIdentity } from "@neotales/age";
+ * const keys = await generateIdentity({ algorithm: "x25519" });
+ * ```
  */
 export async function generateIdentity(options = {}) {
     const algorithm = options.algorithm ?? "mlkem768x25519";
     if (algorithm !== "mlkem768x25519" && algorithm !== "x25519") {
         throw new AgeError("AGE_INVALID_INPUT", "algorithm must be mlkem768x25519 or x25519");
     }
-    return algorithm === "x25519" ? await generateX25519KeyPair() : await generateHybridKeyPair();
+    return algorithm === "x25519"
+        ? await generateX25519KeyPair()
+        : await generateHybridKeyPair();
 }
-/** Derive the recipient string for an identity (vael:age-aligned re-export). */
+/**
+ * Derive the recipient string for an identity (vael:age-aligned re-export).
+ *
+ * @param identity Native age private identity.
+ * @returns Its public recipient string.
+ * @throws {AgeError} With code `AGE_IDENTITY` if the identity is invalid.
+ * @example
+ * ```ts
+ * import { generateIdentity, identityToRecipient } from "@neotales/age";
+ * const keys = await generateIdentity();
+ * const recipient = await identityToRecipient(keys.identity);
+ * ```
+ */
 export async function identityToRecipient(identity) {
     try {
         return await identityToRecipientUpstream(identity);
@@ -303,16 +385,31 @@ export async function identityToRecipient(identity) {
  * every path (single-recipient, multi-recipient, SSH, and passphrase alike).
  * Aborted operations throw `AgeError` with code `AGE_ABORTED`; plaintext over
  * `maxBytes` throws `AGE_LIMIT`.
+ *
+ * @param recipients One recipient or an array of same-label recipients.
+ * @param plaintext Bytes to encrypt.
+ * @param options Cancellation, post-quantum requirement, and plaintext limit.
+ * @returns Binary age ciphertext.
+ * @throws {AgeError} On invalid input, unsupported recipients, `AGE_LIMIT`, or `AGE_ABORTED`.
+ * @example
+ * ```ts
+ * import { encrypt, generateIdentity } from "@neotales/age";
+ * const keys = await generateIdentity();
+ * const ciphertext = await encrypt(keys.recipient, new Uint8Array([1]));
+ * ```
  */
 export async function encrypt(recipients, plaintext, options = {}) {
     const list = typeof recipients === "string" ? [recipients] : [...recipients];
     checkSignal(options.signal);
-    if (plaintext instanceof Uint8Array)
+    if (plaintext instanceof Uint8Array) {
         checkPlaintextLimit(plaintext, options.maxBytes);
-    if (options.requirePostQuantum && list.some((r) => !r.startsWith("age1pq1") && !r.startsWith("age1tagpq"))) {
+    }
+    if (options.requirePostQuantum &&
+        list.some((r) => !r.startsWith("age1pq1") && !r.startsWith("age1tagpq"))) {
         throw new AgeError("AGE_UNSUPPORTED", "A post-quantum recipient is required");
     }
-    if (list.length === 1 && (list[0].startsWith("ssh-ed25519 ") || list[0].startsWith("ssh-rsa "))) {
+    if (list.length === 1 &&
+        (list[0].startsWith("ssh-ed25519 ") || list[0].startsWith("ssh-rsa "))) {
         return await encryptForSshRecipient(plaintext, list[0], options);
     }
     return list.length === 1
@@ -325,6 +422,19 @@ export async function encrypt(recipients, plaintext, options = {}) {
  * `maxBytes` bounds the plaintext: ciphertext that cannot possibly fit
  * within `maxBytes` (STREAM budget) is rejected before decryption, and the
  * exact plaintext length is checked again after decryption.
+ *
+ * @param identities One native identity or an array of identities.
+ * @param ciphertext Binary age ciphertext.
+ * @param options Cancellation and plaintext byte limit.
+ * @returns Decrypted plaintext.
+ * @throws {AgeError} On invalid input, `AGE_AUTH`, `AGE_LIMIT`, or `AGE_ABORTED`.
+ * @example
+ * ```ts
+ * import { decrypt, encrypt, generateIdentity } from "@neotales/age";
+ * const keys = await generateIdentity();
+ * const ciphertext = await encrypt(keys.recipient, new Uint8Array([1]));
+ * const plaintext = await decrypt(keys.identity, ciphertext);
+ * ```
  */
 export async function decrypt(identities, ciphertext, options = {}) {
     const list = typeof identities === "string" ? [identities] : [...identities];
@@ -333,11 +443,40 @@ export async function decrypt(identities, ciphertext, options = {}) {
         ? await decryptWithIdentity(ciphertext, list[0], options)
         : await decryptWithIdentities(ciphertext, list, options);
 }
-/** Encrypt for an OpenSSH public-key line; alias kept aligned with `vael:age` naming. */
+/**
+ * Encrypt for an OpenSSH public-key line; alias kept aligned with `vael:age` naming.
+ *
+ * @param publicKeyLine OpenSSH Ed25519 or RSA public-key line.
+ * @param plaintext Bytes to encrypt.
+ * @param options Cancellation and plaintext byte limit.
+ * @returns Binary age ciphertext.
+ * @throws {AgeError} On invalid input, unsupported key, `AGE_LIMIT`, or `AGE_ABORTED`.
+ * @example
+ * ```ts
+ * import { encryptWithSshRecipient } from "@neotales/age";
+ * declare const publicKeyLine: string;
+ * const ciphertext = await encryptWithSshRecipient(publicKeyLine, new Uint8Array([1]));
+ * ```
+ */
 export async function encryptWithSshRecipient(publicKeyLine, plaintext, options = {}) {
     return await encryptForSshRecipient(plaintext, publicKeyLine, options);
 }
-/** Encrypt binary plaintext for one supported native age recipient; snapshots plaintext before awaiting. `signal`/`maxBytes` are enforced before and after the async step. */
+/**
+ * Encrypt binary plaintext for one supported native age recipient; snapshots plaintext before awaiting.
+ * `signal`/`maxBytes` are enforced before and after the async step.
+ *
+ * @param plaintext Bytes to encrypt.
+ * @param recipient Native or tagged age recipient.
+ * @param options Cancellation and plaintext byte limit.
+ * @returns Binary age ciphertext.
+ * @throws {AgeError} On invalid input, unsupported recipient, `AGE_LIMIT`, or `AGE_ABORTED`.
+ * @example
+ * ```ts
+ * import { encryptForRecipient, generateIdentity } from "@neotales/age";
+ * const keys = await generateIdentity();
+ * const ciphertext = await encryptForRecipient(new Uint8Array([1]), keys.recipient);
+ * ```
+ */
 export async function encryptForRecipient(plaintext, recipient, options = {}) {
     checkBytes(plaintext, "plaintext");
     checkPlaintextLimit(plaintext, options.maxBytes);
@@ -351,7 +490,21 @@ export async function encryptForRecipient(plaintext, recipient, options = {}) {
     checkCiphertext(ciphertext);
     return ciphertext;
 }
-/** Encrypt for same-label X25519 or hybrid recipients; snapshots plaintext before awaiting. */
+/**
+ * Encrypt for same-label X25519 or hybrid recipients; snapshots plaintext before awaiting.
+ *
+ * @param plaintext Bytes to encrypt.
+ * @param recipients One to 64 same-label native or tagged age recipients.
+ * @param options Cancellation and plaintext byte limit.
+ * @returns Binary age ciphertext.
+ * @throws {AgeError} On invalid input, unsupported recipient, `AGE_LIMIT`, or `AGE_ABORTED`.
+ * @example
+ * ```ts
+ * import { encryptForRecipients, generateIdentity } from "@neotales/age";
+ * const keys = await generateIdentity();
+ * const ciphertext = await encryptForRecipients(new Uint8Array([1]), [keys.recipient]);
+ * ```
+ */
 export async function encryptForRecipients(plaintext, recipients, options = {}) {
     checkBytes(plaintext, "plaintext");
     checkPlaintextLimit(plaintext, options.maxBytes);
@@ -367,7 +520,21 @@ export async function encryptForRecipients(plaintext, recipients, options = {}) 
     checkCiphertext(ciphertext);
     return ciphertext;
 }
-/** Encrypt only to a native hybrid recipient; no classical fallback is attempted. */
+/**
+ * Encrypt only to a native hybrid recipient; no classical fallback is attempted.
+ *
+ * @param plaintext Bytes to encrypt.
+ * @param recipient Native hybrid recipient.
+ * @param options Cancellation and plaintext byte limit.
+ * @returns Binary age ciphertext.
+ * @throws {AgeError} On invalid input, unsupported recipient, `AGE_LIMIT`, or `AGE_ABORTED`.
+ * @example
+ * ```ts
+ * import { encryptForHybridRecipient, generateHybridKeyPair } from "@neotales/age";
+ * const keys = await generateHybridKeyPair();
+ * const ciphertext = await encryptForHybridRecipient(new Uint8Array([1]), keys.recipient);
+ * ```
+ */
 export async function encryptForHybridRecipient(plaintext, recipient, options = {}) {
     if (!recipient.startsWith("age1pq1")) {
         throw new AgeError("AGE_UNSUPPORTED_CAPABILITY", "A native hybrid recipient is required");
@@ -379,6 +546,18 @@ export async function encryptForHybridRecipient(plaintext, recipient, options = 
  * checked against the 64 MiB cap and snapshotted before asynchronous parsing.
  * SSH identities are not accepted; SSH recipients cannot be mixed with tagged,
  * native hybrid, or X25519 recipients through this API.
+ *
+ * @param plaintext Bytes to encrypt.
+ * @param publicKeyLine OpenSSH Ed25519 or RSA public-key line.
+ * @param options Cancellation and plaintext byte limit.
+ * @returns Binary age ciphertext.
+ * @throws {AgeError} On invalid input, unsupported key, `AGE_LIMIT`, or `AGE_ABORTED`.
+ * @example
+ * ```ts
+ * import { encryptForSshRecipient } from "@neotales/age";
+ * declare const publicKeyLine: string;
+ * const ciphertext = await encryptForSshRecipient(new Uint8Array([1]), publicKeyLine);
+ * ```
  */
 export async function encryptForSshRecipient(plaintext, publicKeyLine, options = {}) {
     checkBytes(plaintext, "plaintext");
@@ -397,6 +576,18 @@ export async function encryptForSshRecipient(plaintext, publicKeyLine, options =
 /**
  * Decrypt an age file using a native age identity.
  * Copies ciphertext before awaiting; output above `maxBytes` is rejected.
+ *
+ * @param ciphertext Binary age ciphertext.
+ * @param identity Native age identity.
+ * @param options Cancellation and plaintext byte limit.
+ * @returns Decrypted plaintext.
+ * @throws {AgeError} On invalid input, `AGE_AUTH`, `AGE_LIMIT`, or `AGE_ABORTED`.
+ * @example
+ * ```ts
+ * import { decryptWithIdentity } from "@neotales/age";
+ * declare const ciphertext: Uint8Array, identity: string;
+ * const plaintext = await decryptWithIdentity(ciphertext, identity);
+ * ```
  */
 export async function decryptWithIdentity(ciphertext, identity, options = {}) {
     const maxBytes = resolveMaxBytes(options.maxBytes);
@@ -415,13 +606,26 @@ export async function decryptWithIdentity(ciphertext, identity, options = {}) {
         throw new AgeError("AGE_AUTH", "Age decryption failed", cause);
     }
     checkSignal(options.signal);
-    if (plaintext.byteLength > maxBytes)
+    if (plaintext.byteLength > maxBytes) {
         throw new AgeError("AGE_LIMIT", "Decrypted plaintext exceeds maxBytes");
+    }
     return plaintext;
 }
 /**
  * Decrypt with multiple identities; the upstream backend tries each identity.
  * Copies ciphertext before awaiting and rejects output above `maxBytes`.
+ *
+ * @param ciphertext Binary age ciphertext.
+ * @param identities One to 64 native age identities.
+ * @param options Cancellation and plaintext byte limit.
+ * @returns Decrypted plaintext.
+ * @throws {AgeError} On invalid input, `AGE_AUTH`, `AGE_LIMIT`, or `AGE_ABORTED`.
+ * @example
+ * ```ts
+ * import { decryptWithIdentities } from "@neotales/age";
+ * declare const ciphertext: Uint8Array, identity: string;
+ * const plaintext = await decryptWithIdentities(ciphertext, [identity]);
+ * ```
  */
 export async function decryptWithIdentities(ciphertext, identities, options = {}) {
     const maxBytes = resolveMaxBytes(options.maxBytes);
@@ -444,8 +648,9 @@ export async function decryptWithIdentities(ciphertext, identities, options = {}
         throw new AgeError("AGE_AUTH", "Age decryption failed", cause);
     }
     checkSignal(options.signal);
-    if (plaintext.byteLength > maxBytes)
+    if (plaintext.byteLength > maxBytes) {
         throw new AgeError("AGE_LIMIT", "Decrypted plaintext exceeds maxBytes");
+    }
     return plaintext;
 }
 /**
@@ -453,6 +658,18 @@ export async function decryptWithIdentities(ciphertext, identities, options = {}
  * Passphrases need sufficient entropy to resist offline guessing.
  * Plaintext is copied before awaiting; `signal` requests cancellation but cannot
  * interrupt upstream cryptography already in progress.
+ *
+ * @param plaintext Bytes to encrypt.
+ * @param passphrase Secret passphrase.
+ * @param options Cancellation, plaintext limit, and scrypt logN (10–20, default 18).
+ * @returns Binary age ciphertext.
+ * @throws {AgeError} On invalid input, `AGE_LIMIT`, or `AGE_ABORTED`.
+ * @example
+ * ```ts
+ * import { encryptWithPassphrase } from "@neotales/age";
+ * declare const passphrase: string;
+ * const ciphertext = await encryptWithPassphrase(new Uint8Array([1]), passphrase);
+ * ```
  */
 export async function encryptWithPassphrase(plaintext, passphrase, options = {}) {
     checkBytes(plaintext, "plaintext");
@@ -472,6 +689,18 @@ export async function encryptWithPassphrase(plaintext, passphrase, options = {})
 /**
  * Decrypt an age file using its passphrase; `maxBytes` bounds returned plaintext.
  * Ciphertext is copied before awaiting; `signal` cannot interrupt upstream KDF work.
+ *
+ * @param ciphertext Binary age ciphertext.
+ * @param passphrase Secret passphrase.
+ * @param options Cancellation and plaintext byte limit.
+ * @returns Decrypted plaintext.
+ * @throws {AgeError} On invalid input, `AGE_AUTH`, `AGE_LIMIT`, or `AGE_ABORTED`.
+ * @example
+ * ```ts
+ * import { decryptWithPassphrase } from "@neotales/age";
+ * declare const ciphertext: Uint8Array, passphrase: string;
+ * const plaintext = await decryptWithPassphrase(ciphertext, passphrase);
+ * ```
  */
 export async function decryptWithPassphrase(ciphertext, passphrase, options = {}) {
     const maxBytes = resolveMaxBytes(options.maxBytes);
@@ -490,19 +719,46 @@ export async function decryptWithPassphrase(ciphertext, passphrase, options = {}
         throw new AgeError("AGE_AUTH", "Age decryption failed", cause);
     }
     checkSignal(options.signal);
-    if (plaintext.byteLength > maxBytes)
+    if (plaintext.byteLength > maxBytes) {
         throw new AgeError("AGE_LIMIT", "Decrypted plaintext exceeds maxBytes");
+    }
     return plaintext;
 }
-/** Encode a binary age file as ASCII armor. */
+/**
+ * Encode a binary age file as ASCII armor.
+ *
+ * @param ciphertext Binary age ciphertext.
+ * @returns ASCII-armored ciphertext.
+ * @throws {AgeError} With code `AGE_INVALID_INPUT` if ciphertext exceeds the byte-array cap.
+ * @example
+ * ```ts
+ * import { encodeArmor } from "@neotales/age";
+ * declare const ciphertext: Uint8Array;
+ * const armored = encodeArmor(ciphertext);
+ * ```
+ */
 export function encodeArmor(ciphertext) {
     checkCiphertext(ciphertext);
     return armor.encode(ciphertext);
 }
-/** Decode ASCII armor with an input bound; returns the binary age file. */
+/**
+ * Decode ASCII armor with an input bound; returns the binary age file.
+ *
+ * @param encoded ASCII-armored age file.
+ * @returns Binary age ciphertext.
+ * @throws {AgeError} With code `AGE_INVALID_INPUT` when input or output exceeds its limit.
+ * @throws {Error} If the armor is malformed.
+ * @example
+ * ```ts
+ * import { decodeArmor } from "@neotales/age";
+ * declare const armored: string;
+ * const ciphertext = decodeArmor(armored);
+ * ```
+ */
 export function decodeArmor(encoded) {
-    if (encoded.length > MAX_BYTES * 2)
+    if (encoded.length > MAX_BYTES * 2) {
         throw new AgeError("AGE_INVALID_INPUT", "Armored input exceeds limit");
+    }
     const binary = armor.decode(encoded);
     checkCiphertext(binary);
     return binary;
@@ -515,13 +771,29 @@ export function decodeArmor(encoded) {
  * cancels input. Options are snapshotted. Abort is observed at the next stream
  * boundary, not as rollback. The source reader lock and abort listener are
  * released on completion, cancellation, or failure.
+ *
+ * @param plaintext Stream of plaintext byte chunks.
+ * @param recipient One recipient or an array of same-label recipients.
+ * @param options Abort signal and maximum plaintext bytes.
+ * @returns A stream of binary age ciphertext chunks.
+ * @throws {AgeError} With `AGE_ABORTED` on signal abort or `AGE_INVALID_INPUT` for limits.
+ * @throws {TypeError} If the input stream is locked.
+ * @example
+ * ```ts
+ * import { encryptStream, generateIdentity } from "@neotales/age";
+ * const keys = await generateIdentity();
+ * const input = new ReadableStream<Uint8Array>({ start(c) { c.close(); } });
+ * const ciphertext = await encryptStream(input, keys.recipient);
+ * ```
  */
 export async function encryptStream(plaintext, recipient, options = {}) {
     const signal = options.signal;
     const maxBytes = resolveStreamMaxBytes(options.maxBytes);
     const maxCiphertextBytes = streamCiphertextBudget(maxBytes);
     checkSignal(signal);
-    const recipientList = typeof recipient === "string" ? [recipient] : [...recipient];
+    const recipientList = typeof recipient === "string"
+        ? [recipient]
+        : [...recipient];
     checkRecipients(recipientList);
     const sourceReader = plaintext.getReader();
     let encryptedReader;
@@ -548,18 +820,24 @@ export async function encryptStream(plaintext, recipient, options = {}) {
             await sourceReader.cancel(reason).catch(() => { });
             cleanup();
             if (outputCancellation !== undefined) {
-                void outputCancellation.then(() => { try {
-                    encryptedReader?.releaseLock();
-                }
-                catch { /* Cancellation settles pending reads. */ } }, () => { try {
-                    encryptedReader?.releaseLock();
-                }
-                catch { /* Cancellation settles pending reads. */ } });
+                void outputCancellation.then(() => {
+                    try {
+                        encryptedReader?.releaseLock();
+                    }
+                    catch { /* Cancellation settles pending reads. */ }
+                }, () => {
+                    try {
+                        encryptedReader?.releaseLock();
+                    }
+                    catch { /* Cancellation settles pending reads. */ }
+                });
             }
         })();
         return cancellation;
     };
-    onAbort = () => { void cancelSource(); };
+    onAbort = () => {
+        void cancelSource();
+    };
     signal?.addEventListener("abort", onAbort, { once: true });
     const bounded = new ReadableStream({
         async pull(controller) {
@@ -653,13 +931,28 @@ export async function encryptStream(plaintext, recipient, options = {}) {
  * released on completion, cancellation, setup failure, or malformed headers.
  * Earlier plaintext chunks may already be emitted if a later chunk fails;
  * cancellation/abort does not retract them.
+ *
+ * @param ciphertext Stream of binary age ciphertext chunks.
+ * @param identities One to 64 native age identities.
+ * @param options Abort signal and maximum plaintext bytes.
+ * @returns A stream of authenticated plaintext chunks.
+ * @throws {AgeError} With `AGE_ABORTED` on signal abort or `AGE_INVALID_INPUT` for limits.
+ * @throws {TypeError} If the input stream is locked.
+ * @example
+ * ```ts
+ * import { decryptStream } from "@neotales/age";
+ * declare const ciphertext: ReadableStream<Uint8Array>, identity: string;
+ * const plaintext = await decryptStream(ciphertext, identity);
+ * ```
  */
 export async function decryptStream(ciphertext, identities, options = {}) {
     const signal = options.signal;
     const maxBytes = resolveStreamMaxBytes(options.maxBytes);
     const maxCiphertextBytes = streamCiphertextBudget(maxBytes);
     checkSignal(signal);
-    const identityList = typeof identities === "string" ? [identities] : [...identities];
+    const identityList = typeof identities === "string"
+        ? [identities]
+        : [...identities];
     if (identityList.length === 0 || identityList.length > MAX_IDENTITIES) {
         throw new AgeError("AGE_INVALID_INPUT", "Provide between 1 and 64 identities");
     }
@@ -691,18 +984,24 @@ export async function decryptStream(ciphertext, identities, options = {}) {
             await cipherReader.cancel(reason).catch(() => { });
             cleanup();
             if (outputCancellation !== undefined) {
-                void outputCancellation.then(() => { try {
-                    plaintextReader?.releaseLock();
-                }
-                catch { /* Cancellation settles pending reads. */ } }, () => { try {
-                    plaintextReader?.releaseLock();
-                }
-                catch { /* Cancellation settles pending reads. */ } });
+                void outputCancellation.then(() => {
+                    try {
+                        plaintextReader?.releaseLock();
+                    }
+                    catch { /* Cancellation settles pending reads. */ }
+                }, () => {
+                    try {
+                        plaintextReader?.releaseLock();
+                    }
+                    catch { /* Cancellation settles pending reads. */ }
+                });
             }
         })();
         return cancellation;
     };
-    onAbort = () => { void cancelCiphertext(); };
+    onAbort = () => {
+        void cancelCiphertext();
+    };
     signal?.addEventListener("abort", onAbort, { once: true });
     const boundedCiphertext = new ReadableStream({
         async pull(controller) {
@@ -760,8 +1059,9 @@ export async function decryptStream(ciphertext, identities, options = {}) {
                     return;
                 }
                 outputBytes += value.byteLength;
-                if (outputBytes > maxBytes)
+                if (outputBytes > maxBytes) {
                     throw new AgeError("AGE_INVALID_INPUT", "Plaintext stream exceeds maxBytes");
+                }
                 controller.enqueue(value);
             }
             catch (error) {
@@ -777,6 +1077,17 @@ export async function decryptStream(ciphertext, identities, options = {}) {
 /**
  * Authenticate a detached header without exposing its file key.
  * Authentication covers the header MAC only, not any detached payload.
+ *
+ * @param header Detached age header, at most 1 MiB.
+ * @param identity Native age identity.
+ * @returns An authenticated marker.
+ * @throws {AgeError} With `AGE_INVALID_INPUT` for malformed, oversized, or unauthenticated headers.
+ * @example
+ * ```ts
+ * import { authenticateDetachedHeader } from "@neotales/age";
+ * declare const header: Uint8Array, identity: string;
+ * const result = await authenticateDetachedHeader(header, identity);
+ * ```
  */
 export async function authenticateDetachedHeader(header, identity) {
     if (!(header instanceof Uint8Array) || header.byteLength > 1024 * 1024) {
@@ -798,8 +1109,18 @@ export async function authenticateDetachedHeader(header, identity) {
         fileKey?.fill(0);
     }
 }
-const PQ_STANZAS = new Set(["mlkem768x25519", "mlkem768p256tagv2", "mlkem768p256tag"]);
-const CLASSICAL_STANZAS = new Set(["X25519", "p256tagv2", "p256tag", "ssh-ed25519", "ssh-rsa"]);
+const PQ_STANZAS = new Set([
+    "mlkem768x25519",
+    "mlkem768p256tagv2",
+    "mlkem768p256tag",
+]);
+const CLASSICAL_STANZAS = new Set([
+    "X25519",
+    "p256tagv2",
+    "p256tag",
+    "ssh-ed25519",
+    "ssh-rsa",
+]);
 /**
  * Synchronously inspect visible header stanza types without authenticating or
  * copying the ciphertext (only the first 1 MiB header is scanned, in place).
@@ -813,6 +1134,16 @@ const CLASSICAL_STANZAS = new Set(["X25519", "p256tagv2", "p256tag", "ssh-ed2551
  * scrypt-only files report `"no"`, and a hybrid stanza mixed with classical
  * or unknown stanzas does not report `"yes"`. `isPostQuantum` is exactly
  * `postQuantumStatus === "yes"`.
+ *
+ * @param ciphertext Binary age ciphertext.
+ * @returns Unauthenticated header metadata.
+ * @throws {AgeError} With `AGE_INVALID_INPUT`, `AGE_DETACHED`, or `AGE_FORMAT` for invalid input.
+ * @example
+ * ```ts
+ * import { inspect } from "@neotales/age";
+ * declare const ciphertext: Uint8Array;
+ * const metadata = inspect(ciphertext);
+ * ```
  */
 export function inspect(ciphertext) {
     checkCiphertext(ciphertext);
@@ -831,15 +1162,23 @@ export function inspect(ciphertext) {
         if (index > 1024 * 1024)
             break;
     }
-    if (end < 0 || end > 1024 * 1024)
+    if (end < 0 || end > 1024 * 1024) {
         throw new AgeError("AGE_FORMAT", "Invalid or oversized age header");
+    }
     const headerText = utf8Decode(ciphertext.subarray(0, end), false);
-    const types = headerText.split("\n").filter((line) => line.startsWith("-> ")).map((line) => line.slice(3).split(" ")[0]);
+    const types = headerText.split("\n").filter((line) => line.startsWith("-> "))
+        .map((line) => line.slice(3).split(" ")[0]);
     const scrypt = headerText.split("\n").find((line) => line.startsWith("-> scrypt "));
-    const classes = new Set(types.map((type) => PQ_STANZAS.has(type) ? "hybrid" :
-        CLASSICAL_STANZAS.has(type) ? "classical" :
-            type === "scrypt" ? "passphrase" : "unknown"));
-    const classification = classes.size > 1 ? "mixed" : [...classes][0] ?? "unknown";
+    const classes = new Set(types.map((type) => PQ_STANZAS.has(type)
+        ? "hybrid"
+        : CLASSICAL_STANZAS.has(type)
+            ? "classical"
+            : type === "scrypt"
+                ? "passphrase"
+                : "unknown"));
+    const classification = classes.size > 1
+        ? "mixed"
+        : [...classes][0] ?? "unknown";
     let postQuantumStatus = "unknown";
     const hasPq = types.some((t) => PQ_STANZAS.has(t));
     const hasNonPqNonScrypt = types.some((t) => !PQ_STANZAS.has(t) && t !== "scrypt");
@@ -863,7 +1202,19 @@ export function inspect(ciphertext) {
         scryptLogN: scrypt === undefined ? null : Number(scrypt.split(" ")[3]),
     };
 }
-/** Backwards-compatible alias for {@link inspect} (now synchronous). */
+/**
+ * Backwards-compatible alias for {@link inspect} (now synchronous).
+ *
+ * @param ciphertext Binary age ciphertext.
+ * @returns Unauthenticated header metadata.
+ * @throws {AgeError} With `AGE_INVALID_INPUT`, `AGE_DETACHED`, or `AGE_FORMAT` for invalid input.
+ * @example
+ * ```ts
+ * import { inspectAgeHeader } from "@neotales/age";
+ * declare const ciphertext: Uint8Array;
+ * const metadata = inspectAgeHeader(ciphertext);
+ * ```
+ */
 export function inspectAgeHeader(ciphertext) {
     return inspect(ciphertext);
 }

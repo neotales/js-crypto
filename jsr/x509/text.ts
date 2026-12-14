@@ -17,16 +17,32 @@ function lazyEncoder(): TextEncoder | undefined {
   if (encoderSingleton) return encoderSingleton;
   if (encoderUnavailable) return undefined;
   const Ctor = (globalThis as { TextEncoder?: typeof TextEncoder }).TextEncoder;
-  if (typeof Ctor !== "function") { encoderUnavailable = true; return undefined; }
-  try { encoderSingleton = new Ctor(); } catch { encoderUnavailable = true; return undefined; }
+  if (typeof Ctor !== "function") {
+    encoderUnavailable = true;
+    return undefined;
+  }
+  try {
+    encoderSingleton = new Ctor();
+  } catch {
+    encoderUnavailable = true;
+    return undefined;
+  }
   return encoderSingleton;
 }
 function lazyDecoder(): TextDecoder | undefined {
   if (decoderSingleton) return decoderSingleton;
   if (decoderUnavailable) return undefined;
   const Ctor = (globalThis as { TextDecoder?: typeof TextDecoder }).TextDecoder;
-  if (typeof Ctor !== "function") { decoderUnavailable = true; return undefined; }
-  try { decoderSingleton = new Ctor("utf-8", { fatal: true }); } catch { decoderUnavailable = true; return undefined; }
+  if (typeof Ctor !== "function") {
+    decoderUnavailable = true;
+    return undefined;
+  }
+  try {
+    decoderSingleton = new Ctor("utf-8", { fatal: true });
+  } catch {
+    decoderUnavailable = true;
+    return undefined;
+  }
   return decoderSingleton;
 }
 
@@ -34,20 +50,34 @@ function lazyDecoder(): TextDecoder | undefined {
 export function utf8Encode(input: string): Uint8Array<ArrayBuffer> {
   const enc = lazyEncoder();
   if (enc) {
-    try { return Uint8Array.from(enc.encode(input)); } catch { /* fall through */ }
+    try {
+      return Uint8Array.from(enc.encode(input));
+    } catch { /* fall through */ }
   }
   const out: number[] = [];
   for (let i = 0; i < input.length; i++) {
     let cp = input.charCodeAt(i);
     if (cp >= 0xd800 && cp <= 0xdbff && i + 1 < input.length) {
       const lo = input.charCodeAt(i + 1);
-      if (lo >= 0xdc00 && lo <= 0xdfff) { cp = 0x10000 + ((cp - 0xd800) << 10) + (lo - 0xdc00); i++; }
-      else cp = 0xfffd;
+      if (lo >= 0xdc00 && lo <= 0xdfff) {
+        cp = 0x10000 + ((cp - 0xd800) << 10) + (lo - 0xdc00);
+        i++;
+      } else cp = 0xfffd;
     } else if (cp >= 0xdc00 && cp <= 0xdfff) cp = 0xfffd;
     if (cp < 0x80) out.push(cp);
     else if (cp < 0x800) out.push(0xc0 | (cp >> 6), 0x80 | (cp & 0x3f));
-    else if (cp < 0x10000) out.push(0xe0 | (cp >> 12), 0x80 | ((cp >> 6) & 0x3f), 0x80 | (cp & 0x3f));
-    else out.push(0xf0 | (cp >> 18), 0x80 | ((cp >> 12) & 0x3f), 0x80 | ((cp >> 6) & 0x3f), 0x80 | (cp & 0x3f));
+    else if (cp < 0x10000) {
+      out.push(
+        0xe0 | (cp >> 12),
+        0x80 | ((cp >> 6) & 0x3f),
+        0x80 | (cp & 0x3f),
+      );
+    } else {out.push(
+        0xf0 | (cp >> 18),
+        0x80 | ((cp >> 12) & 0x3f),
+        0x80 | ((cp >> 6) & 0x3f),
+        0x80 | (cp & 0x3f),
+      );}
   }
   return Uint8Array.from(out);
 }
@@ -59,29 +89,65 @@ export function utf8Decode(input: Uint8Array, fatal = true): string {
     try {
       if (fatal) return dec.decode(input);
       // Non-fatal: build a lenient decoder lazily per call shape (cached separately would need state).
-      const Ctor = (globalThis as { TextDecoder?: typeof TextDecoder }).TextDecoder;
+      const Ctor =
+        (globalThis as { TextDecoder?: typeof TextDecoder }).TextDecoder;
       if (typeof Ctor === "function") return new Ctor("utf-8").decode(input);
-    } catch { if (fatal) throw new TypeError("Invalid UTF-8"); }
+    } catch {
+      if (fatal) throw new TypeError("Invalid UTF-8");
+    }
   }
   let result = "";
   let i = 0;
-  const fail = (): string => { if (fatal) throw new TypeError("Invalid UTF-8"); return "�"; };
+  const fail = (): string => {
+    if (fatal) throw new TypeError("Invalid UTF-8");
+    return "�";
+  };
   while (i < input.length) {
     const b0 = input[i];
-    if (b0 < 0x80) { result += String.fromCharCode(b0); i++; continue; }
-    let cp = 0; let extra = 0; let min = 0;
-    if (b0 >= 0xc2 && b0 <= 0xdf) { cp = b0 & 0x1f; extra = 1; min = 0x80; }
-    else if (b0 >= 0xe0 && b0 <= 0xef) { cp = b0 & 0x0f; extra = 2; min = 0x800; }
-    else if (b0 >= 0xf0 && b0 <= 0xf4) { cp = b0 & 0x07; extra = 3; min = 0x10000; }
-    else { result += fail(); i++; continue; }
-    if (i + extra >= input.length) { result += fail(); i++; continue; }
+    if (b0 < 0x80) {
+      result += String.fromCharCode(b0);
+      i++;
+      continue;
+    }
+    let cp = 0;
+    let extra = 0;
+    let min = 0;
+    if (b0 >= 0xc2 && b0 <= 0xdf) {
+      cp = b0 & 0x1f;
+      extra = 1;
+      min = 0x80;
+    } else if (b0 >= 0xe0 && b0 <= 0xef) {
+      cp = b0 & 0x0f;
+      extra = 2;
+      min = 0x800;
+    } else if (b0 >= 0xf0 && b0 <= 0xf4) {
+      cp = b0 & 0x07;
+      extra = 3;
+      min = 0x10000;
+    } else {
+      result += fail();
+      i++;
+      continue;
+    }
+    if (i + extra >= input.length) {
+      result += fail();
+      i++;
+      continue;
+    }
     let ok = true;
     for (let k = 1; k <= extra; k++) {
       const bk = input[i + k];
-      if ((bk & 0xc0) !== 0x80) { ok = false; break; }
+      if ((bk & 0xc0) !== 0x80) {
+        ok = false;
+        break;
+      }
       cp = (cp << 6) | (bk & 0x3f);
     }
-    if (!ok || cp < min || cp > 0x10ffff || (cp >= 0xd800 && cp <= 0xdfff)) { result += fail(); i++; continue; }
+    if (!ok || cp < min || cp > 0x10ffff || (cp >= 0xd800 && cp <= 0xdfff)) {
+      result += fail();
+      i++;
+      continue;
+    }
     result += String.fromCodePoint(cp);
     i += extra + 1;
   }
@@ -89,41 +155,71 @@ export function utf8Decode(input: Uint8Array, fatal = true): string {
 }
 
 const B64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-const B64URL = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+const B64URL =
+  "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
 const B64_REV: Record<string, number> = {};
-for (let i = 0; i < 64; i++) { B64_REV[B64[i]] = i; B64_REV[B64URL[i]] = i; }
+for (let i = 0; i < 64; i++) {
+  B64_REV[B64[i]] = i;
+  B64_REV[B64URL[i]] = i;
+}
 
 type B64Array = Uint8Array & { toBase64?: (opts?: unknown) => string };
-type B64Ctor = Uint8ArrayConstructor & { fromBase64?: (s: string, opts?: unknown) => Uint8Array };
+type B64Ctor = Uint8ArrayConstructor & {
+  fromBase64?: (s: string, opts?: unknown) => Uint8Array;
+};
 
-function pureB64Encode(bytes: Uint8Array, alphabet: string, pad: boolean): string {
+function pureB64Encode(
+  bytes: Uint8Array,
+  alphabet: string,
+  pad: boolean,
+): string {
   const parts: string[] = [];
   let chunk = "";
   for (let i = 0; i < bytes.length; i += 3) {
-    const a = bytes[i]; const b = i + 1 < bytes.length ? bytes[i + 1] : undefined; const c = i + 2 < bytes.length ? bytes[i + 2] : undefined;
+    const a = bytes[i];
+    const b = i + 1 < bytes.length ? bytes[i + 1] : undefined;
+    const c = i + 2 < bytes.length ? bytes[i + 2] : undefined;
     chunk += alphabet[a >> 2] + alphabet[((a & 3) << 4) | ((b ?? 0) >> 4)];
     if (b === undefined) chunk += pad ? "==" : "";
-    else { chunk += alphabet[((b & 15) << 2) | ((c ?? 0) >> 6)]; chunk += c === undefined ? (pad ? "=" : "") : alphabet[c & 63]; }
-    if (chunk.length >= 16384) { parts.push(chunk); chunk = ""; }
+    else {
+      chunk += alphabet[((b & 15) << 2) | ((c ?? 0) >> 6)];
+      chunk += c === undefined ? (pad ? "=" : "") : alphabet[c & 63];
+    }
+    if (chunk.length >= 16384) {
+      parts.push(chunk);
+      chunk = "";
+    }
   }
   parts.push(chunk);
   return parts.join("");
 }
 
-function pureB64Decode(input: string, urlSafe: boolean): Uint8Array<ArrayBuffer> {
+function pureB64Decode(
+  input: string,
+  urlSafe: boolean,
+): Uint8Array<ArrayBuffer> {
   let pad = 0;
-  if (input.endsWith("==")) pad = 2; else if (input.endsWith("=")) pad = 1;
+  if (input.endsWith("==")) pad = 2;
+  else if (input.endsWith("=")) pad = 1;
   const core = pad ? input.slice(0, -pad) : input;
   if (pad && input.length % 4 !== 0) throw new TypeError("Invalid base64");
-  if (!pad && urlSafe === false && input.length % 4 === 1) throw new TypeError("Invalid base64");
+  if (!pad && urlSafe === false && input.length % 4 === 1) {
+    throw new TypeError("Invalid base64");
+  }
   const byteLen = Math.floor((core.length * 6) / 8);
   const result = new Uint8Array(byteLen);
-  let acc = 0; let accBits = 0; let pos = 0;
+  let acc = 0;
+  let accBits = 0;
+  let pos = 0;
   for (let i = 0; i < core.length; i++) {
     const v = B64_REV[core[i]];
     if (v === undefined) throw new TypeError("Invalid base64");
-    acc = (acc << 6) | v; accBits += 6;
-    if (accBits >= 8) { accBits -= 8; result[pos++] = (acc >>> accBits) & 0xff; }
+    acc = (acc << 6) | v;
+    accBits += 6;
+    if (accBits >= 8) {
+      accBits -= 8;
+      result[pos++] = (acc >>> accBits) & 0xff;
+    }
   }
   return result;
 }
@@ -131,7 +227,11 @@ function pureB64Decode(input: string, urlSafe: boolean): Uint8Array<ArrayBuffer>
 /** Canonical RFC 4648 Base64 encode (chunked, no O(n^2) concatenation). */
 export function base64Encode(bytes: Uint8Array): string {
   const toB64 = (bytes as B64Array).toBase64;
-  if (typeof toB64 === "function") { try { return toB64.call(bytes); } catch { /* fall through */ } }
+  if (typeof toB64 === "function") {
+    try {
+      return toB64.call(bytes);
+    } catch { /* fall through */ }
+  }
   return pureB64Encode(bytes, B64, true);
 }
 
@@ -143,33 +243,54 @@ export function base64Decode(input: string): Uint8Array<ArrayBuffer> {
       const bytes = fromB64.call(Uint8Array, input);
       if (base64Encode(bytes) !== input) throw new TypeError("Invalid base64");
       return Uint8Array.from(bytes);
-    } catch (e) { if (e instanceof TypeError && e.message === "Invalid base64") throw e; /* fall through to pure for validation errors */ throw e; }
+    } catch (e) {
+      if (e instanceof TypeError && e.message === "Invalid base64") {
+        throw e; /* fall through to pure for validation errors */
+      }
+      throw e;
+    }
   }
   const bytes = pureB64Decode(input, false);
-  if (pureB64Encode(bytes, B64, true) !== input) throw new TypeError("Invalid base64");
+  if (pureB64Encode(bytes, B64, true) !== input) {
+    throw new TypeError("Invalid base64");
+  }
   return bytes;
 }
 
 /** Base64url (unpadded) encode/decode helpers. */
 export function base64UrlEncode(bytes: Uint8Array): string {
   const toB64 = (bytes as B64Array).toBase64;
-  if (typeof toB64 === "function") { try { return toB64.call(bytes, { alphabet: "base64url", omitPadding: true }); } catch { /* fall through */ } }
+  if (typeof toB64 === "function") {
+    try {
+      return toB64.call(bytes, { alphabet: "base64url", omitPadding: true });
+    } catch { /* fall through */ }
+  }
   return pureB64Encode(bytes, B64URL, false);
 }
 export function base64UrlDecode(input: string): Uint8Array<ArrayBuffer> {
   const fromB64 = (Uint8Array as unknown as B64Ctor).fromBase64;
   if (typeof fromB64 === "function") {
     try {
-      const bytes = fromB64.call(Uint8Array, input, { alphabet: "base64url", omitPadding: true });
-      if (base64UrlEncode(bytes) !== input) throw new TypeError("Invalid base64url");
+      const bytes = fromB64.call(Uint8Array, input, {
+        alphabet: "base64url",
+        omitPadding: true,
+      });
+      if (base64UrlEncode(bytes) !== input) {
+        throw new TypeError("Invalid base64url");
+      }
       return Uint8Array.from(bytes);
-    } catch (e) { if (e instanceof TypeError) throw e; throw e; }
+    } catch (e) {
+      if (e instanceof TypeError) throw e;
+      throw e;
+    }
   }
   // Accept both alphabets in pure path by mapping url chars.
   const std = input.replaceAll("-", "+").replaceAll("_", "/");
   const padded = std + "=".repeat((4 - (std.length % 4)) % 4);
   const bytes = pureB64Decode(padded, true);
-  if (base64UrlEncode(bytes) !== input) throw new TypeError("Invalid base64url");
+  if (base64UrlEncode(bytes) !== input) {
+    throw new TypeError("Invalid base64url");
+  }
   return bytes;
 }
 

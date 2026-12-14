@@ -13,8 +13,11 @@ export type Kdbx4Profile = Kdbx4SaveSettings;
  * wiped or modified.
  */
 export interface Kdbx4Options {
+    /** Cooperative cancellation signal. */
     signal?: AbortSignal;
+    /** Maximum authenticated and decompressed payload bytes; defaults to 64 MiB. */
     maxBytes?: number;
+    /** Maximum AES-KDF rounds; defaults to 10,000,000. */
     maxKdfRounds?: number;
     /**
      * Resource limits enforced during open (merged over `DEFAULT_LIMITS` via
@@ -35,8 +38,11 @@ export interface Kdbx4Options {
  * benchmarks), which is the supported way to opt into synthetic costs.
  */
 export interface KeePassSaveOptions {
+    /** Save preset; preserve requires settings. */
     preset?: "recommended" | "compatible" | "preserve";
+    /** Explicit settings, taking precedence over the preset. */
     settings?: Kdbx4SaveSettings;
+    /** Cooperative cancellation signal. */
     signal?: AbortSignal;
 }
 /**
@@ -52,6 +58,19 @@ export interface KeePassSaveOptions {
  * and between transport KDF, cipher, compression, header authentication and
  * payload-block operations. An active crypto primitive cannot be interrupted;
  * abort is observed when it completes.
+ *
+ * @param bytes KDBX4 file bytes.
+ * @param compositeKey Already-derived 32-byte composite key.
+ * @param options Limits and cooperative cancellation.
+ * @returns The owned database and reusable save settings.
+ * @throws {KeePassError} For invalid arguments, malformed or unsupported input, limits, authentication, cancellation or runtime failures.
+ * @example
+ * ```ts
+ * import { openDatabase } from "@neotales/keepass";
+ * declare const fileBytes: Uint8Array, compositeKey: Uint8Array;
+ * const opened = await openDatabase(fileBytes, compositeKey);
+ * opened.database.dispose();
+ * ```
  */
 export declare function openDatabase(bytes: Uint8Array, compositeKey: Uint8Array, options?: Kdbx4Options): Promise<{
     database: Database;
@@ -69,5 +88,18 @@ export declare function openDatabase(bytes: Uint8Array, compositeKey: Uint8Array
  * no partial output is returned. Cancellation is checked between serialization
  * and transport stages and between payload blocks. An active crypto primitive
  * cannot be interrupted.
+ *
+ * @param database Mutable database to serialize.
+ * @param compositeKey Already-derived 32-byte composite key.
+ * @param profile Explicit settings or save options; defaults to recommended settings.
+ * @param options Optional cancellation signal.
+ * @returns Encrypted KDBX4 bytes.
+ * @throws {KeePassError} For invalid settings or key, limits, cancellation or runtime failures.
+ * @example
+ * ```ts
+ * import { saveDatabase, type Database } from "@neotales/keepass";
+ * declare const database: Database, compositeKey: Uint8Array;
+ * const bytes = await saveDatabase(database, compositeKey);
+ * ```
  */
 export declare function saveDatabase(database: Database, compositeKey: Uint8Array, profile?: Kdbx4SaveSettings | KeePassSaveOptions, options?: Pick<Kdbx4Options, "signal">): Promise<Uint8Array>;

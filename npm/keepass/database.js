@@ -3,54 +3,183 @@ import { VariantDictionary } from "./variant_dictionary.js";
 import { BinaryPool, CustomData, Group, MergeStrategy, Metadata, } from "./metadata.js";
 import { entriesByPath, findEntryByPath, findGroupByPath, PathOptions, } from "./path.js";
 const inspect = Symbol.for("nodejs.util.inspect.custom");
+/** Mutable in-memory KeePass database and its owned resources. */
 export class Database {
+    /** Database metadata. */
     meta = new Metadata();
+    /** Root group of the database tree. */
     root = new Group("Root");
+    /** UUIDs and deletion times of deleted objects. */
     deletedObjects = [];
+    /** Pool containing attachment data owned by this database. */
     binaryPool;
+    /** Public custom data. */
     publicCustomData = new CustomData();
+    /** Typed public custom data from the file header. */
     typedPublicCustomData = new VariantDictionary();
+    /** Whether the loaded document can be saved without losing data. */
     canSaveLosslessly = true;
     disposed = false;
+    /**
+     * Creates an empty database.
+     *
+     * @param binaryPool Attachment pool to own; defaults to an empty pool.
+     * @example
+     * ```ts
+     * import { Database } from "@neotales/keepass";
+     * const database = new Database();
+     * ```
+     */
     constructor(binaryPool = new BinaryPool()) {
         this.binaryPool = binaryPool;
     }
+    /**
+     * Whether this database has been disposed.
+     *
+     * @returns True after disposal.
+     * @example
+     * ```ts
+     * import { Database } from "@neotales/keepass";
+     * new Database().isDisposed;
+     * ```
+     */
     get isDisposed() {
         return this.disposed;
     }
-    /** Alias for `isDisposed` (vael:keepass-aligned). */
+    /**
+     * Alias for `isDisposed` (vael:keepass-aligned).
+     *
+     * @returns True after disposal.
+     * @example
+     * ```ts
+     * import { Database } from "@neotales/keepass";
+     * new Database().closed;
+     * ```
+     */
     get closed() {
         return this.disposed;
     }
+    /** Rejects operations on a disposed database. */
     assertOpen() {
         if (this.disposed)
             throw closed();
     }
+    /**
+     * Finds an entry by UUID.
+     *
+     * @param id Entry UUID.
+     * @returns Matching entry, or undefined.
+     * @throws {KeePassError} If the database is closed.
+     * @example
+     * ```ts
+     * import { Database } from "@neotales/keepass";
+     * const db = new Database();
+     * db.findEntry(db.root.id);
+     * ```
+     */
     findEntry(id) {
         this.assertOpen();
         return findEntry(this.root, id);
     }
+    /**
+     * Finds a group by UUID.
+     *
+     * @param id Group UUID.
+     * @returns Matching group, or undefined.
+     * @throws {KeePassError} If the database is closed.
+     * @example
+     * ```ts
+     * import { Database } from "@neotales/keepass";
+     * const db = new Database();
+     * db.findGroup(db.root.id);
+     * ```
+     */
     findGroup(id) {
         this.assertOpen();
         return findGroup(this.root, id);
     }
+    /**
+     * Visits groups and entries in tree order.
+     *
+     * @param onGroup Called for each group.
+     * @param onEntry Called for each entry.
+     * @throws {KeePassError} If closed or the tree is cyclic, shared, or deeper than 256.
+     * @example
+     * ```ts
+     * import { Database } from "@neotales/keepass";
+     * new Database().walk(() => {}, () => {});
+     * ```
+     */
     walk(onGroup, onEntry) {
         this.assertOpen();
         validateTree(this.root);
         walkGroup(this.root, onGroup, onEntry);
     }
+    /**
+     * Finds a group by path.
+     *
+     * @param path Group path.
+     * @param options Path comparison options.
+     * @returns Matching group, or undefined.
+     * @throws {KeePassError} If the database is closed or the tree is invalid.
+     * @example
+     * ```ts
+     * import { Database } from "@neotales/keepass";
+     * new Database().findGroupByPath("Root");
+     * ```
+     */
     findGroupByPath(path, options = PathOptions.default()) {
         this.assertOpen();
         return findGroupByPath(this, path, options);
     }
+    /**
+     * Finds an entry by path.
+     *
+     * @param path Entry path.
+     * @param options Path comparison options.
+     * @returns Matching entry, or undefined.
+     * @throws {KeePassError} If the database is closed or the tree is invalid.
+     * @example
+     * ```ts
+     * import { Database } from "@neotales/keepass";
+     * new Database().findEntryByPath("Root/example");
+     * ```
+     */
     findEntryByPath(path, options = PathOptions.default()) {
         this.assertOpen();
         return findEntryByPath(this, path, options);
     }
+    /**
+     * Finds entries under a group path.
+     *
+     * @param path Group path prefix.
+     * @param options Path comparison options.
+     * @returns Matching entries.
+     * @throws {KeePassError} If the database is closed or the tree is invalid.
+     * @example
+     * ```ts
+     * import { Database } from "@neotales/keepass";
+     * new Database().entriesByPathPrefix("Root");
+     * ```
+     */
     entriesByPathPrefix(path, options = PathOptions.default()) {
         this.assertOpen();
         return entriesByPath(this, path, options);
     }
+    /**
+     * Removes and disposes a direct child entry.
+     *
+     * @param group Parent group.
+     * @param id Entry UUID.
+     * @returns Whether an entry was removed.
+     * @throws {KeePassError} If the database is closed.
+     * @example
+     * ```ts
+     * import { Database } from "@neotales/keepass";
+     * const db = new Database();
+     * db.removeEntry(db.root, db.root.id);
+     * ```
+     */
     removeEntry(group, id) {
         this.assertOpen();
         const index = group.entries.findIndex((entry) => uuidEqual(entry.id, id));
@@ -60,6 +189,20 @@ export class Database {
         group.entries.splice(index, 1).forEach((entry) => entry.dispose());
         return true;
     }
+    /**
+     * Removes and disposes a direct child group.
+     *
+     * @param parent Parent group.
+     * @param id Group UUID.
+     * @returns Whether a group was removed.
+     * @throws {KeePassError} If the database is closed.
+     * @example
+     * ```ts
+     * import { Database } from "@neotales/keepass";
+     * const db = new Database();
+     * db.removeGroup(db.root, db.root.id);
+     * ```
+     */
     removeGroup(parent, id) {
         this.assertOpen();
         const index = parent.groups.findIndex((group) => uuidEqual(group.id, id));
@@ -69,6 +212,17 @@ export class Database {
         parent.groups.splice(index, 1).forEach((group) => group.dispose());
         return true;
     }
+    /**
+     * Clears and disposes entry history.
+     *
+     * @param entry Entry whose history is cleared.
+     * @throws {KeePassError} If the database is closed.
+     * @example
+     * ```ts
+     * import { Database, Entry } from "@neotales/keepass";
+     * new Database().clearHistory(new Entry());
+     * ```
+     */
     clearHistory(entry) {
         this.assertOpen();
         entry.clearHistory();
@@ -79,6 +233,15 @@ export class Database {
      * snapshots and adds source snapshots; snapshot deduplication compares
      * content as well as UUID, so multiple versions may share an ID. This is
      * intentionally unlike Rust's wholesale entry replacement.
+     *
+     * @param source Database to merge from.
+     * @param strategy Conflict strategy; defaults to keeping the target.
+     * @throws {KeePassError} If either database is closed, a tree is invalid, or an attachment reference is invalid.
+     * @example
+     * ```ts
+     * import { Database } from "@neotales/keepass";
+     * new Database().mergeFrom(new Database());
+     * ```
      */
     mergeFrom(source, strategy = MergeStrategy.KeepTarget) {
         if (this.disposed || source.disposed) {
@@ -92,6 +255,17 @@ export class Database {
         });
         mergeGroup(this.root, source.root, strategy, this.binaryPool, source.binaryPool, references);
     }
+    /**
+     * Copies the database and its owned data.
+     *
+     * @returns Independent database copy.
+     * @throws {KeePassError} If closed or the tree is invalid.
+     * @example
+     * ```ts
+     * import { Database } from "@neotales/keepass";
+     * const copy = new Database().copy();
+     * ```
+     */
     copy() {
         this.assertOpen();
         validateTree(this.root);
@@ -107,6 +281,16 @@ export class Database {
         result.canSaveLosslessly = this.canSaveLosslessly;
         return result;
     }
+    /**
+     * Disposes owned secrets and attachment data; repeated calls are safe.
+     *
+     * @throws {KeePassError} If disposing an owned value fails.
+     * @example
+     * ```ts
+     * import { Database } from "@neotales/keepass";
+     * new Database().dispose();
+     * ```
+     */
     dispose() {
         if (this.disposed) {
             return;
@@ -115,10 +299,56 @@ export class Database {
         disposeGroupTree(this.root);
         this.binaryPool.dispose();
     }
-    [Symbol.dispose]() { this.dispose(); }
-    /** Redacted serialization: never emits titles, fields, or binary contents. */
-    toJSON() { return "[REDACTED]"; }
-    toString() { return "Database { [REDACTED] }"; }
+    /**
+     * Disposes the database using the explicit resource-management protocol.
+     *
+     * @example
+     * ```ts
+     * import { Database } from "@neotales/keepass";
+     * new Database()[Symbol.dispose]();
+     * ```
+     */
+    [Symbol.dispose]() {
+        this.dispose();
+    }
+    /**
+     * Redacted serialization: never emits titles, fields, or binary contents.
+     *
+     * @returns Redacted placeholder.
+     * @example
+     * ```ts
+     * import { Database } from "@neotales/keepass";
+     * new Database().toJSON();
+     * ```
+     */
+    toJSON() {
+        return "[REDACTED]";
+    }
+    /**
+     * Returns a redacted display string.
+     *
+     * @returns Redacted database description.
+     * @example
+     * ```ts
+     * import { Database } from "@neotales/keepass";
+     * new Database().toString();
+     * ```
+     */
+    toString() {
+        return "Database { [REDACTED] }";
+    }
+    /**
+     * Returns a diagnostic summary without entry contents.
+     *
+     * @returns Root UUID, entry and binary counts, and disposal state.
+     * @throws {KeePassError} If the group tree is cyclic, shared, or too deep.
+     * @example
+     * ```ts
+     * import { Database } from "@neotales/keepass";
+     * const db = new Database();
+     * db[Symbol.for("nodejs.util.inspect.custom") as keyof Database];
+     * ```
+     */
     [inspect]() {
         return `Database { root: ${this.root.id.toBase64()}, entries: ${countEntries(this.root)}, binaries: ${this.binaryPool.length}, disposed: ${this.disposed} }`;
     }
