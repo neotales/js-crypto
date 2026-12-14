@@ -12,7 +12,9 @@ import {
 } from "./kdbx4.ts";
 import { readLegacyDatabase } from "./legacy.ts";
 import { KeePassError } from "../errors.ts";
-import { FramingError } from "../framing/mod.ts";
+import { FramingError, extractOuterHeaderFields } from "../framing/mod.ts";
+import { VariantDictionary } from "../variant_dictionary.ts";
+import { importXml } from "../xml.ts";
 
 const profile: Kdbx4Profile = {
   version: 1,
@@ -212,4 +214,61 @@ test("saveDatabase rejects malformed settings before retaining key data", async 
   );
   assert.deepEqual(Uint8Array.from(key), before);
   database.dispose();
+});
+
+test("saveDatabase(db, key) with no profile defaults to AES-KDF at >= 600,000 rounds, never 1", async () => {
+  const database = new Database();
+  database.root.entries.push(new Entry("default-kdf-marker"));
+  // Two-argument form: the recommended default must be strong. Read the KDF
+  // dictionary straight from the header so the test does not pay for a
+  // second 600,000-round derivation on open.
+  const bytes = await saveDatabase(database, key);
+  const extracted = extractOuterHeaderFields(bytes);
+  const entries = VariantDictionary.read(extracted.kdfDictionary).items;
+  const roundsEntry = entries.find((item) => item.key === "R");
+  assert.ok(roundsEntry, "default save header must carry AES-KDF rounds");
+  assert.ok(roundsEntry.value.type === 0x05, "AES-KDF rounds must be a UInt64");
+  const rounds = Number(roundsEntry.value.value);
+  assert.ok(rounds >= 600_000, `default saveDatabase rounds must be >= 600000, got ${rounds}`);
+  database.dispose();
+});
+
+test("openDatabase enforces maxEntries and Argon2 limits from resolved limits", async () => {
+  const source = new Database();
+  source.root.entries.push(new Entry("one"));
+  source.root.entries.push(new Entry("two"));
+  const bytes = await saveDatabase(source, key, profile);
+  source.dispose();
+  await assert.rejects(
+    openDatabase(bytes, key, { limits: { maxEntries: 1 } }),
+    { kind: "resource_limit" },
+  );
+  const ok = await openDatabase(bytes, key, { limits: { maxEntries: 2 } });
+  assert.equal(ok.database.root.entries.length, 2);
+  ok.database.dispose();
+
+  // Argon2 file sealed with explicit fast-but-real parameters; a lowered
+  // total-work ceiling must reject it in openDatabase before the KDF.
+  const argonProfile: Kdbx4Profile = {
+    ...profile,
+    kdf: { kind: "argon2id", memoryKiB: 1024, iterations: 3, parallelism: 1 },
+  };
+  const argonSource = new Database();
+  const argonBytes = await saveDatabase(argonSource, key, argonProfile);
+  argonSource.dispose();
+  await assert.rejects(
+    openDatabase(argonBytes, key, { limits: { maxArgon2WorkKibPasses: 1024 } }),
+    { kind: "resource_limit" },
+  );
+});
+
+test("importXml aborts during parsing when entry count exceeds maxEntries", async () => {
+  const uuid = (n: number) =>
+    Buffer.from(Uint8Array.from({ length: 16 }, (_, i) => (i === 0 ? n : 0))).toString("base64");
+  const entry = (n: number) =>
+    `<Entry><UUID>${uuid(n)}</UUID><String><Key>Title</Key><Value>t${n}</Value></String></Entry>`;
+  const xml = `<?xml version="1.0" encoding="utf-8"?><KeePassFile><Meta><DatabaseName>S</DatabaseName></Meta><Root><Group><UUID>${uuid(0)}</UUID><Name>R</Name>${entry(1)}${entry(2)}${entry(3)}</Group></Root></KeePassFile>`;
+  const semantic = await importXml(xml, { limits: { maxEntries: 3 } });
+  assert.equal(semantic.root.entries.length, 3);
+  await assert.rejects(importXml(xml, { limits: { maxEntries: 2 } }), { kind: "resource_limit" });
 });

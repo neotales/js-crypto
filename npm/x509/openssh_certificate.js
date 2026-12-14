@@ -564,6 +564,15 @@ export async function verifyOpenSshCertificate(certificate, caPublicKey, policy)
     catch (error) {
         if (error instanceof OpenSshCertificateError)
             throw error;
+        // Backend failures from `crypto.subtle.importKey`/`verify` (e.g. a
+        // runtime without Ed25519 or P-384 support) are capability failures,
+        // not malformed certificates: report them as UNSUPPORTED_ALGORITHM so
+        // callers can distinguish "format invalid" from "backend unsupported".
+        const name = error instanceof Error ? error.name : "";
+        const message = error instanceof Error ? error.message : "";
+        if (name === "NotSupportedError" || /not supported|unsupported/i.test(message)) {
+            throw new OpenSshCertificateError("UNSUPPORTED_ALGORITHM", "Runtime does not support this signature algorithm");
+        }
         throw new OpenSshCertificateError("INVALID_FORMAT", "OpenSSH certificate verification failed");
     }
 }

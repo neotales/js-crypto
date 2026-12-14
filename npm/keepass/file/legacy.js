@@ -47,8 +47,15 @@ export async function readLegacyDatabase(input, compositeKey, options) {
         if (semantic.meta.color === "") {
             semantic.meta.color = undefined;
         }
-        const database = semanticToDatabase(semantic);
-        wipeSemanticDatabase(semantic);
+        // Wipe the semantic document in `finally`: conversion failures must not
+        // leave decrypted field/binary buffers in the heap.
+        let database;
+        try {
+            database = semanticToDatabase(semantic);
+        }
+        finally {
+            wipeSemanticDatabase(semantic);
+        }
         try {
             check(options.signal);
             return { database, settings: document.saveSettings };

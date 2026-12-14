@@ -133,7 +133,8 @@ export class SshRecipient implements Recipient {
 
 class WireReader {
   #offset = 0;
-  constructor(readonly bytes: Uint8Array) {}
+  readonly bytes: Uint8Array;
+  constructor(bytes: Uint8Array) { this.bytes = bytes; }
   get done(): boolean {
     return this.#offset === this.bytes.length;
   }

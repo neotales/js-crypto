@@ -31,13 +31,25 @@ export interface Kdbx4Options {
   signal?: AbortSignal;
   maxBytes?: number;
   maxKdfRounds?: number;
-  /** Resource limits enforced during open (merged over `DEFAULT_LIMITS`). */
+  /**
+   * Resource limits enforced during open (merged over `DEFAULT_LIMITS` via
+   * `resolveLimits`). The resolved limits are passed to the transport and
+   * enforced BEFORE the KDF runs (input/header/decompressed sizes, AES-KDF
+   * rounds, and Argon2 memory/iterations/lanes/total-work ceilings), and
+   * `maxEntries` is enforced incrementally during XML parsing.
+   */
   limits?: Partial<KeePassLimits>;
-  /** `"trusted"` permits the documented higher Argon2 work ceiling; `"standard"` uses defaults. */
+  /** `"trusted"` raises the Argon2 ceilings (memory and total work) for caller-vetted input; `"standard"` uses the resolved/default limits unchanged. */
   profile?: "standard" | "trusted";
 }
 
-/** Options for {@link saveDatabase}; `settings` preserves an opened settings object. */
+/**
+ * Options for {@link saveDatabase}; `settings` preserves an opened settings object.
+ * `preset: "recommended"` (and omitting `settings` entirely) uses AES-KDF at
+ * 600,000 rounds — never a weaker default. Weaker/fast KDF parameters are
+ * only ever used when a caller passes explicit `settings` (e.g. tests or
+ * benchmarks), which is the supported way to opt into synthetic costs.
+ */
 export interface KeePassSaveOptions {
   preset?: "recommended" | "compatible" | "preserve";
   settings?: Kdbx4SaveSettings;
@@ -47,7 +59,7 @@ export interface KeePassSaveOptions {
 const RECOMMENDED_SAVE_SETTINGS: Kdbx4SaveSettings = {
   version: 1,
   formatVersion: "4.1",
-  kdf: { kind: "aes-kdf", rounds: 1 },
+  kdf: { kind: "aes-kdf", rounds: 600_000 },
   cipher: "aes-256-cbc",
   compression: "none",
   streamId: 2,
@@ -82,12 +94,20 @@ export async function openDatabase(
   check(options.signal);
   const limits = resolveLimits(options.limits);
   if (options.profile === "trusted") {
-    limits.maxArgon2WorkKibPasses = Math.max(limits.maxArgon2WorkKibPasses, limits.maxArgon2MemoryKiB * limits.maxArgon2Iterations);
+    // Caller-vetted input: permit larger Argon2 jobs (256 MiB memory ceiling
+    // and a total-work ceiling covering the full raised memory/iteration
+    // product). The transport still enforces every ceiling before the KDF.
+    limits.maxArgon2MemoryKiB = Math.max(limits.maxArgon2MemoryKiB, 262_144);
+    limits.maxArgon2WorkKibPasses = Math.max(
+      limits.maxArgon2WorkKibPasses,
+      limits.maxArgon2MemoryKiB * limits.maxArgon2Iterations,
+    );
   }
   const opened = await openKdbx4(bytes, {
     compositeKey,
     maxBytes: options.maxBytes,
     maxKdfRounds: options.maxKdfRounds,
+    limits,
     signal: options.signal,
   });
   try {
@@ -102,19 +122,25 @@ export async function openDatabase(
       })
     );
     check(options.signal);
-    const database = semanticToDatabase(semantic);
-    wipeSemanticDatabase(semantic);
-    const entryCount = countEntries(database.root);
-    if (entryCount > limits.maxEntries) {
-      database.dispose();
-      throw resourceLimit("KDBX entry count exceeds the configured limit", { limit: "maxEntries", requested: entryCount, maximum: limits.maxEntries });
-    }
+    // Wipe the semantic document in `finally`: conversion failures must not
+    // leave decrypted field/binary buffers in the heap either.
     try {
-      check(options.signal);
-      return { database, settings: opened.settings };
-    } catch (error) {
-      database.dispose();
-      throw error;
+      const database = semanticToDatabase(semantic);
+      try {
+        // Backstop only: maxEntries is enforced incrementally during XML
+        // parsing (see xml/tree_codec.ts), before the model exists.
+        const entryCount = countEntries(database.root);
+        if (entryCount > limits.maxEntries) {
+          throw resourceLimit("KDBX entry count exceeds the configured limit", { limit: "maxEntries", requested: entryCount, maximum: limits.maxEntries });
+        }
+        check(options.signal);
+        return { database, settings: opened.settings };
+      } catch (error) {
+        database.dispose();
+        throw error;
+      }
+    } finally {
+      wipeSemanticDatabase(semantic);
     }
   } finally {
     disposeInnerStreamContext(opened.innerStreamContext);
@@ -125,6 +151,9 @@ export async function openDatabase(
 
 /**
  * Serializes and seals a model using settings returned by {@link openDatabase}.
+ * When neither settings nor a preset are supplied, the recommended default
+ * (AES-KDF at 600,000 rounds) is used; fast synthetic KDF costs must be
+ * requested explicitly through `settings`/`profile`.
  * A fresh protected-value stream key and stream are created per save. The database is not
  * mutated, but callers must not mutate it concurrently with a save. The key and
  * settings are snapshotted. Expected failures throw `KeePassError` with a
@@ -240,7 +269,7 @@ function countEntries(root: Database["root"]): number {
   const seen = new Set<unknown>();
   while (stack.length > 0) {
     const group = stack.pop()!;
-    if (seen.has(group)) break;
+    if (seen.has(group)) continue;
     seen.add(group);
     count += group.entries.length;
     for (const history of group.entries) {

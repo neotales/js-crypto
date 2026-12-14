@@ -39,7 +39,7 @@ export interface TotpParams extends TotpOptions {
 /** Validation failure with a stable code and value-free message. */
 export declare class OtpError extends Error {
     readonly code: "INVALID_INPUT" | "INVALID_URI" | "CRYPTO_UNAVAILABLE" | "KEEPASS_INVALID" | "KEEPASS_MALFORMED";
-    constructor(code: OtpError["code"], message: string);
+    constructor(code: OtpError["code"], message: string, cause?: unknown);
 }
 /**
  * Computes an RFC 4226 HOTP value synchronously using `@neotales/crypto`

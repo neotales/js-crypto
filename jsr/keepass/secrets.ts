@@ -67,9 +67,9 @@ export class SecretBytes {
   }
 
   public clone(): SecretBytes {
-    return this.withRevealed((value) =>
-      new SecretBytes(value, { onDispose: this.onDispose })
-    );
+    // The clone is independently owned: it must not share `onDispose`, or
+    // disposing both copies would fire the callback twice.
+    return this.withRevealed((value) => new SecretBytes(value));
   }
 
   public dispose(): void {
@@ -121,7 +121,8 @@ export class SecretString {
   }
 
   public clone(): SecretString {
-    // Clone via revealed bytes without retaining an intermediate JS string beyond the new SecretBytes copy.
+    // Clone via revealed bytes. utf8Decode transiently materializes a JS
+    // string to seed the new SecretBytes; it is not retained by the clone.
     return this.bytes.withRevealed((value) => new SecretString(utf8Decode(value, true)));
   }
 

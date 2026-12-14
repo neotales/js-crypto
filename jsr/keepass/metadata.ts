@@ -67,12 +67,21 @@ export interface AutoType {
 }
 
 export class Field {
+  public key: string;
+  public value: ProtectedValue;
+  public protectedValue: boolean;
+  public protectInMemory: boolean;
   public constructor(
-    public key: string,
-    public value: ProtectedValue,
-    public protectedValue: boolean = false,
-    public protectInMemory: boolean = false,
-  ) {}
+    key: string,
+    value: ProtectedValue,
+    protectedValue: boolean = false,
+    protectInMemory: boolean = false,
+  ) {
+    this.key = key;
+    this.value = value;
+    this.protectedValue = protectedValue;
+    this.protectInMemory = protectInMemory;
+  }
 
   public clone(): Field {
     return new Field(
@@ -97,10 +106,15 @@ export class Field {
 }
 
 export class BinaryRecord {
+  public readonly value: ProtectedValue;
+  public readonly protectedValue: boolean;
   public constructor(
-    public readonly value: ProtectedValue,
-    public readonly protectedValue: boolean,
-  ) {}
+    value: ProtectedValue,
+    protectedValue: boolean,
+  ) {
+    this.value = value;
+    this.protectedValue = protectedValue;
+  }
 
   public revealBytes(): Uint8Array {
     return this.value.revealBytes();
@@ -571,13 +585,20 @@ function disposeGroups(roots: readonly Group[]): void {
 }
 
 export class CustomIcon {
+  public id: KeePassUuid;
+  public data: Uint8Array;
+  public name: string | undefined;
+  public lastModification: number | undefined;
   public constructor(
-    public id: KeePassUuid,
-    public data: Uint8Array,
-    public name?: string,
-    public lastModification?: number,
+    id: KeePassUuid,
+    data: Uint8Array,
+    name?: string,
+    lastModification?: number,
   ) {
+    this.id = id;
     this.data = Uint8Array.from(data);
+    this.name = name;
+    this.lastModification = lastModification;
   }
 
   public clone(): CustomIcon {
@@ -597,7 +618,12 @@ export class CustomIcon {
 }
 
 export class DeletedObject {
-  public constructor(public id: KeePassUuid, public deletedAt: number) {}
+  public id: KeePassUuid;
+  public deletedAt: number;
+  public constructor(id: KeePassUuid, deletedAt: number) {
+    this.id = id;
+    this.deletedAt = deletedAt;
+  }
 }
 
 export class Metadata {

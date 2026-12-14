@@ -8,7 +8,7 @@ import { cancelled, invalidArgument } from "../errors.js";
 const RECOMMENDED_SAVE_SETTINGS = {
     version: 1,
     formatVersion: "4.1",
-    kdf: { kind: "aes-kdf", rounds: 1 },
+    kdf: { kind: "aes-kdf", rounds: 600_000 },
     cipher: "aes-256-cbc",
     compression: "none",
     streamId: 2,
@@ -38,12 +38,17 @@ export async function openDatabase(bytes, compositeKey, options = {}) {
     check(options.signal);
     const limits = resolveLimits(options.limits);
     if (options.profile === "trusted") {
+        // Caller-vetted input: permit larger Argon2 jobs (256 MiB memory ceiling
+        // and a total-work ceiling covering the full raised memory/iteration
+        // product). The transport still enforces every ceiling before the KDF.
+        limits.maxArgon2MemoryKiB = Math.max(limits.maxArgon2MemoryKiB, 262_144);
         limits.maxArgon2WorkKibPasses = Math.max(limits.maxArgon2WorkKibPasses, limits.maxArgon2MemoryKiB * limits.maxArgon2Iterations);
     }
     const opened = await openKdbx4(bytes, {
         compositeKey,
         maxBytes: options.maxBytes,
         maxKdfRounds: options.maxKdfRounds,
+        limits,
         signal: options.signal,
     });
     try {
@@ -56,20 +61,27 @@ export async function openDatabase(bytes, compositeKey, options = {}) {
             limits,
         }));
         check(options.signal);
-        const database = semanticToDatabase(semantic);
-        wipeSemanticDatabase(semantic);
-        const entryCount = countEntries(database.root);
-        if (entryCount > limits.maxEntries) {
-            database.dispose();
-            throw resourceLimit("KDBX entry count exceeds the configured limit", { limit: "maxEntries", requested: entryCount, maximum: limits.maxEntries });
-        }
+        // Wipe the semantic document in `finally`: conversion failures must not
+        // leave decrypted field/binary buffers in the heap either.
         try {
-            check(options.signal);
-            return { database, settings: opened.settings };
+            const database = semanticToDatabase(semantic);
+            try {
+                // Backstop only: maxEntries is enforced incrementally during XML
+                // parsing (see xml/tree_codec.ts), before the model exists.
+                const entryCount = countEntries(database.root);
+                if (entryCount > limits.maxEntries) {
+                    throw resourceLimit("KDBX entry count exceeds the configured limit", { limit: "maxEntries", requested: entryCount, maximum: limits.maxEntries });
+                }
+                check(options.signal);
+                return { database, settings: opened.settings };
+            }
+            catch (error) {
+                database.dispose();
+                throw error;
+            }
         }
-        catch (error) {
-            database.dispose();
-            throw error;
+        finally {
+            wipeSemanticDatabase(semantic);
         }
     }
     finally {
@@ -81,6 +93,9 @@ export async function openDatabase(bytes, compositeKey, options = {}) {
 }
 /**
  * Serializes and seals a model using settings returned by {@link openDatabase}.
+ * When neither settings nor a preset are supplied, the recommended default
+ * (AES-KDF at 600,000 rounds) is used; fast synthetic KDF costs must be
+ * requested explicitly through `settings`/`profile`.
  * A fresh protected-value stream key and stream are created per save. The database is not
  * mutated, but callers must not mutate it concurrently with a save. The key and
  * settings are snapshotted. Expected failures throw `KeePassError` with a
@@ -197,7 +212,7 @@ function countEntries(root) {
     while (stack.length > 0) {
         const group = stack.pop();
         if (seen.has(group))
-            break;
+            continue;
         seen.add(group);
         count += group.entries.length;
         for (const history of group.entries) {

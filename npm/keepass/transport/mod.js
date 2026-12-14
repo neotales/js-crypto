@@ -3,6 +3,7 @@ import { VariantDictionary } from "../variant_dictionary.js";
 import { KdbxHeaderError } from "../mod.js";
 import { authenticateHeader, compressPayload, decompressPayload, FramingError, extractOuterHeaderFields, parseInnerHeader, readHmacBlocks, serializeInnerHeader, serializeOuterHeader, verifyAuthenticatedHeader, writeHmacBlocks, } from "../framing/mod.js";
 import { KeePassError } from "../errors.js";
+import { DEFAULT_LIMITS, validateLimits, } from "../limits.js";
 import { createInnerStream } from "../inner_stream.js";
 const cat = (...parts) => {
     const out = new Uint8Array(parts.reduce((n, part) => n + part.length, 0));
@@ -301,6 +302,8 @@ export async function openKdbx4(input, options) {
         input.length > maxBytes + 1024 * 1024) {
         throw new KeePassError("resource_limit", "KDBX input exceeds configured bounds.");
     }
+    if (options.limits !== undefined)
+        validateLimits(options.limits);
     let inputCopy;
     let keyCopy;
     try {
@@ -311,6 +314,7 @@ export async function openKdbx4(input, options) {
                 compositeKey: keyCopy,
                 maxBytes,
                 maxKdfRounds: options.maxKdfRounds,
+                limits: options.limits,
                 signal: options.signal,
             });
         }
@@ -361,13 +365,19 @@ function publicTransportError(error) {
     return error;
 }
 async function openKdbx4Owned(input, options) {
-    const maximum = options.maxBytes ?? LIMIT;
+    const limits = options.limits ?? DEFAULT_LIMITS;
+    validateLimits(limits);
+    const payloadMaximum = options.maxBytes ?? LIMIT;
+    // Resolved limits can only tighten the explicit options, never loosen them.
+    const maximum = Math.min(payloadMaximum, limits.maxDecompressedBytes);
+    const inputMaximum = Math.min(maximum + 1024 * 1024, limits.maxInputBytes);
     checkpoint(options.signal);
     if (!(input instanceof Uint8Array) ||
         !(options?.compositeKey instanceof Uint8Array) ||
-        input.length > maximum + 1024 * 1024 ||
+        input.length > inputMaximum ||
         options.compositeKey.length !== 32 ||
-        !Number.isSafeInteger(maximum) || maximum < 1 || maximum > LIMIT ||
+        !Number.isSafeInteger(payloadMaximum) || payloadMaximum < 1 || payloadMaximum > LIMIT ||
+        !Number.isSafeInteger(maximum) || maximum < 1 ||
         (options.maxKdfRounds !== undefined &&
             (!Number.isSafeInteger(options.maxKdfRounds) ||
                 options.maxKdfRounds < 1 || options.maxKdfRounds > 10_000_000))) {
@@ -377,6 +387,9 @@ async function openKdbx4Owned(input, options) {
     const headerOffset = extracted.bytesRead;
     const headerBytes = extracted.rawHeader;
     const parsed = extracted.header;
+    if (headerBytes.length > limits.maxHeaderBytes) {
+        throw new KeePassError("resource_limit", "KDBX header exceeds configured limits.");
+    }
     const dictBytes = extracted.kdfDictionary;
     if (extracted.preservedFields.length > 0) {
         throw new KeePassError("unsupported", "KDBX header contains fields this transport cannot preserve.");
@@ -397,8 +410,9 @@ async function openKdbx4Owned(input, options) {
             throw new KeePassError("malformed", "Invalid AES-KDF parameters.");
         }
         const rounds = Number(iter.value);
+        const aesRoundsCap = Math.min(options.maxKdfRounds ?? limits.maxAesKdfRounds, limits.maxAesKdfRounds);
         if (!Number.isSafeInteger(rounds) || rounds < 1 ||
-            rounds > (options.maxKdfRounds ?? 10_000_000)) {
+            rounds > aesRoundsCap) {
             throw new KeePassError("resource_limit", "AES-KDF rounds exceed configured limit.");
         }
         try {
@@ -428,14 +442,23 @@ async function openKdbx4Owned(input, options) {
             iter.type !== 0x05 || !lanes || lanes.type !== 0x04 ||
             !version || version.type !== 0x04 || version.value !== 0x13)
             throw new KeePassError("malformed", "Invalid Argon2id parameters.");
-        const memoryKiB = Number(mem.value / 1024n), iterations = Number(iter.value), parallelism = lanes.value;
-        if (mem.value % 1024n !== 0n || memoryKiB < 8 * parallelism ||
-            memoryKiB > 65_536 ||
-            iterations < 1 || iterations > 100 || parallelism < 1 ||
-            parallelism > 16 ||
-            memoryKiB * iterations > 16_777_216) {
+        const parallelism = lanes.value;
+        // Compare in BigInt so attacker-controlled header values cannot overflow
+        // Number precision on their way to the configured ceilings. All checks
+        // run BEFORE argon2Async: memory, iterations, lanes, and total work
+        // (memoryKiB * iterations <= maxArgon2WorkKibPasses) must fit the
+        // resolved limits supplied by the caller.
+        const memoryKiBBig = mem.value / 1024n;
+        if (mem.value % 1024n !== 0n ||
+            !Number.isSafeInteger(parallelism) || parallelism < 1 ||
+            memoryKiBBig < BigInt(8 * parallelism) ||
+            memoryKiBBig > BigInt(limits.maxArgon2MemoryKiB) ||
+            iter.value < 1n || iter.value > BigInt(limits.maxArgon2Iterations) ||
+            parallelism > limits.maxArgon2Lanes ||
+            memoryKiBBig * iter.value > BigInt(limits.maxArgon2WorkKibPasses)) {
             throw new KeePassError("resource_limit", "Argon2id costs exceed configured limits.");
         }
+        const memoryKiB = Number(memoryKiBBig), iterations = Number(iter.value);
         try {
             transformed = await argon2Async(options.compositeKey, salt.value, { variant, memoryKiB, iterations, parallelism, tagLength: 32 });
             checkpoint(options.signal);

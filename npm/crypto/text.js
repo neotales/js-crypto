@@ -237,11 +237,7 @@ export function base64Decode(input) {
                 throw new TypeError("Invalid base64");
             return Uint8Array.from(bytes);
         }
-        catch (e) {
-            if (e instanceof TypeError && e.message === "Invalid base64")
-                throw e; /* fall through to pure for validation errors */
-            throw e;
-        }
+        catch { /* fall through to the pure canonical decoder below */ }
     }
     const bytes = pureB64Decode(input, false);
     if (pureB64Encode(bytes, B64, true) !== input)
@@ -268,11 +264,7 @@ export function base64UrlDecode(input) {
                 throw new TypeError("Invalid base64url");
             return Uint8Array.from(bytes);
         }
-        catch (e) {
-            if (e instanceof TypeError)
-                throw e;
-            throw e;
-        }
+        catch { /* fall through to the pure canonical decoder below */ }
     }
     // Accept both alphabets in pure path by mapping url chars.
     const std = input.replaceAll("-", "+").replaceAll("_", "/");

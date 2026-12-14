@@ -16,12 +16,24 @@ export interface Kdbx4Options {
     signal?: AbortSignal;
     maxBytes?: number;
     maxKdfRounds?: number;
-    /** Resource limits enforced during open (merged over `DEFAULT_LIMITS`). */
+    /**
+     * Resource limits enforced during open (merged over `DEFAULT_LIMITS` via
+     * `resolveLimits`). The resolved limits are passed to the transport and
+     * enforced BEFORE the KDF runs (input/header/decompressed sizes, AES-KDF
+     * rounds, and Argon2 memory/iterations/lanes/total-work ceilings), and
+     * `maxEntries` is enforced incrementally during XML parsing.
+     */
     limits?: Partial<KeePassLimits>;
-    /** `"trusted"` permits the documented higher Argon2 work ceiling; `"standard"` uses defaults. */
+    /** `"trusted"` raises the Argon2 ceilings (memory and total work) for caller-vetted input; `"standard"` uses the resolved/default limits unchanged. */
     profile?: "standard" | "trusted";
 }
-/** Options for {@link saveDatabase}; `settings` preserves an opened settings object. */
+/**
+ * Options for {@link saveDatabase}; `settings` preserves an opened settings object.
+ * `preset: "recommended"` (and omitting `settings` entirely) uses AES-KDF at
+ * 600,000 rounds — never a weaker default. Weaker/fast KDF parameters are
+ * only ever used when a caller passes explicit `settings` (e.g. tests or
+ * benchmarks), which is the supported way to opt into synthetic costs.
+ */
 export interface KeePassSaveOptions {
     preset?: "recommended" | "compatible" | "preserve";
     settings?: Kdbx4SaveSettings;
@@ -47,6 +59,9 @@ export declare function openDatabase(bytes: Uint8Array, compositeKey: Uint8Array
 }>;
 /**
  * Serializes and seals a model using settings returned by {@link openDatabase}.
+ * When neither settings nor a preset are supplied, the recommended default
+ * (AES-KDF at 600,000 rounds) is used; fast synthetic KDF costs must be
+ * requested explicitly through `settings`/`profile`.
  * A fresh protected-value stream key and stream are created per save. The database is not
  * mutated, but callers must not mutate it concurrently with a save. The key and
  * settings are snapshotted. Expected failures throw `KeePassError` with a

@@ -18,8 +18,8 @@ export class PathError extends Error {
     code;
     constructor(code, message) {
         super(message);
-        this.code = code;
         this.name = "PathError";
+        this.code = code;
     }
 }
 export function findGroupByPath(database, path, options = PathOptions.default()) {

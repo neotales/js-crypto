@@ -4,8 +4,8 @@ export class FramingError extends Error {
     code;
     constructor(code, message, options) {
         super(message, options);
-        this.code = code;
         this.name = "FramingError";
+        this.code = code;
     }
 }
 function checkSignal(signal) {

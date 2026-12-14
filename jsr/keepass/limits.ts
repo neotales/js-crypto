@@ -38,9 +38,12 @@ export const DEFAULT_LIMITS: Readonly<KeePassLimits> = Object.freeze({
 
 export function validateLimits(limits: KeePassLimits = DEFAULT_LIMITS): void {
   // Tolerate limit objects constructed before maxArgon2WorkKibPasses/maxEntries existed.
-  const l = limits as Partial<KeePassLimits>;
-  l.maxArgon2WorkKibPasses ??= DEFAULT_LIMITS.maxArgon2WorkKibPasses;
-  l.maxEntries ??= DEFAULT_LIMITS.maxEntries;
+  // Never mutate the caller's object: missing fields are read as defaults locally.
+  const effective = {
+    ...limits,
+    maxArgon2WorkKibPasses: limits.maxArgon2WorkKibPasses ?? DEFAULT_LIMITS.maxArgon2WorkKibPasses,
+    maxEntries: limits.maxEntries ?? DEFAULT_LIMITS.maxEntries,
+  };
   if (
     !Number.isSafeInteger(limits.maxInputBytes) || limits.maxInputBytes < 1 ||
     !Number.isSafeInteger(limits.maxHeaderBytes) ||
@@ -61,9 +64,9 @@ export function validateLimits(limits: KeePassLimits = DEFAULT_LIMITS): void {
     !Number.isSafeInteger(limits.maxBinaryBytes) || limits.maxBinaryBytes < 1 ||
     !Number.isSafeInteger(limits.maxBinaryRecords) ||
     limits.maxBinaryRecords < 1 ||
-    !Number.isSafeInteger(limits.maxArgon2WorkKibPasses) ||
-    limits.maxArgon2WorkKibPasses < 1 ||
-    !Number.isSafeInteger(limits.maxEntries) || limits.maxEntries < 1
+    !Number.isSafeInteger(effective.maxArgon2WorkKibPasses) ||
+    effective.maxArgon2WorkKibPasses < 1 ||
+    !Number.isSafeInteger(effective.maxEntries) || effective.maxEntries < 1
   ) {
     throw invalidArgument(
       "KDBX resource limits must be finite and primitive-safe",

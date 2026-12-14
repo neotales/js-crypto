@@ -172,9 +172,9 @@ export declare class Group {
 export declare class CustomIcon {
     id: KeePassUuid;
     data: Uint8Array;
-    name?: string | undefined;
-    lastModification?: number | undefined;
-    constructor(id: KeePassUuid, data: Uint8Array, name?: string | undefined, lastModification?: number | undefined);
+    name: string | undefined;
+    lastModification: number | undefined;
+    constructor(id: KeePassUuid, data: Uint8Array, name?: string, lastModification?: number);
     clone(): CustomIcon;
     [inspect](): string;
 }

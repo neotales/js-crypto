@@ -113,15 +113,40 @@ edit generated `npm/age` files by hand.
   `decryptWithPassphrase(ciphertext, passphrase)` use age's scrypt passphrase
   stanza.
 
-The wrapper raises `AgeError` with stable codes `AGE_INVALID_INPUT`,
-`AGE_UNSUPPORTED_CAPABILITY`, or `AGE_ABORTED` for its own validation,
-capability, and cancellation failures. In particular, invalid recipient
-classes and input limits can fail before upstream is called. Single-recipient
-encryption accepts native X25519 and hybrid recipients and tagged-v2
-`age1tag…` / `age1tagpq…` recipients; SSH public keys use the dedicated
-`encryptForSshRecipient()` API. Wrong identities/passphrases and authenticated
-file failures are reported by upstream and are not promised to have wrapper
-codes.
+The wrapper raises `AgeError` with the stable codes `AGE_INVALID_INPUT`,
+`AGE_UNSUPPORTED_CAPABILITY`, `AGE_ABORTED`, `AGE_IDENTITY`,
+`AGE_RECIPIENT`, `AGE_UNSUPPORTED`, `AGE_FORMAT`, `AGE_IDENTITY_MISMATCH`,
+`AGE_AUTH`, `AGE_DETACHED`, `AGE_LIMIT`, `AGE_RANDOM`, `AGE_INTERNAL`, and
+`AGE_CLOSED` (the full `AgeErrorCode` union exported from the package). In
+particular, invalid recipient classes and input limits can fail before
+upstream is called. Single-recipient encryption accepts native X25519 and
+hybrid recipients and tagged-v2 `age1tag…` / `age1tagpq…` recipients; SSH
+public keys use the dedicated `encryptForSshRecipient()` API. Wrong
+identities/passphrases and authenticated file failures are reported by
+upstream and are not promised to have wrapper codes.
+
+Unified vael:age-aligned APIs are also exported:
+
+- `encrypt(recipients, plaintext, { signal, maxBytes, requirePostQuantum })`
+  encrypts for one or more recipients (a single `ssh-ed25519 …`/`ssh-rsa …`
+  line routes to the SSH implementation). `signal` and `maxBytes` are
+  enforced on every path — single-recipient, multi-recipient, and SSH —
+  not only on the array form.
+- `decrypt(identities, ciphertext, { signal, maxBytes })` decrypts with one
+  or more identities, with the same `signal`/`maxBytes` enforcement
+  (ciphertexts that cannot fit `maxBytes` are rejected before decryption,
+  and the exact plaintext length is checked after).
+- `encryptWithPassphrase(plaintext, passphrase, { scryptLogN, signal, maxBytes })`
+  and `decryptWithPassphrase(ciphertext, passphrase, { signal, maxBytes })`
+  likewise enforce `signal`/`maxBytes`.
+- `generateIdentity({ algorithm })` generates an `mlkem768x25519` hybrid
+  identity by default, or `x25519` with `{ algorithm: "x25519" }`;
+  `identityToRecipient(identity)` derives the recipient string.
+- `inspect(ciphertext)` (alias `inspectAgeHeader`) synchronously reports
+  the unauthenticated header stanza types and post-quantum status.
+  `postQuantumStatus` is `"yes"` only when a hybrid stanza is present and
+  no non-PQ, non-scrypt stanza is; a passphrase-only (`scrypt`) file
+  reports `"no"` with `isPostQuantum: false`.
 
 Additional API:
 
@@ -133,9 +158,9 @@ Additional API:
 - `encryptForSshRecipient(plaintext, publicKeyLine)` accepts an unadorned
   `ssh-ed25519` or `ssh-rsa` public-key line (not private keys or
   `authorized_keys` option prefixes).
-- `createTaggedV2Recipient(recipient)` adapts a tagged-v2 public recipient for
-  upstream `Encrypter` use. `encryptForRecipient()` and `encryptForRecipients()`
-  also accept same-class tagged-v2 recipients.
+- `encryptForRecipient()` and `encryptForRecipients()` also accept same-class
+  tagged-v2 recipients (`age1tag…` / `age1tagpq…`); there is no exported
+  tagged-recipient adapter — pass the recipient string directly.
 - `encryptStream()` / `decryptStream()` expose bounded Web Stream operations;
   `encodeArmor()` / `decodeArmor()` handle age ASCII armor.
 - `createAgeSeekReader()` opens a detached header plus payload source;

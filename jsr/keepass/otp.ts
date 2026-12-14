@@ -46,8 +46,8 @@ export interface TotpParams extends TotpOptions {
 /** Validation failure with a stable code and value-free message. */
 export class OtpError extends Error {
   readonly code: "INVALID_INPUT" | "INVALID_URI" | "CRYPTO_UNAVAILABLE" | "KEEPASS_INVALID" | "KEEPASS_MALFORMED";
-  constructor(code: OtpError["code"], message: string) {
-    super(message);
+  constructor(code: OtpError["code"], message: string, cause?: unknown) {
+    super(message, cause !== undefined ? { cause } : undefined);
     this.name = "OtpError";
     this.code = code;
   }
@@ -62,7 +62,7 @@ function hmacSync(algorithm: OtpAlgorithm, secret: Uint8Array, message: Uint8Arr
       : algorithm === "SHA256" ? hmacSha256(secret, message)
       : hmacSha512(secret, message);
   } catch (cause) {
-    throw new OtpError("CRYPTO_UNAVAILABLE", "HMAC operation failed.");
+    throw new OtpError("CRYPTO_UNAVAILABLE", "HMAC operation failed.", cause);
   }
 }
 
@@ -100,11 +100,13 @@ function generateHotp(
   }
   if (encoder === "standard") checkDigits(digits);
   const message = counterBytes(counter);
+  let mac: Uint8Array | undefined;
   try {
-    const mac = hmacSync(algorithm, secret, message);
+    mac = hmacSync(algorithm, secret, message);
     return formatMac(mac, digits, encoder);
   } finally {
     message.fill(0);
+    mac?.fill(0);
   }
 }
 
@@ -166,23 +168,31 @@ export function verifyHotp(code: string, params: HotpParams, lookahead?: number)
 export function verifyHotp(code: string, secretOrParams: Uint8Array | HotpParams, counterOrLookahead?: bigint | number, options?: OtpOptions & { lookahead?: number }): boolean {
   if (typeof code !== "string") return false;
   let secret: Uint8Array; let counter: bigint; let opts: OtpOptions & { lookahead?: number } = {};
+  // Only a secret decoded here from Base32 text is owned by this call and
+  // wiped on exit; caller-supplied Uint8Array secrets are never modified.
+  let ownedSecret: Uint8Array | undefined;
   if (secretOrParams instanceof Uint8Array) {
     secret = secretOrParams;
     counter = typeof counterOrLookahead === "bigint" ? counterOrLookahead : BigInt(counterOrLookahead ?? 0);
     opts = options ?? {};
   } else {
     secret = secretBytesOf(secretOrParams.secret);
+    if (typeof secretOrParams.secret === "string") ownedSecret = secret;
     counter = typeof secretOrParams.counter === "bigint" ? secretOrParams.counter : BigInt(secretOrParams.counter);
     opts = { ...secretOrParams, lookahead: typeof counterOrLookahead === "number" ? counterOrLookahead : (secretOrParams as { lookahead?: number }).lookahead };
   }
-  const lookahead = opts.lookahead ?? 0;
-  if (!Number.isSafeInteger(lookahead) || lookahead < 0 || lookahead > 10) invalid("Lookahead must be an integer from 0 through 10.");
-  for (let i = 0; i <= lookahead; i++) {
-    const c = counter + BigInt(i);
-    if (c > MAX_COUNTER) break;
-    if (codesEqual(code, generateHotp(secret, c, opts, false))) return true;
+  try {
+    const lookahead = opts.lookahead ?? 0;
+    if (!Number.isSafeInteger(lookahead) || lookahead < 0 || lookahead > 10) invalid("Lookahead must be an integer from 0 through 10.");
+    for (let i = 0; i <= lookahead; i++) {
+      const c = counter + BigInt(i);
+      if (c > MAX_COUNTER) break;
+      if (codesEqual(code, generateHotp(secret, c, opts, false))) return true;
+    }
+    return false;
+  } finally {
+    ownedSecret?.fill(0);
   }
-  return false;
 }
 
 /**
@@ -197,29 +207,35 @@ export function verifyTotp(code: string, params: TotpParams, window?: number): b
 export function verifyTotp(code: string, secretOrParams: Uint8Array | TotpParams, timeMsOrWindow?: number, optionsOrWindow?: (TotpOptions & { window?: number }) | number): boolean {
   if (typeof code !== "string") return false;
   let secret: Uint8Array; let timeMs: number; let opts: TotpOptions & { window?: number } = {};
+  let ownedSecret: Uint8Array | undefined;
   if (secretOrParams instanceof Uint8Array) {
     secret = secretOrParams;
     timeMs = timeMsOrWindow ?? 0;
     opts = typeof optionsOrWindow === "number" ? { window: optionsOrWindow } : (optionsOrWindow ?? {});
   } else {
     secret = secretBytesOf(secretOrParams.secret);
+    if (typeof secretOrParams.secret === "string") ownedSecret = secret;
     if (secretOrParams.timeMs !== undefined) timeMs = secretOrParams.timeMs;
     else if (secretOrParams.timestamp !== undefined) timeMs = secretOrParams.timestamp * 1000;
     else timeMs = typeof timeMsOrWindow === "number" ? timeMsOrWindow : 0;
     opts = { ...secretOrParams, window: typeof timeMsOrWindow === "number" && secretOrParams.timeMs === undefined && secretOrParams.timestamp === undefined ? optionsOrWindow as number : (typeof optionsOrWindow === "number" ? optionsOrWindow : (secretOrParams as { window?: number }).window) };
     if (typeof timeMsOrWindow === "number" && (secretOrParams.timeMs !== undefined || secretOrParams.timestamp !== undefined)) opts.window = timeMsOrWindow;
   }
-  const windowSteps = opts.window ?? 1;
-  if (!Number.isSafeInteger(windowSteps) || windowSteps < 0 || windowSteps > 5) invalid("Window must be an integer from 0 through 5.");
-  const period = checkPeriod(opts.period);
-  if (!Number.isSafeInteger(timeMs) || timeMs < 0) invalid("Time must be a non-negative safe integer in Unix milliseconds.");
-  const step = Math.floor(timeMs / (period * 1000));
-  for (let d = -windowSteps; d <= windowSteps; d++) {
-    const c = step + d;
-    if (c < 0) continue;
-    if (codesEqual(code, generateHotp(secret, BigInt(c), opts, true))) return true;
+  try {
+    const windowSteps = opts.window ?? 1;
+    if (!Number.isSafeInteger(windowSteps) || windowSteps < 0 || windowSteps > 5) invalid("Window must be an integer from 0 through 5.");
+    const period = checkPeriod(opts.period);
+    if (!Number.isSafeInteger(timeMs) || timeMs < 0) invalid("Time must be a non-negative safe integer in Unix milliseconds.");
+    const step = Math.floor(timeMs / (period * 1000));
+    for (let d = -windowSteps; d <= windowSteps; d++) {
+      const c = step + d;
+      if (c < 0) continue;
+      if (codesEqual(code, generateHotp(secret, BigInt(c), opts, true))) return true;
+    }
+    return false;
+  } finally {
+    ownedSecret?.fill(0);
   }
-  return false;
 }
 
 /** Encodes bytes as unpadded RFC 4648 Base32 for otpauth URIs. */
@@ -272,7 +288,12 @@ export function decodeOtpSecret(encoded: string): Uint8Array {
     throw new OtpError("INVALID_INPUT", "Secret is not canonical Base32.");
   }
   const bytes = Uint8Array.from(output);
-  validateSecret(bytes);
+  try {
+    validateSecret(bytes);
+  } catch (error) {
+    bytes.fill(0);
+    throw error;
+  }
   return bytes;
 }
 
@@ -336,7 +357,7 @@ export function parseOtpUri(input: string): OtpUri {
     if (image !== undefined && (!image || !/^[\x21-\x7e]+$/.test(image))) throw new Error();
     if (encoder === "steam" && (type !== "totp" || (digits !== undefined && digits !== 5))) throw new Error();
     if (encoder !== "steam" && digits === 5) throw new Error();
-    decodeOtpSecret(secretText);
+    decodeOtpSecret(secretText).fill(0);
     return {
       type,
       secret: secretText.toUpperCase().replace(/=+$/, ""),
@@ -362,7 +383,13 @@ export function formatOtpUri(otp: OtpUri): string {
       (otp.issuer !== undefined && (!otp.issuer || !/^[\x20-\x7e]+$/.test(otp.issuer))) ||
       (otp.type === "hotp" ? otp.counter === undefined || otp.period !== undefined || otp.encoder === "steam" : otp.counter !== undefined)) throw new Error();
     if (typeof otp.secret !== "string") throw new Error();
-    const secret = encodeOtpSecret(decodeOtpSecret(otp.secret));
+    const decodedSecret = decodeOtpSecret(otp.secret);
+    let secret: string;
+    try {
+      secret = encodeOtpSecret(decodedSecret);
+    } finally {
+      decodedSecret.fill(0);
+    }
     const algorithm = otp.algorithm === undefined ? undefined : checkAlgorithm(otp.algorithm);
     const encoder = otp.encoder === undefined ? undefined : checkEncoder(otp.encoder);
     const digits = otp.digits === undefined ? undefined : checkDigits(otp.digits, encoder === "steam");

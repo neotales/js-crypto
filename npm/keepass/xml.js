@@ -1,6 +1,6 @@
 import { utf8Encode } from "./text.js";
 import { cancelled, malformed, unsupported } from "./errors.js";
-import { DEFAULT_LIMITS } from "./limits.js";
+import { resolveLimits } from "./limits.js";
 import { bytesToBase64, KeePassUuid } from "./primitives.js";
 import { createInnerStream } from "./inner_stream.js";
 import { parseXml, parseXmlStream, } from "./xml/parser.js";
@@ -33,7 +33,7 @@ export async function parseSemanticXml(input, options = {}) {
     return await importXml(input, options);
 }
 export async function parseSemanticDocument(document, options = {}) {
-    const limits = { ...DEFAULT_LIMITS, ...options.limits };
+    const limits = resolveLimits(options.limits);
     const report = analyzeXmlExtensions(document.root, {
         preserveUnknown: options.preserveUnknown,
     });

@@ -1,4 +1,5 @@
 import { type InnerBinary } from "../framing/mod.ts";
+import { type KeePassLimits } from "../limits.ts";
 import { type InnerRandomStream } from "../inner_stream.ts";
 export interface SealOptions {
     /** Synthetic composite key material, exactly 32 bytes; no password processing is performed. */
@@ -33,6 +34,16 @@ export interface OpenOptions {
     maxBytes?: number;
     /** Maximum AES-KDF rounds; defaults to 10,000,000. */
     maxKdfRounds?: number;
+    /**
+     * Resolved resource limits (see `resolveLimits`). When supplied, the
+     * transport enforces `maxInputBytes`, `maxHeaderBytes`,
+     * `maxDecompressedBytes`, `maxAesKdfRounds`, and the Argon2 ceilings
+     * (`maxArgon2MemoryKiB`, `maxArgon2Iterations`, `maxArgon2Lanes`,
+     * `maxArgon2WorkKibPasses`) against the header's KDF parameters BEFORE
+     * running the KDF. Explicit `maxBytes`/`maxKdfRounds` values can only
+     * tighten these bounds, never loosen them.
+     */
+    limits?: KeePassLimits;
     /** Cooperative cancellation between operations; an active primitive may finish. */
     signal?: AbortSignal;
 }

@@ -95,7 +95,9 @@ export class VariantDictionary {
 class Reader {
   public offset: number;
 
-  public constructor(private readonly data: Uint8Array, offset: number) {
+  private readonly data: Uint8Array;
+  public constructor(data: Uint8Array, offset: number) {
+    this.data = data;
     this.offset = offset;
   }
 

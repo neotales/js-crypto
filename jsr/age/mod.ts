@@ -318,6 +318,26 @@ function streamCiphertextBudget(maxBytes: number): number {
   return budget;
 }
 
+/** Reject plaintext above `maxBytes` before any encryption work begins. */
+function checkPlaintextLimit(plaintext: Uint8Array, maxBytes?: number): void {
+  const resolved = resolveMaxBytes(maxBytes);
+  if (plaintext.byteLength > resolved) {
+    throw new AgeError("AGE_LIMIT", "Plaintext exceeds maxBytes");
+  }
+}
+
+/**
+ * Pre-decrypt bound: a valid age file for plaintext of at most `maxBytes`
+ * cannot exceed the STREAM ciphertext budget (1 MiB header cap + nonce +
+ * per-chunk tags), so anything larger is rejected before decryption runs.
+ * Files within the budget still get the exact post-decrypt length check.
+ */
+function checkCiphertextLimit(ciphertext: Uint8Array, maxBytes: number): void {
+  if (ciphertext.byteLength > streamCiphertextBudget(maxBytes)) {
+    throw new AgeError("AGE_LIMIT", "Ciphertext exceeds maxBytes budget");
+  }
+}
+
 function resolveStreamMaxBytes(maxBytes?: number): number {
   const resolved = maxBytes ?? MAX_BYTES;
   if (!Number.isSafeInteger(resolved) || resolved < 0) {
@@ -400,6 +420,12 @@ export interface AgeDecryptOptions { signal?: AbortSignal; maxBytes?: number }
  * Encrypt for one or more recipients (vael:age-aligned recipient-first order).
  * SSH recipient lines (`ssh-ed25519 …`/`ssh-rsa …`) are routed to the SSH
  * recipient implementation when a single such line is given.
+ * `signal` is checked before and after the asynchronous encryption step on
+ * every path (it cannot interrupt upstream cryptography already in progress),
+ * and `maxBytes` bounds the plaintext length before encryption begins on
+ * every path (single-recipient, multi-recipient, SSH, and passphrase alike).
+ * Aborted operations throw `AgeError` with code `AGE_ABORTED`; plaintext over
+ * `maxBytes` throws `AGE_LIMIT`.
  */
 export async function encrypt(
   recipients: string | readonly string[],
@@ -407,24 +433,33 @@ export async function encrypt(
   options: AgeEncryptOptions = {},
 ): Promise<Uint8Array> {
   const list = typeof recipients === "string" ? [recipients] : [...recipients];
+  checkSignal(options.signal);
+  if (plaintext instanceof Uint8Array) checkPlaintextLimit(plaintext, options.maxBytes);
   if (options.requirePostQuantum && list.some((r) => !r.startsWith("age1pq1") && !r.startsWith("age1tagpq"))) {
     throw new AgeError("AGE_UNSUPPORTED", "A post-quantum recipient is required");
   }
   if (list.length === 1 && (list[0].startsWith("ssh-ed25519 ") || list[0].startsWith("ssh-rsa "))) {
-    return await encryptForSshRecipient(plaintext, list[0]);
+    return await encryptForSshRecipient(plaintext, list[0], options);
   }
   return list.length === 1
-    ? await encryptForRecipient(plaintext, list[0])
+    ? await encryptForRecipient(plaintext, list[0], options)
     : await encryptForRecipients(plaintext, list, options);
 }
 
-/** Decrypt with one or more identities (vael:age-aligned identity-first order). */
+/**
+ * Decrypt with one or more identities (vael:age-aligned identity-first order).
+ * `signal` is checked before and after decryption on every path, and
+ * `maxBytes` bounds the plaintext: ciphertext that cannot possibly fit
+ * within `maxBytes` (STREAM budget) is rejected before decryption, and the
+ * exact plaintext length is checked again after decryption.
+ */
 export async function decrypt(
   identities: string | readonly string[],
   ciphertext: Uint8Array,
   options: AgeDecryptOptions = {},
 ): Promise<Uint8Array> {
   const list = typeof identities === "string" ? [identities] : [...identities];
+  checkSignal(options.signal);
   return list.length === 1
     ? await decryptWithIdentity(ciphertext, list[0], options)
     : await decryptWithIdentities(ciphertext, list, options);
@@ -434,22 +469,26 @@ export async function decrypt(
 export async function encryptWithSshRecipient(
   publicKeyLine: string,
   plaintext: Uint8Array,
-  _options: { signal?: AbortSignal } = {},
+  options: { signal?: AbortSignal; maxBytes?: number } = {},
 ): Promise<Uint8Array> {
-  return await encryptForSshRecipient(plaintext, publicKeyLine);
+  return await encryptForSshRecipient(plaintext, publicKeyLine, options);
 }
 
-/** Encrypt binary plaintext for one supported native age recipient; snapshots plaintext before awaiting. */
+/** Encrypt binary plaintext for one supported native age recipient; snapshots plaintext before awaiting. `signal`/`maxBytes` are enforced before and after the async step. */
 export async function encryptForRecipient(
   plaintext: Uint8Array,
   recipient: string,
+  options: { signal?: AbortSignal; maxBytes?: number } = {},
 ): Promise<Uint8Array> {
   checkBytes(plaintext, "plaintext");
+  checkPlaintextLimit(plaintext, options.maxBytes);
+  checkSignal(options.signal);
   plaintext = Uint8Array.from(plaintext);
   checkRecipients([recipient]);
   const encrypter = new Encrypter();
   encrypter.addRecipient(upstreamRecipient(recipient));
   const ciphertext = await encrypter.encrypt(plaintext);
+  checkSignal(options.signal);
   checkCiphertext(ciphertext);
   return ciphertext;
 }
@@ -458,9 +497,10 @@ export async function encryptForRecipient(
 export async function encryptForRecipients(
   plaintext: Uint8Array,
   recipients: readonly string[],
-  options: { signal?: AbortSignal } = {},
+  options: { signal?: AbortSignal; maxBytes?: number } = {},
 ): Promise<Uint8Array> {
   checkBytes(plaintext, "plaintext");
+  checkPlaintextLimit(plaintext, options.maxBytes);
   plaintext = Uint8Array.from(plaintext);
   checkSignal(options.signal);
   checkRecipients(recipients);
@@ -478,7 +518,7 @@ export async function encryptForRecipients(
 export async function encryptForHybridRecipient(
   plaintext: Uint8Array,
   recipient: string,
-  options: { signal?: AbortSignal } = {},
+  options: { signal?: AbortSignal; maxBytes?: number } = {},
 ): Promise<Uint8Array> {
   if (!recipient.startsWith("age1pq1")) {
     throw new AgeError("AGE_UNSUPPORTED_CAPABILITY", "A native hybrid recipient is required");
@@ -495,13 +535,18 @@ export async function encryptForHybridRecipient(
 export async function encryptForSshRecipient(
   plaintext: Uint8Array,
   publicKeyLine: string,
+  options: { signal?: AbortSignal; maxBytes?: number } = {},
 ): Promise<Uint8Array> {
   checkBytes(plaintext, "plaintext");
+  checkPlaintextLimit(plaintext, options.maxBytes);
+  checkSignal(options.signal);
   const plaintextSnapshot = Uint8Array.from(plaintext);
   const recipient = await SshRecipient.parse(publicKeyLine);
+  checkSignal(options.signal);
   const encrypter = new Encrypter();
   encrypter.addRecipient(recipient);
   const ciphertext = await encrypter.encrypt(plaintextSnapshot);
+  checkSignal(options.signal);
   checkCiphertext(ciphertext);
   return ciphertext;
 }
@@ -513,10 +558,12 @@ export async function encryptForSshRecipient(
 export async function decryptWithIdentity(
   ciphertext: Uint8Array,
   identity: string,
-  options: { maxBytes?: number } = {},
+  options: { signal?: AbortSignal; maxBytes?: number } = {},
 ): Promise<Uint8Array> {
   const maxBytes = resolveMaxBytes(options.maxBytes);
   checkCiphertext(ciphertext);
+  checkCiphertextLimit(ciphertext, maxBytes);
+  checkSignal(options.signal);
   ciphertext = Uint8Array.from(ciphertext);
   const decrypter = new Decrypter();
   decrypter.addIdentity(identity);
@@ -524,6 +571,7 @@ export async function decryptWithIdentity(
   let plaintext: Uint8Array;
   try { plaintext = await decrypter.decrypt(ciphertext); }
   catch (cause) { throw new AgeError("AGE_AUTH", "Age decryption failed", cause); }
+  checkSignal(options.signal);
   if (plaintext.byteLength > maxBytes) throw new AgeError("AGE_LIMIT", "Decrypted plaintext exceeds maxBytes");
   return plaintext;
 }
@@ -539,6 +587,7 @@ export async function decryptWithIdentities(
 ): Promise<Uint8Array> {
   const maxBytes = resolveMaxBytes(options.maxBytes);
   checkCiphertext(ciphertext);
+  checkCiphertextLimit(ciphertext, maxBytes);
   ciphertext = Uint8Array.from(ciphertext);
   checkSignal(options.signal);
   if (identities.length === 0 || identities.length > MAX_IDENTITIES) {
@@ -564,9 +613,10 @@ export async function decryptWithIdentities(
 export async function encryptWithPassphrase(
   plaintext: Uint8Array,
   passphrase: string,
-  options: { scryptLogN?: number; signal?: AbortSignal } = {},
+  options: { scryptLogN?: number; signal?: AbortSignal; maxBytes?: number } = {},
 ): Promise<Uint8Array> {
   checkBytes(plaintext, "plaintext");
+  checkPlaintextLimit(plaintext, options.maxBytes);
   plaintext = Uint8Array.from(plaintext);
   checkSignal(options.signal);
   const logN = options.scryptLogN ?? 18;
@@ -591,6 +641,7 @@ export async function decryptWithPassphrase(
 ): Promise<Uint8Array> {
   const maxBytes = resolveMaxBytes(options.maxBytes);
   checkCiphertext(ciphertext);
+  checkCiphertextLimit(ciphertext, maxBytes);
   ciphertext = Uint8Array.from(ciphertext);
   checkSignal(options.signal);
   const decrypter = new Decrypter();
@@ -899,6 +950,14 @@ const CLASSICAL_STANZAS = new Set(["X25519", "p256tagv2", "p256tag", "ssh-ed2551
  * copying the ciphertext (only the first 1 MiB header is scanned, in place).
  * Correctly classifies `p256tagv2` / `mlkem768p256tagv2` tagged stanzas and
  * SSH stanzas. Result is unauthenticated metadata.
+ *
+ * Post-quantum contract: `postQuantumStatus` is `"yes"` only when at least
+ * one stanza is a post-quantum hybrid (`mlkem768x25519`,
+ * `mlkem768p256tagv2`, or `mlkem768p256tag`) and no stanza is a non-PQ,
+ * non-scrypt stanza. A scrypt (passphrase) stanza is never post-quantum:
+ * scrypt-only files report `"no"`, and a hybrid stanza mixed with classical
+ * or unknown stanzas does not report `"yes"`. `isPostQuantum` is exactly
+ * `postQuantumStatus === "yes"`.
  */
 export function inspect(ciphertext: Uint8Array): AgeHeaderInspection {
   checkCiphertext(ciphertext);
@@ -924,9 +983,14 @@ export function inspect(ciphertext: Uint8Array): AgeHeaderInspection {
   ));
   const classification = classes.size > 1 ? "mixed" : [...classes][0] ?? "unknown";
   let postQuantumStatus: AgeHeaderInspection["postQuantumStatus"] = "unknown";
-  if (types.length > 0 && !types.some((t) => !PQ_STANZAS.has(t) && t !== "scrypt")) {
+  const hasPq = types.some((t) => PQ_STANZAS.has(t));
+  const hasNonPqNonScrypt = types.some((t) => !PQ_STANZAS.has(t) && t !== "scrypt");
+  if (hasPq && !hasNonPqNonScrypt) {
     postQuantumStatus = "yes";
   } else if (types.some((t) => CLASSICAL_STANZAS.has(t))) {
+    postQuantumStatus = "no";
+  } else if (types.length > 0 && types.every((t) => t === "scrypt")) {
+    // A passphrase-only file is not a post-quantum hybrid recipient.
     postQuantumStatus = "no";
   }
   return {

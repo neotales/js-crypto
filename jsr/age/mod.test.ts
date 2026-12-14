@@ -16,6 +16,10 @@ import {
   decryptStream,
   encryptForHybridRecipient,
   encryptForSshRecipient,
+  encryptWithSshRecipient,
+  encrypt,
+  decrypt,
+  inspect,
   inspectAgeHeader,
 } from "./mod.ts";
 import { bech32, base64nopad } from "@scure/base";
@@ -669,4 +673,146 @@ Deno.test("stream maxBytes supports a synthetic 65 MiB file incrementally", asyn
     reader.releaseLock();
   }
   if (verified !== totalBytes) throw new Error("large streaming round-trip length differed");
+});
+
+function syntheticAgeHeader(stanzaTypes: readonly string[]): Uint8Array {
+  const lines = ["age-encryption.org v1"];
+  for (const type of stanzaTypes) {
+    lines.push(type === "scrypt" ? "-> scrypt c2FsdA 18" : `-> ${type} AAAA`);
+    lines.push("AAAAAAAAAAAAAAAAAAAAAA");
+  }
+  lines.push("--- syntheticMAC");
+  lines.push("payload");
+  return new TextEncoder().encode(lines.join("\n") + "\n");
+}
+
+Deno.test("inspect() post-quantum classification for every stanza type", () => {
+  const cases: Array<[string[], string, boolean, string]> = [
+    // [stanzas, postQuantumStatus, isPostQuantum, classification]
+    [["scrypt"], "no", false, "passphrase"],
+    [["X25519"], "no", false, "classical"],
+    [["ssh-ed25519"], "no", false, "classical"],
+    [["ssh-rsa"], "no", false, "classical"],
+    [["mlkem768x25519"], "yes", true, "hybrid"],
+    [["mlkem768p256tagv2"], "yes", true, "hybrid"],
+    [["mlkem768p256tag"], "yes", true, "hybrid"],
+    [["mlkem768x25519", "X25519"], "no", false, "mixed"],
+  ];
+  for (const [types, status, isPq, classification] of cases) {
+    const result = inspect(syntheticAgeHeader(types));
+    if (
+      result.postQuantumStatus !== status ||
+      result.isPostQuantum !== isPq ||
+      result.classification !== classification ||
+      result.authenticated !== false
+    ) {
+      throw new Error(
+        `inspect(${types.join(",")}): got ${result.postQuantumStatus}/${result.isPostQuantum}/${result.classification}, expected ${status}/${isPq}/${classification}`,
+      );
+    }
+  }
+});
+
+Deno.test("inspect() reports real passphrase files as not post-quantum", async () => {
+  const ciphertext = await encryptWithPassphrase(new Uint8Array([1, 2, 3]), "synthetic passphrase", { scryptLogN: 10 });
+  const result = inspect(ciphertext);
+  if (result.postQuantumStatus !== "no" || result.isPostQuantum || result.classification !== "passphrase") {
+    throw new Error("passphrase file was classified as post-quantum");
+  }
+  const classical = await generateX25519KeyPair();
+  const classicalFile = await encryptForRecipient(new Uint8Array([1]), classical.recipient);
+  const classicalResult = inspect(classicalFile);
+  if (classicalResult.postQuantumStatus !== "no" || classicalResult.isPostQuantum) {
+    throw new Error("X25519 file was classified as post-quantum");
+  }
+});
+
+async function assertRejectsCode(
+  operation: () => Promise<unknown>,
+  code: string,
+  message: string,
+): Promise<void> {
+  try {
+    await operation();
+  } catch (error) {
+    if (error instanceof AgeError && error.code === code) return;
+    throw new Error(`${message} (wrong error: ${String(error)})`);
+  }
+  throw new Error(message);
+}
+
+function syntheticSshEd25519Line(): string {
+  const key = Uint8Array.from(
+    "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a".match(/../g)!,
+    (byte) => Number.parseInt(byte, 16),
+  );
+  const kind = new TextEncoder().encode("ssh-ed25519");
+  const wire = new Uint8Array(4 + kind.length + 4 + key.length);
+  const view = new DataView(wire.buffer);
+  view.setUint32(0, kind.length);
+  wire.set(kind, 4);
+  view.setUint32(4 + kind.length, key.length);
+  wire.set(key, 8 + kind.length);
+  return `ssh-ed25519 ${btoa(String.fromCharCode(...wire))} public-test-key`;
+}
+
+Deno.test("encrypt/decrypt enforce signal and maxBytes on single, SSH, passphrase, and decrypt paths", async () => {
+  const pair = await generateX25519KeyPair();
+  const second = await generateX25519KeyPair();
+  const plaintext = new Uint8Array([1, 2, 3, 4]);
+  const aborted = new AbortController();
+  aborted.abort();
+  const sshLine = syntheticSshEd25519Line();
+
+  // Single-recipient encrypt (unified + dedicated).
+  await assertRejectsCode(() => encrypt(pair.recipient, plaintext, { signal: aborted.signal }), "AGE_ABORTED", "single encrypt ignored aborted signal");
+  await assertRejectsCode(() => encrypt(pair.recipient, plaintext, { maxBytes: 3 }), "AGE_LIMIT", "single encrypt ignored maxBytes");
+  await assertRejectsCode(() => encryptForRecipient(plaintext, pair.recipient, { signal: aborted.signal }), "AGE_ABORTED", "encryptForRecipient ignored aborted signal");
+  await assertRejectsCode(() => encryptForRecipient(plaintext, pair.recipient, { maxBytes: 3 }), "AGE_LIMIT", "encryptForRecipient ignored maxBytes");
+  // Multi-recipient encrypt.
+  await assertRejectsCode(() => encrypt([pair.recipient, second.recipient], plaintext, { signal: aborted.signal }), "AGE_ABORTED", "multi encrypt ignored aborted signal");
+  await assertRejectsCode(() => encrypt([pair.recipient, second.recipient], plaintext, { maxBytes: 3 }), "AGE_LIMIT", "multi encrypt ignored maxBytes");
+
+  // SSH encrypt (unified, dedicated, and alias).
+  await assertRejectsCode(() => encrypt(sshLine, plaintext, { signal: aborted.signal }), "AGE_ABORTED", "SSH encrypt ignored aborted signal");
+  await assertRejectsCode(() => encrypt(sshLine, plaintext, { maxBytes: 3 }), "AGE_LIMIT", "SSH encrypt ignored maxBytes");
+  await assertRejectsCode(() => encryptForSshRecipient(plaintext, sshLine, { signal: aborted.signal }), "AGE_ABORTED", "encryptForSshRecipient ignored aborted signal");
+  await assertRejectsCode(() => encryptForSshRecipient(plaintext, sshLine, { maxBytes: 3 }), "AGE_LIMIT", "encryptForSshRecipient ignored maxBytes");
+  await assertRejectsCode(() => encryptWithSshRecipient(sshLine, plaintext, { signal: aborted.signal }), "AGE_ABORTED", "encryptWithSshRecipient ignored aborted signal");
+  await assertRejectsCode(() => encryptWithSshRecipient(sshLine, plaintext, { maxBytes: 3 }), "AGE_LIMIT", "encryptWithSshRecipient ignored maxBytes");
+
+  // Passphrase encrypt + decrypt.
+  await assertRejectsCode(
+    () => encryptWithPassphrase(plaintext, "synthetic passphrase", { scryptLogN: 10, signal: aborted.signal }),
+    "AGE_ABORTED",
+    "passphrase encrypt ignored aborted signal",
+  );
+  await assertRejectsCode(
+    () => encryptWithPassphrase(plaintext, "synthetic passphrase", { scryptLogN: 10, maxBytes: 3 }),
+    "AGE_LIMIT",
+    "passphrase encrypt ignored maxBytes",
+  );
+  const passphraseCiphertext = await encryptWithPassphrase(plaintext, "synthetic passphrase", { scryptLogN: 10 });
+  await assertRejectsCode(
+    () => decryptWithPassphrase(passphraseCiphertext, "synthetic passphrase", { signal: aborted.signal }),
+    "AGE_ABORTED",
+    "passphrase decrypt ignored aborted signal",
+  );
+  await assertRejectsCode(
+    () => decryptWithPassphrase(passphraseCiphertext, "synthetic passphrase", { maxBytes: 3 }),
+    "AGE_LIMIT",
+    "passphrase decrypt ignored maxBytes",
+  );
+
+  // Decrypt (unified single + multi, dedicated single).
+  const ciphertext = await encryptForRecipient(plaintext, pair.recipient);
+  await assertRejectsCode(() => decrypt(pair.identity, ciphertext, { signal: aborted.signal }), "AGE_ABORTED", "single decrypt ignored aborted signal");
+  await assertRejectsCode(() => decrypt(pair.identity, ciphertext, { maxBytes: 3 }), "AGE_LIMIT", "single decrypt ignored maxBytes");
+  await assertRejectsCode(() => decrypt([pair.identity], ciphertext, { signal: aborted.signal }), "AGE_ABORTED", "multi decrypt ignored aborted signal");
+  await assertRejectsCode(() => decrypt([pair.identity], ciphertext, { maxBytes: 3 }), "AGE_LIMIT", "multi decrypt ignored maxBytes");
+  await assertRejectsCode(() => decryptWithIdentity(ciphertext, pair.identity, { signal: aborted.signal }), "AGE_ABORTED", "decryptWithIdentity ignored aborted signal");
+
+  // Exact-limit plaintext still round-trips through the unified APIs.
+  const bounded = await encrypt(pair.recipient, plaintext, { maxBytes: 4 });
+  assertBytesEqual(await decrypt(pair.identity, bounded, { maxBytes: 4 }), plaintext);
 });

@@ -112,11 +112,9 @@ export class SshRecipient {
     }
 }
 class WireReader {
-    bytes;
     #offset = 0;
-    constructor(bytes) {
-        this.bytes = bytes;
-    }
+    bytes;
+    constructor(bytes) { this.bytes = bytes; }
     get done() {
         return this.#offset === this.bytes.length;
     }

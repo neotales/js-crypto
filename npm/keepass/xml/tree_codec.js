@@ -1,5 +1,5 @@
 import { utf8Decode, utf8Encode } from "../text.js";
-import { cancelled, malformed } from "../errors.js";
+import { cancelled, malformed, resourceLimit } from "../errors.js";
 import { KeePassUuid } from "../primitives.js";
 import { addBinary, decodeBinary, parseCustomData, parseTimes, } from "./meta_codec.js";
 export async function parseTreeXml(node, context) {
@@ -51,6 +51,13 @@ async function parseGroup(node, context) {
 }
 async function parseEntry(node, context) {
     checkpoint(context.signal);
+    // Enforce maxEntries incrementally DURING parsing (history entries recurse
+    // through here too), so an over-limit document aborts immediately instead
+    // of after the whole tree has been built.
+    context.entryCount = (context.entryCount ?? 0) + 1;
+    if (context.entryCount > context.limits.maxEntries) {
+        throw resourceLimit("KDBX entry count exceeds the configured limit", { limit: "maxEntries", requested: context.entryCount, maximum: context.limits.maxEntries });
+    }
     const result = {
         id: uuid(node, "UUID"),
         name: text(node, "Name") ?? "Entry",

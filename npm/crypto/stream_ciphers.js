@@ -90,8 +90,13 @@ export function chacha20(key, nonce, input, counter = 0) {
         if (blockCounter > 0xffffffff)
             throw new RangeError("ChaCha20 counter exhausted.");
         const stream = chachaBlock(key, nonce, blockCounter);
-        for (let i = 0; i < Math.min(64, input.length - offset); i++)
-            output[offset + i] = input[offset + i] ^ stream[i];
+        try {
+            for (let i = 0; i < Math.min(64, input.length - offset); i++)
+                output[offset + i] = input[offset + i] ^ stream[i];
+        }
+        finally {
+            stream.fill(0);
+        }
     }
     return output;
 }

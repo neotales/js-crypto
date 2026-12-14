@@ -43,10 +43,19 @@ and versioned nonsecret settings. Supported profiles use AES-256-CBC or
 ChaCha20, no compression or gzip, and AES-KDF, Argon2d or Argon2id within
 transport bounds. Open defaults to a 64 MiB payload maximum and 10,000,000
 AES-KDF rounds. Save profile bounds are 10,000,000 AES-KDF rounds, 64 MiB
-Argon2 memory, 100 iterations and 16 lanes. The default save KDF, when using
-the low-level transport without an explicit KDF, is AES-KDF at 600,000 rounds;
-the high-level settings snapshot carries the parsed KDF and profile validation
-enforces these stated maxima. Reusing settings preserves version,
+Argon2 memory, 100 iterations and 16 lanes. The default save KDF — both for
+`saveDatabase(db, key)` / `preset: "recommended"` with no explicit settings
+and for the low-level transport without an explicit KDF — is AES-KDF at
+600,000 rounds, never a weaker value. Faster synthetic KDF costs are used
+only when explicit settings are passed, as tests and benchmarks do. The
+high-level settings snapshot carries the parsed KDF and profile validation
+enforces these stated maxima. `openDatabase` passes its resolved limits
+(`limits` merged over `DEFAULT_LIMITS`, with `profile: "trusted"` raising
+the Argon2 memory/work ceilings for caller-vetted input) to the transport,
+which enforces the input/header/decompressed sizes, the AES-KDF round cap,
+and the Argon2 memory/iteration/lane/total-work ceilings against the header
+parameters before the KDF runs; `maxEntries` is enforced incrementally
+during XML parsing. Reusing settings preserves version,
 cipher, compression, KDF kind/cost and protected-stream identifier; salts, IVs
 and stream keys are fresh for each save. Inputs and key are snapshotted but
 remain caller-owned. Do not mutate the model during save. Cancellation is

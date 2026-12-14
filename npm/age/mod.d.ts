@@ -113,23 +113,41 @@ export interface AgeDecryptOptions {
  * Encrypt for one or more recipients (vael:age-aligned recipient-first order).
  * SSH recipient lines (`ssh-ed25519 …`/`ssh-rsa …`) are routed to the SSH
  * recipient implementation when a single such line is given.
+ * `signal` is checked before and after the asynchronous encryption step on
+ * every path (it cannot interrupt upstream cryptography already in progress),
+ * and `maxBytes` bounds the plaintext length before encryption begins on
+ * every path (single-recipient, multi-recipient, SSH, and passphrase alike).
+ * Aborted operations throw `AgeError` with code `AGE_ABORTED`; plaintext over
+ * `maxBytes` throws `AGE_LIMIT`.
  */
 export declare function encrypt(recipients: string | readonly string[], plaintext: Uint8Array, options?: AgeEncryptOptions): Promise<Uint8Array>;
-/** Decrypt with one or more identities (vael:age-aligned identity-first order). */
+/**
+ * Decrypt with one or more identities (vael:age-aligned identity-first order).
+ * `signal` is checked before and after decryption on every path, and
+ * `maxBytes` bounds the plaintext: ciphertext that cannot possibly fit
+ * within `maxBytes` (STREAM budget) is rejected before decryption, and the
+ * exact plaintext length is checked again after decryption.
+ */
 export declare function decrypt(identities: string | readonly string[], ciphertext: Uint8Array, options?: AgeDecryptOptions): Promise<Uint8Array>;
 /** Encrypt for an OpenSSH public-key line; alias kept aligned with `vael:age` naming. */
-export declare function encryptWithSshRecipient(publicKeyLine: string, plaintext: Uint8Array, _options?: {
+export declare function encryptWithSshRecipient(publicKeyLine: string, plaintext: Uint8Array, options?: {
     signal?: AbortSignal;
+    maxBytes?: number;
 }): Promise<Uint8Array>;
-/** Encrypt binary plaintext for one supported native age recipient; snapshots plaintext before awaiting. */
-export declare function encryptForRecipient(plaintext: Uint8Array, recipient: string): Promise<Uint8Array>;
+/** Encrypt binary plaintext for one supported native age recipient; snapshots plaintext before awaiting. `signal`/`maxBytes` are enforced before and after the async step. */
+export declare function encryptForRecipient(plaintext: Uint8Array, recipient: string, options?: {
+    signal?: AbortSignal;
+    maxBytes?: number;
+}): Promise<Uint8Array>;
 /** Encrypt for same-label X25519 or hybrid recipients; snapshots plaintext before awaiting. */
 export declare function encryptForRecipients(plaintext: Uint8Array, recipients: readonly string[], options?: {
     signal?: AbortSignal;
+    maxBytes?: number;
 }): Promise<Uint8Array>;
 /** Encrypt only to a native hybrid recipient; no classical fallback is attempted. */
 export declare function encryptForHybridRecipient(plaintext: Uint8Array, recipient: string, options?: {
     signal?: AbortSignal;
+    maxBytes?: number;
 }): Promise<Uint8Array>;
 /**
  * Encrypt for an unadorned OpenSSH Ed25519 or RSA public key line. Plaintext is
@@ -137,12 +155,16 @@ export declare function encryptForHybridRecipient(plaintext: Uint8Array, recipie
  * SSH identities are not accepted; SSH recipients cannot be mixed with tagged,
  * native hybrid, or X25519 recipients through this API.
  */
-export declare function encryptForSshRecipient(plaintext: Uint8Array, publicKeyLine: string): Promise<Uint8Array>;
+export declare function encryptForSshRecipient(plaintext: Uint8Array, publicKeyLine: string, options?: {
+    signal?: AbortSignal;
+    maxBytes?: number;
+}): Promise<Uint8Array>;
 /**
  * Decrypt an age file using a native age identity.
  * Copies ciphertext before awaiting; output above `maxBytes` is rejected.
  */
 export declare function decryptWithIdentity(ciphertext: Uint8Array, identity: string, options?: {
+    signal?: AbortSignal;
     maxBytes?: number;
 }): Promise<Uint8Array>;
 /**
@@ -162,6 +184,7 @@ export declare function decryptWithIdentities(ciphertext: Uint8Array, identities
 export declare function encryptWithPassphrase(plaintext: Uint8Array, passphrase: string, options?: {
     scryptLogN?: number;
     signal?: AbortSignal;
+    maxBytes?: number;
 }): Promise<Uint8Array>;
 /**
  * Decrypt an age file using its passphrase; `maxBytes` bounds returned plaintext.
@@ -224,6 +247,14 @@ export interface AgeHeaderInspection {
  * copying the ciphertext (only the first 1 MiB header is scanned, in place).
  * Correctly classifies `p256tagv2` / `mlkem768p256tagv2` tagged stanzas and
  * SSH stanzas. Result is unauthenticated metadata.
+ *
+ * Post-quantum contract: `postQuantumStatus` is `"yes"` only when at least
+ * one stanza is a post-quantum hybrid (`mlkem768x25519`,
+ * `mlkem768p256tagv2`, or `mlkem768p256tag`) and no stanza is a non-PQ,
+ * non-scrypt stanza. A scrypt (passphrase) stanza is never post-quantum:
+ * scrypt-only files report `"no"`, and a hybrid stanza mixed with classical
+ * or unknown stanzas does not report `"yes"`. `isPostQuantum` is exactly
+ * `postQuantumStatus === "yes"`.
  */
 export declare function inspect(ciphertext: Uint8Array): AgeHeaderInspection;
 /** Backwards-compatible alias for {@link inspect} (now synchronous). */

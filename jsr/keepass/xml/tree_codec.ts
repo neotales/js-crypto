@@ -1,5 +1,5 @@
 import { utf8Decode, utf8Encode } from "../text.ts";
-import { cancelled, malformed } from "../errors.ts";
+import { cancelled, malformed, resourceLimit } from "../errors.ts";
 import { KeePassUuid } from "../primitives.ts";
 import type { XmlNode } from "./ast.ts";
 import {
@@ -76,6 +76,13 @@ async function parseEntry(
   context: LegacyBinaryContext,
 ): Promise<SemanticEntry> {
   checkpoint(context.signal);
+  // Enforce maxEntries incrementally DURING parsing (history entries recurse
+  // through here too), so an over-limit document aborts immediately instead
+  // of after the whole tree has been built.
+  context.entryCount = (context.entryCount ?? 0) + 1;
+  if (context.entryCount > context.limits.maxEntries) {
+    throw resourceLimit("KDBX entry count exceeds the configured limit", { limit: "maxEntries", requested: context.entryCount, maximum: context.limits.maxEntries });
+  }
   const result: SemanticEntry = {
     id: uuid(node, "UUID"),
     name: text(node, "Name") ?? "Entry",

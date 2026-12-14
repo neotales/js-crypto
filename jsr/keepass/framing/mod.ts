@@ -9,13 +9,15 @@ export type FramingErrorCode =
   | "RUNTIME"
   | "CANCELLED";
 export class FramingError extends Error {
+  readonly code: FramingErrorCode;
   constructor(
-    readonly code: FramingErrorCode,
+    code: FramingErrorCode,
     message: string,
     options?: { cause?: unknown },
   ) {
     super(message, options);
     this.name = "FramingError";
+    this.code = code;
   }
 }
 export interface Limits {

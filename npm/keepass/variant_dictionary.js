@@ -70,8 +70,8 @@ export class VariantDictionary {
     }
 }
 class Reader {
-    data;
     offset;
+    data;
     constructor(data, offset) {
         this.data = data;
         this.offset = offset;

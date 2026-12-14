@@ -1,4 +1,5 @@
 import { openKdbx4, sealKdbx4 } from "./mod.ts";
+import { resolveLimits } from "../limits.ts";
 import { exportSemanticXml, importXml } from "../xml.ts";
 import { Buffer } from "node:buffer";
 import assert from "node:assert/strict";
@@ -207,6 +208,48 @@ Deno.test("inner attachment field cap includes its protection flag and exposes r
       kdf: key,
       binaries: [{ data: new Uint8Array(1024 * 1024), protected: false }],
     }),
+    { kind: "resource_limit" },
+  );
+});
+
+Deno.test("openKdbx4 enforces resolved Argon2 limits before running the KDF", async () => {
+  const compositeKey = new Uint8Array(32).fill(0x33);
+  const xml = new TextEncoder().encode("<synthetic/>");
+  // memoryKiB * iterations = 3072 KiB-passes.
+  const sealed = await sealKdbx4(xml, {
+    compositeKey,
+    kdf: { kind: "argon2id", memoryKiB: 1024, iterations: 3, parallelism: 2 },
+  });
+  // Positive control: default limits accept the same file.
+  const opened = await openKdbx4(sealed, { compositeKey });
+  if (!equalBytes(opened.xml, xml)) throw new Error("Argon2 fixture did not round-trip under default limits.");
+  // Total-work ceiling rejects before Argon2 runs.
+  await assert.rejects(
+    openKdbx4(sealed, { compositeKey, limits: resolveLimits({ maxArgon2WorkKibPasses: 1024 }) }),
+    { kind: "resource_limit" },
+  );
+  // Memory ceiling rejects.
+  await assert.rejects(
+    openKdbx4(sealed, { compositeKey, limits: resolveLimits({ maxArgon2MemoryKiB: 512 }) }),
+    { kind: "resource_limit" },
+  );
+  // Iteration ceiling rejects.
+  await assert.rejects(
+    openKdbx4(sealed, { compositeKey, limits: resolveLimits({ maxArgon2Iterations: 2 }) }),
+    { kind: "resource_limit" },
+  );
+  // Lane ceiling rejects.
+  await assert.rejects(
+    openKdbx4(sealed, { compositeKey, limits: resolveLimits({ maxArgon2Lanes: 1 }) }),
+    { kind: "resource_limit" },
+  );
+  // AES round ceiling from limits rejects a fast-sealed file too when lowered below its rounds.
+  const aesSealed = await sealKdbx4(xml, {
+    compositeKey,
+    kdf: { kind: "aes-kdf", rounds: 8 },
+  });
+  await assert.rejects(
+    openKdbx4(aesSealed, { compositeKey, limits: resolveLimits({ maxAesKdfRounds: 4 }) }),
     { kind: "resource_limit" },
   );
 });

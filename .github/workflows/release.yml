@@ -254,7 +254,7 @@ jobs:
         run: |
           set -euo pipefail
           vjs --version
-          npm ci
+          npm ci --ignore-scripts
           vjs build
       - name: Re-verify release ref with preflight guard
         shell: bash

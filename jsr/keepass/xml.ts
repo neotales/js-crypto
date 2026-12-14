@@ -1,6 +1,6 @@
 import { utf8Encode } from "./text.ts";
 import { cancelled, malformed, unsupported } from "./errors.ts";
-import { DEFAULT_LIMITS } from "./limits.ts";
+import { resolveLimits } from "./limits.ts";
 import { bytesToBase64, KeePassUuid } from "./primitives.ts";
 import { createInnerStream, type InnerRandomStream } from "./inner_stream.ts";
 import {
@@ -224,7 +224,7 @@ export async function parseSemanticDocument(
   document: XmlDocument,
   options: SemanticXmlOptions = {},
 ): Promise<SemanticDatabase> {
-  const limits = { ...DEFAULT_LIMITS, ...options.limits };
+  const limits = resolveLimits(options.limits);
   const report = analyzeXmlExtensions(document.root, {
     preserveUnknown: options.preserveUnknown,
   });

@@ -2,10 +2,15 @@ import type { Database } from "./database.ts";
 import type { Entry, Group } from "./metadata.ts";
 
 export class PathOptions {
+  public delimiter: string;
+  public comparison: PathComparison;
   public constructor(
-    public delimiter = "/",
-    public comparison: PathComparison = PathComparison.Ordinal,
-  ) {}
+    delimiter = "/",
+    comparison: PathComparison = PathComparison.Ordinal,
+  ) {
+    this.delimiter = delimiter;
+    this.comparison = comparison;
+  }
 
   public static default(): PathOptions {
     return new PathOptions("/", PathComparison.CaseInsensitive);
@@ -18,12 +23,14 @@ export enum PathComparison {
 }
 
 export class PathError extends Error {
+  public readonly code: "empty-segment" | "invalid-name" | "missing-entry";
   public constructor(
-    public readonly code: "empty-segment" | "invalid-name" | "missing-entry",
+    code: "empty-segment" | "invalid-name" | "missing-entry",
     message: string,
   ) {
     super(message);
     this.name = "PathError";
+    this.code = code;
   }
 }
 

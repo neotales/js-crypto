@@ -499,10 +499,9 @@ export class CustomIcon {
     lastModification;
     constructor(id, data, name, lastModification) {
         this.id = id;
-        this.data = data;
+        this.data = Uint8Array.from(data);
         this.name = name;
         this.lastModification = lastModification;
-        this.data = Uint8Array.from(data);
     }
     clone() {
         return new CustomIcon(this.id, Uint8Array.from(this.data), this.name, this.lastModification);

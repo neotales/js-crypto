@@ -11,6 +11,8 @@ export interface LegacyBinaryContext {
     }>;
     /** Cumulative decoded binary bytes tracked incrementally (O(1) per add). */
     totalBinaryBytes?: number;
+    /** Entries (including history snapshots) seen so far during parsing; checked against `limits.maxEntries` on every entry. */
+    entryCount?: number;
     legacyReferences: Map<number, number>;
     legacyBinaryReferences: boolean;
     limits: KeePassLimits;
