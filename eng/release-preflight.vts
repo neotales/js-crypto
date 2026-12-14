@@ -4,33 +4,45 @@ import { fetch } from "vael:fetch";
 import {
   cwd,
   ensureDirSync,
-  isfileSync,
+  isNotFoundError,
   mkdtempSync,
   readFileSync,
   readTextFileSync,
   rmSync,
+  statSync,
   writeTextFileSync,
 } from "vael:fs";
+import { current } from "vael:os/proc";
 import { dirname, join, resolve } from "vael:path";
 
-// Release preflight for @neotales/js-crypto (see
-// atlas/projects/js-lib/reports/release-readiness-spec.md §3.2).
+// Release preflight / publish for @neotales/js-crypto (see
+// atlas/projects/js-lib/reports/release-readiness-spec.md §3.1-3.2).
 //
 // Modes:
 //   --check-ref     strict bare-SemVer tag + annotated-tag/ref/SHA guards only
 //   --preflight     manifests + export graph + `deno publish --dry-run` +
 //                   npm pack guards + (unless --skip-registry) registry state;
 //                   writes a release plan JSON
-//   --publish       re-verify, then publish JSR then npm in topo order
+//   --publish       re-verify, compare the recomputed plan against
+//                   --expect-plan, then publish JSR then npm in topo order
 //                   (crypto -> keepass; age, x509 independent)
-// Flags: --skip-registry (offline local dry-run only; refused for --publish),
-// --plan-out <path>, --expect-plan <path>, --tag <vX.Y.Z[-alpha.N]>.
-// Tag may also come from RELEASE_TAG / GITHUB_REF_NAME.
+//
+// Flags: --allow-missing-tag (preflight only) permits a pre-tag/branch dry
+// run: a missing or non-tag GITHUB_REF_NAME (e.g. `dev` on workflow_dispatch)
+// is treated as "no tag" and alignment is validated against the lockstep
+// manifest version instead. An explicit --tag/RELEASE_TAG, or a bare SemVer
+// GITHUB_REF_NAME, is still strictly verified, and --publish always requires
+// a real annotated tag pointing at HEAD/GITHUB_SHA.
+// --skip-registry (offline local dry-run only; refused for --publish),
+// --plan-out <path>, --expect-plan <path> (required for --publish),
+// --tag <vX.Y.Z[-alpha.N]>. Tag may also come from RELEASE_TAG /
+// GITHUB_REF_NAME.
 
 export const TAG_RE = /^v(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-(alpha|beta|rc)\.(0|[1-9]\d*))?$/;
 export const VERSION_RE = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-(alpha|beta|rc)\.(0|[1-9]\d*))?$/;
 export const AREAS = ["crypto", "age", "keepass", "x509"] as const;
 export const REPO_URL = "git+https://github.com/neotales/js-crypto.git";
+export const JSR_SCOPES = ["neotales", "@neotales"] as const;
 export const REQUIRED_EXCLUDES = [
   "*.test.ts",
   "*_test.ts",
@@ -131,36 +143,131 @@ export function decideRegistry(input: {
   };
 }
 
+/**
+ * JSR `meta.json` classifier. A 404 means the package does not exist yet
+ * (`publish`). A 200 must carry an `@neotales`/`neotales` scope, the expected
+ * name, and a `versions` map/list; anything else throws (fail closed).
+ */
+export function classifyJsrMeta(
+  status: number,
+  bodyText: string,
+  shortName: string,
+  version: string,
+): { state: "missing" | "present"; versionOnJsr: boolean } {
+  if (status === 404) return { state: "missing", versionOnJsr: false };
+  if (status !== 200) throw new Error(`JSR meta query failed closed (HTTP ${status})`);
+  let body: { scope?: unknown; name?: unknown; versions?: unknown };
+  try {
+    body = JSON.parse(bodyText) as typeof body;
+  } catch {
+    throw new Error("JSR meta query failed closed (malformed 200 body)");
+  }
+  // JSR meta.json reports the scope without the "@" prefix ("neotales").
+  // Accept the prefixed spelling too so older/proxied responses still pass.
+  if (
+    (typeof body.scope !== "string" || !(JSR_SCOPES as readonly string[]).includes(body.scope)) ||
+    body.name !== shortName ||
+    body.versions === undefined || body.versions === null
+  ) {
+    throw new Error("JSR meta query failed closed (unexpected 200 body shape)");
+  }
+  const versions = Array.isArray(body.versions)
+    ? body.versions.map(String)
+    : typeof body.versions === "object"
+      ? Object.keys(body.versions as Record<string, unknown>)
+      : null;
+  if (versions === null) throw new Error("JSR meta query failed closed (unexpected versions shape)");
+  return { state: "present", versionOnJsr: versions.includes(version) };
+}
+
+/**
+ * npm registry classifier. A 404 means `publish`; a 200 must match name,
+ * version, `sha512-` integrity, and tarball, and the published integrity must
+ * equal the locally packed tarball before `verified-skip` is allowed. Missing
+ * local integrity (e.g. an offline plan) fails closed rather than claiming a
+ * content-verified skip.
+ */
+export function classifyNpmMeta(
+  status: number,
+  bodyText: string,
+  expectedName: string,
+  version: string,
+  localIntegrity: string | undefined,
+): "publish" | "verified-skip" {
+  if (status === 404) return "publish";
+  if (status !== 200) throw new Error(`npm registry query failed closed (HTTP ${status})`);
+  let body: { name?: unknown; version?: unknown; dist?: { integrity?: unknown; tarball?: unknown } };
+  try {
+    body = JSON.parse(bodyText) as typeof body;
+  } catch {
+    throw new Error("npm registry query failed closed (malformed 200 body)");
+  }
+  if (
+    body.name !== expectedName ||
+    body.version !== version ||
+    typeof body.dist?.integrity !== "string" ||
+    !body.dist.integrity.startsWith("sha512-") ||
+    typeof body.dist?.tarball !== "string"
+  ) {
+    throw new Error("npm registry query failed closed (unexpected 200 body shape)");
+  }
+  if (!localIntegrity) {
+    throw new Error(
+      `${expectedName}@${version} already exists on npm but no local tarball integrity was computed; failing closed`,
+    );
+  }
+  if (body.dist.integrity !== localIntegrity) {
+    throw new Error(`${expectedName}@${version} already exists on npm with different content; bump the version`);
+  }
+  return "verified-skip";
+}
+
 export interface PreflightOptions {
   mode: "check-ref" | "preflight" | "publish";
   skipRegistry: boolean;
+  allowMissingTag: boolean;
+  /** True when the tag came from an explicit --tag/RELEASE_TAG, never GITHUB_REF_NAME. */
+  tagExplicit: boolean;
   planOut?: string;
   expectPlan?: string;
   tag?: string;
 }
 
 export function parseArgs(argv: readonly string[], env: (key: string) => string | undefined = get): PreflightOptions {
-  const opts: PreflightOptions = { mode: "preflight", skipRegistry: false };
+  const opts: PreflightOptions = {
+    mode: "preflight",
+    skipRegistry: false,
+    allowMissingTag: false,
+    tagExplicit: false,
+  };
   const envMode = env("RELEASE_PREFLIGHT_MODE");
   if (envMode === "check-ref" || envMode === "publish" || envMode === "preflight") opts.mode = envMode;
   if (env("SKIP_REGISTRY") === "1") opts.skipRegistry = true;
+  if (env("RELEASE_ALLOW_MISSING_TAG") === "1") opts.allowMissingTag = true;
+  let tagFlag: string | undefined;
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i] ?? "";
     if (arg === "--check-ref") opts.mode = "check-ref";
     else if (arg === "--preflight") opts.mode = "preflight";
     else if (arg === "--publish") opts.mode = "publish";
     else if (arg === "--skip-registry") opts.skipRegistry = true;
+    else if (arg === "--allow-missing-tag") opts.allowMissingTag = true;
     else if (arg === "--plan-out") opts.planOut = argv[++i];
     else if (arg === "--expect-plan") opts.expectPlan = argv[++i];
-    else if (arg === "--tag") opts.tag = argv[++i];
+    else if (arg === "--tag") tagFlag = argv[++i];
     else if (arg.startsWith("--plan-out=")) opts.planOut = arg.slice("--plan-out=".length);
     else if (arg.startsWith("--expect-plan=")) opts.expectPlan = arg.slice("--expect-plan=".length);
-    else if (arg.startsWith("--tag=")) opts.tag = arg.slice("--tag=".length);
+    else if (arg.startsWith("--tag=")) tagFlag = arg.slice("--tag=".length);
     else throw new Error(`unknown argument '${arg}'`);
   }
-  opts.tag ??= env("RELEASE_TAG") ?? env("GITHUB_REF_NAME");
+  const releaseTag = env("RELEASE_TAG");
+  opts.tag = tagFlag ?? releaseTag ?? env("GITHUB_REF_NAME");
+  opts.tagExplicit = tagFlag !== undefined || releaseTag !== undefined;
   if (opts.mode === "publish" && opts.skipRegistry) {
     throw new Error("refusing to --publish with --skip-registry (offline dry-run only)");
+  }
+  if (opts.mode === "publish" && opts.allowMissingTag) {
+    throw new Error("refusing to --publish with --allow-missing-tag (publishing requires a real annotated tag)");
   }
   return opts;
 }
@@ -247,13 +354,22 @@ function readJson(path: string): Record<string, unknown> {
   return JSON.parse(readTextFileSync(path)) as Record<string, unknown>;
 }
 
+function fileExists(path: string): boolean {
+  try {
+    return statSync(path).isFile;
+  } catch (error) {
+    if (isNotFoundError(error)) return false;
+    throw error;
+  }
+}
+
 export function discoverPackages(rootDir: string): PackageInfo[] {
   const packages: PackageInfo[] = [];
   let familyVersion: string | undefined;
   for (const area of AREAS) {
     const jsrDir = join(rootDir, "jsr", area);
     const jsrPath = join(jsrDir, "deno.json");
-    if (!isfileSync(jsrPath)) throw new Error(`missing JSR manifest ${jsrPath}`);
+    if (!fileExists(jsrPath)) throw new Error(`missing JSR manifest ${jsrPath}`);
     const jsr = readJson(jsrPath);
     if (jsr.publish === false) {
       if ("version" in jsr) throw new Error(`${area}: publish:false harness package must not carry a version`);
@@ -261,7 +377,7 @@ export function discoverPackages(rootDir: string): PackageInfo[] {
     }
     const npmDir = join(rootDir, "npm", area);
     const npmPath = join(npmDir, "package.json");
-    if (!isfileSync(npmPath)) throw new Error(`${area}: missing npm twin ${npmPath}`);
+    if (!fileExists(npmPath)) throw new Error(`${area}: missing npm twin ${npmPath}`);
     const npm = readJson(npmPath);
     const name = jsr.name;
     if (typeof name !== "string" || npm.name !== name) throw new Error(`${area}: JSR/npm package names do not pair`);
@@ -271,7 +387,7 @@ export function discoverPackages(rootDir: string): PackageInfo[] {
     familyVersion ??= version;
     if (version !== familyVersion) throw new Error(`${area}: version ${version} != family version ${familyVersion}`);
     const endePath = join(jsrDir, "ende.json");
-    if (isfileSync(endePath) && readJson(endePath).version !== version) {
+    if (fileExists(endePath) && readJson(endePath).version !== version) {
       throw new Error(`${area}: ende.json version does not match ${version}`);
     }
     if (jsr.license !== "MIT" || npm.license !== "MIT") throw new Error(`${area}: license must be MIT in both manifests`);
@@ -304,8 +420,8 @@ export function discoverPackages(rootDir: string): PackageInfo[] {
   return packages;
 }
 
-async function runChecked(argv: string[], cwdDir: string, label: string): Promise<string> {
-  const out = await cmd(argv[0] as string, argv.slice(1)).cwd(cwdDir).timeout(300_000).maxOutputBytes(4_000_000).output();
+async function runChecked(argv: string[], cwdDir: string, label: string, timeoutMs = 300_000): Promise<string> {
+  const out = await cmd(argv[0] as string, argv.slice(1)).cwd(cwdDir).timeout(timeoutMs).maxOutputBytes(4_000_000).output();
   const text = `${out.text()}${out.errorText()}`;
   if (!out.success) throw new Error(`${label} failed (exit ${out.code}): ${stripAnsi(text).slice(0, 4000)}`);
   return stripAnsi(text);
@@ -315,24 +431,27 @@ function stripAnsi(text: string): string {
   return text.replace(/\x1b\[[0-9;]*m/g, "");
 }
 
-async function checkRefGuard(opts: PreflightOptions, expectedVersion?: string): Promise<TagParts> {
-  if (!opts.tag) throw new Error(`${opts.mode} requires a tag via --tag, RELEASE_TAG, or GITHUB_REF_NAME`);
-  const parts = parseTag(opts.tag);
-  if (expectedVersion && parts.version !== expectedVersion) {
-    throw new Error(`tag ${parts.tag} does not match manifest version ${expectedVersion}`);
-  }
+async function checkRefGuard(opts: PreflightOptions, tag: string, strictHead: boolean): Promise<TagParts> {
+  const parts = parseTag(tag);
   const refType = get("GITHUB_REF_TYPE");
   const ref = get("GITHUB_REF");
   if (ref && !ref.startsWith("refs/tags/")) throw new Error(`GITHUB_REF '${ref}' is not a tag ref`);
+  if (ref && ref !== `refs/tags/${parts.tag}`) {
+    throw new Error(`GITHUB_REF ${ref} does not match tag ${parts.tag}`);
+  }
   if (refType && refType !== "tag") throw new Error(`GITHUB_REF_TYPE '${refType}' is not 'tag'`);
-  const type = (await runChecked(["git", "cat-file", "-t", `refs/tags/${parts.tag}`], cwd(), "git cat-file")).trim().split(/\r?\n/).pop() ?? "";
+  const type = (await runChecked(["git", "cat-file", "-t", `refs/tags/${parts.tag}`], cwd(), "git cat-file", 30_000)).trim().split(/\r?\n/).pop() ?? "";
   if (type !== "tag") throw new Error(`refs/tags/${parts.tag} is not an annotated tag (cat-file type '${type}')`);
   const sha = get("GITHUB_SHA");
   if (sha) {
-    const head = (await runChecked(["git", "rev-parse", "HEAD"], cwd(), "git rev-parse HEAD")).trim().split(/\r?\n/).pop()?.trim();
+    const head = (await runChecked(["git", "rev-parse", "HEAD"], cwd(), "git rev-parse HEAD", 30_000)).trim().split(/\r?\n/).pop()?.trim();
     if (head !== sha) throw new Error(`HEAD ${head} != GITHUB_SHA ${sha}`);
-    const tagged = (await runChecked(["git", "rev-parse", `refs/tags/${parts.tag}^{commit}`], cwd(), "git rev-parse tag commit")).trim().split(/\r?\n/).pop()?.trim();
+    const tagged = (await runChecked(["git", "rev-parse", `refs/tags/${parts.tag}^{commit}`], cwd(), "git rev-parse tag commit", 30_000)).trim().split(/\r?\n/).pop()?.trim();
     if (tagged !== sha) throw new Error(`tag ${parts.tag} points at ${tagged} != GITHUB_SHA ${sha}`);
+  } else if (strictHead) {
+    const head = (await runChecked(["git", "rev-parse", "HEAD"], cwd(), "git rev-parse HEAD", 30_000)).trim().split(/\r?\n/).pop()?.trim();
+    const tagged = (await runChecked(["git", "rev-parse", `refs/tags/${parts.tag}^{commit}`], cwd(), "git rev-parse tag commit", 30_000)).trim().split(/\r?\n/).pop()?.trim();
+    if (tagged !== head) throw new Error(`tag ${parts.tag} points at ${tagged}, not HEAD ${head}`);
   }
   return parts;
 }
@@ -357,44 +476,33 @@ async function npmPackGuard(pkg: PackageInfo, scratch: string): Promise<string> 
   return sha512Integrity(readFileSync(tgz));
 }
 
-async function registryStateFor(pkg: PackageInfo, localIntegrity: string): Promise<RegistryDecision & { jsrState: RegistryState; npmState: RegistryState }> {
+async function registryStateFor(pkg: PackageInfo, localIntegrity: string): Promise<RegistryDecision> {
   const shortName = pkg.name.replace(/^@neotales\//, "");
   let jsrState: RegistryState = "error";
   let versionOnJsr = false;
+  let jsrFailure: string | undefined;
   try {
     const res = await fetch(`https://jsr.io/@neotales/${shortName}/meta.json`);
-    if (res.status === 404) jsrState = "missing";
-    else if (res.ok) {
-      const body = JSON.parse(new TextDecoder().decode(res.body)) as { scope?: unknown; name?: unknown; versions?: unknown };
-      if (body.scope !== "@neotales" || body.name !== shortName || !body.versions || typeof body.versions !== "object") {
-        jsrState = "malformed";
-      } else {
-        jsrState = "present";
-        versionOnJsr = Object.hasOwn(body.versions as Record<string, unknown>, pkg.version);
-      }
-    }
-  } catch {
-    jsrState = "error";
+    const classified = classifyJsrMeta(res.status, await res.text(), shortName, pkg.version);
+    jsrState = classified.state;
+    versionOnJsr = classified.versionOnJsr;
+  } catch (error) {
+    jsrFailure = error instanceof Error ? error.message : String(error);
   }
   let npmState: RegistryState = "error";
   let npmIntegrity: string | undefined;
+  let npmFailure: string | undefined;
   try {
     const res = await fetch(`https://registry.npmjs.org/${encodeURIComponent(pkg.name)}/${pkg.version}`);
-    if (res.status === 404) npmState = "missing";
-    else if (res.ok) {
-      const body = JSON.parse(new TextDecoder().decode(res.body)) as { name?: unknown; version?: unknown; dist?: { integrity?: unknown } };
-      if (body.name !== pkg.name || body.version !== pkg.version || typeof body.dist?.integrity !== "string" || !body.dist.integrity.startsWith("sha512-")) {
-        npmState = "malformed";
-      } else {
-        npmState = "present";
-        npmIntegrity = body.dist.integrity;
-      }
-    }
-  } catch {
-    npmState = "error";
+    const action = classifyNpmMeta(res.status, await res.text(), pkg.name, pkg.version, localIntegrity);
+    npmState = action === "verified-skip" ? "present" : "missing";
+    if (action === "verified-skip") npmIntegrity = localIntegrity;
+  } catch (error) {
+    npmFailure = error instanceof Error ? error.message : String(error);
   }
-  const decision = decideRegistry({ jsr: jsrState, npm: npmState, versionOnJsr, npmIntegrity, localIntegrity });
-  return { ...decision, jsrState, npmState };
+  if (jsrFailure !== undefined) throw new Error(`${pkg.area}: JSR registry query failed closed: ${jsrFailure}`);
+  if (npmFailure !== undefined) throw new Error(`${pkg.area}: npm registry query failed closed: ${npmFailure}`);
+  return decideRegistry({ jsr: jsrState, npm: npmState, versionOnJsr, npmIntegrity, localIntegrity });
 }
 
 async function denoDryRunGuard(pkg: PackageInfo, allowDirty = false): Promise<string[]> {
@@ -413,7 +521,7 @@ async function denoDryRunGuard(pkg: PackageInfo, allowDirty = false): Promise<st
   return files;
 }
 
-interface PlanPackage {
+export interface PlanPackage {
   name: string;
   area: string;
   version: string;
@@ -425,33 +533,143 @@ interface PlanPackage {
   distTag: string;
 }
 
-interface ReleasePlan {
+export interface ReleasePlan {
   tag: string | null;
   version: string;
   order: string[];
   packages: PlanPackage[];
 }
 
+const SKIP_ACTIONS = new Set(["verified-skip", "skip-existing"]);
+const KNOWN_ACTIONS = new Set(["publish", ...SKIP_ACTIONS]);
+
+/**
+ * TOCTOU guard for `--publish --expect-plan`: the freshly recomputed plan must
+ * match the preflight plan on tag, version, topo order, and per-package
+ * name/version/dirs. The only tolerated drift is a registry action moving
+ * `publish -> verified-skip|skip-existing` (the version appeared between
+ * preflight and publish, so publishing must skip it rather than republish).
+ * Every other change — including skip -> publish (a version disappeared) —
+ * fails closed. An npm `verified-skip` without a local tarball integrity also
+ * fails closed. Tarball sha512 is intentionally NOT compared across plans:
+ * preflight and publish run as separate CI jobs and packed gzip headers can
+ * differ even for identical sources; each job verifies its own sha512 against
+ * the registry inside `classifyNpmMeta`. Exported for unit tests.
+ */
+export function comparePlan(expected: ReleasePlan, actual: ReleasePlan): void {
+  if (expected.tag !== actual.tag) {
+    throw new Error(`--expect-plan tag ${expected.tag} != ${actual.tag}`);
+  }
+  if (expected.version !== actual.version) {
+    throw new Error(`--expect-plan version ${expected.version} != ${actual.version}`);
+  }
+  if (JSON.stringify(expected.order) !== JSON.stringify(actual.order)) {
+    throw new Error(
+      `--expect-plan order differs: plan ${expected.order.join(",")} != actual ${actual.order.join(",")}`,
+    );
+  }
+  const identity = (p: PlanPackage) =>
+    `${p.area}|${p.name}@${p.version}|jsr=${p.jsrDir}|npm=${p.npmDir}`;
+  const planned = expected.packages.map(identity).sort();
+  const fresh = actual.packages.map(identity).sort();
+  if (JSON.stringify(planned) !== JSON.stringify(fresh)) {
+    throw new Error(
+      `--expect-plan package identity differs from checkout:\nplan: ${planned.join(", ")}\nactual: ${fresh.join(", ")}`,
+    );
+  }
+  const actualByArea = new Map(actual.packages.map((p) => [p.area, p]));
+  for (const exp of expected.packages) {
+    const act = actualByArea.get(exp.area);
+    if (!act) throw new Error(`--expect-plan package ${exp.area} missing from the recomputed plan`);
+    for (const field of ["jsrAction", "npmAction"] as const) {
+      if (exp[field] === act[field]) continue;
+      if (exp[field] === "publish" && SKIP_ACTIONS.has(act[field])) continue;
+      throw new Error(
+        `--expect-plan ${exp.area}.${field} drifted: plan ${exp[field]} != actual ${act[field]} (only publish -> verified-skip/skip-existing is allowed)`,
+      );
+    }
+  }
+  for (const pkg of actual.packages) {
+    for (const field of ["jsrAction", "npmAction"] as const) {
+      if (!KNOWN_ACTIONS.has(pkg[field])) {
+        throw new Error(`--expect-plan ${pkg.area}.${field} is '${pkg[field]}', which this plan cannot publish`);
+      }
+    }
+    if (pkg.npmAction === "verified-skip" && !pkg.sha512) {
+      throw new Error(`--expect-plan ${pkg.area}: npm verified-skip without a local tarball integrity; failing closed`);
+    }
+  }
+}
+
+function cliArgs(): string[] {
+  const argv = (globalThis as { process?: { argv?: string[] } }).process?.argv;
+  if (Array.isArray(argv) && argv.length > 2) return argv.slice(2).filter((arg) => arg !== "--");
+  try {
+    return current().cmdline.slice(2).filter((arg) => arg !== "--" && !/^[A-Za-z_][A-Za-z0-9_]*=/.test(arg));
+  } catch {
+    return [];
+  }
+}
+
 async function main(): Promise<void> {
-  const argv = ((globalThis as { process?: { argv?: string[] } }).process?.argv ?? []).slice(2);
-  const opts = parseArgs(argv);
-  const root = cwd();
-  const packages = discoverPackages(root);
-  const byArea = new Map(packages.map((pkg) => [pkg.area, pkg]));
-  const deps: Record<string, string[]> = {};
-  for (const pkg of packages) deps[pkg.area] = pkg.deps;
-  const order = topoOrder(packages.map((pkg) => pkg.area), deps);
+  const opts = parseArgs(cliArgs());
+  const packages = discoverPackages(cwd());
   const version = packages[0]?.version as string;
 
+  // --allow-missing-tag is a preflight-only affordance. An explicit
+  // --tag/RELEASE_TAG is always strict; only a non-tag GITHUB_REF_NAME (e.g.
+  // `dev` on workflow_dispatch) may be downgraded to "no tag", in which case
+  // alignment is validated against the lockstep manifest version.
+  let tag = opts.tag;
+  if (tag !== undefined && !isBareSemVerTag(tag)) {
+    if (opts.allowMissingTag && !opts.tagExplicit && opts.mode !== "publish") tag = undefined;
+    else {
+      throw new Error(
+        `tag '${tag}' is not a strict bare SemVer tag (vMAJOR.MINOR.PATCH[-(alpha|beta|rc).N]); CalVer and prefixed tags are rejected`,
+      );
+    }
+  }
+
   if (opts.mode === "check-ref") {
-    await checkRefGuard(opts, version);
-    console.log(`release ref OK: ${opts.tag} (annotated, matches manifests at ${version})`);
+    if (!tag) throw new Error("--check-ref requires a tag via --tag, RELEASE_TAG, or GITHUB_REF_NAME");
+    const parts = await checkRefGuard(opts, tag, true);
+    if (parts.version !== version) throw new Error(`tag ${parts.tag} does not match manifest version ${version}`);
+    console.log(`release ref OK: ${parts.tag} (annotated, matches manifests at ${version})`);
     return;
   }
 
+  if (opts.mode === "publish" && !tag) {
+    throw new Error("--publish requires a tag via --tag, RELEASE_TAG, or GITHUB_REF_NAME");
+  }
+  if (opts.mode === "preflight" && tag === undefined && !opts.allowMissingTag && !opts.skipRegistry) {
+    throw new Error(
+      "--preflight requires a tag, --allow-missing-tag for a pre-tag/branch dry-run against the manifest version, or --skip-registry for an offline local dry-run",
+    );
+  }
+
+  // A present tag is strictly verified (annotated, and HEAD/GITHUB_SHA when
+  // known). --publish additionally requires the tag to point at HEAD. A
+  // --allow-missing-tag dry run skips this because the tag may not exist yet.
   let tagParts: TagParts | undefined;
-  if (opts.tag) tagParts = await checkRefGuard(opts, version);
-  else if (opts.mode === "publish") throw new Error("--publish requires a tag via --tag, RELEASE_TAG, or GITHUB_REF_NAME");
+  if (tag !== undefined) {
+    tagParts = await checkRefGuard(opts, tag, opts.mode === "publish");
+    if (tagParts.version !== version) {
+      throw new Error(`tag ${tagParts.tag} does not match manifest version ${version}`);
+    }
+  }
+
+  // Read the expected plan before writing anything so `--publish` can never
+  // compare the recomputed plan against a plan it just overwrote.
+  let expectedPlan: ReleasePlan | undefined;
+  if (opts.mode === "publish") {
+    if (!opts.expectPlan) throw new Error("--publish requires --expect-plan <path>");
+    expectedPlan = JSON.parse(readTextFileSync(opts.expectPlan)) as ReleasePlan;
+  }
+
+  const deps: Record<string, string[]> = {};
+  for (const pkg of packages) deps[pkg.area] = pkg.deps;
+  const order = topoOrder(packages.map((pkg) => pkg.area), deps);
+  const byArea = new Map(packages.map((pkg) => [pkg.area, pkg]));
 
   const scratch = mkdtempSync({ prefix: "neotales-release-preflight-" });
   try {
@@ -466,7 +684,7 @@ async function main(): Promise<void> {
         const decision = await registryStateFor(pkg, integrity);
         jsrAction = decision.jsrAction;
         npmAction = decision.npmAction;
-      } else if (opts.mode === "preflight") {
+      } else {
         jsrAction = "publish (registry skipped)";
         npmAction = "publish (registry skipped)";
       }
@@ -482,38 +700,38 @@ async function main(): Promise<void> {
         distTag: distTagFor(version),
       });
     }
+
     const plan: ReleasePlan = { tag: tagParts?.tag ?? null, version, order, packages: planPackages };
+
+    if (opts.mode === "publish") {
+      comparePlan(expectedPlan as ReleasePlan, plan);
+      for (const area of order) {
+        const entry = planPackages.find((x) => x.area === area) as PlanPackage;
+        if (entry.jsrAction === "publish") {
+          await runCheckedAllowAlready(["deno", "publish"], entry.jsrDir);
+          console.log(`JSR ${entry.name} published`);
+        } else {
+          console.log(`JSR ${entry.name}: ${entry.jsrAction}, skipping`);
+        }
+        if (entry.npmAction === "publish") {
+          await runCheckedAllowAlready(["npm", "publish", "--access", "public", "--tag", entry.distTag], entry.npmDir);
+          console.log(`npm ${entry.name} published (dist-tag ${entry.distTag})`);
+        } else {
+          console.log(`npm ${entry.name}: ${entry.npmAction}, skipping`);
+        }
+      }
+      console.log(`release publish OK: ${version}`);
+      return;
+    }
+
     const planOut = opts.planOut ?? ".build/release-plan.json";
     ensureDirSync(dirname(planOut));
     writeTextFileSync(planOut, `${JSON.stringify(plan, null, 2)}\n`);
-    console.log(`release preflight OK: ${planPackages.length} package(s) at ${version} in topo order ${order.join(" -> ")}; plan written to ${planOut}`);
-
-    if (opts.mode !== "publish") return;
-
-    if (opts.expectPlan) {
-      const expected = JSON.parse(readTextFileSync(opts.expectPlan)) as ReleasePlan;
-      const summarize = (p: ReleasePlan) => p.packages.map((x) => `${x.name}@${x.version}:${x.jsrDir}/${x.npmDir}`).sort().join("\n");
-      if (summarize(expected) !== summarize(plan) || expected.version !== plan.version) {
-        throw new Error(`--expect-plan ${opts.expectPlan} does not match the fresh checkout`);
-      }
-    }
-    for (const area of order) {
-      const entry = planPackages.find((x) => x.area === area) as PlanPackage;
-      if (entry.jsrAction !== "publish") {
-        console.log(`JSR ${entry.name}: ${entry.jsrAction}, skipping`);
-        continue;
-      }
-      const out = await runCheckedAllowAlready(["deno", "publish"], entry.jsrDir);
-      console.log(`JSR ${entry.name} published (${out ? "already-published tolerated on exit 0" : "ok"})`);
-    }
-    for (const area of order) {
-      const entry = planPackages.find((x) => x.area === area) as PlanPackage;
-      if (entry.npmAction !== "publish") {
-        console.log(`npm ${entry.name}: ${entry.npmAction}, skipping`);
-        continue;
-      }
-      const out = await runCheckedAllowAlready(["npm", "publish", "--access", "public", "--tag", entry.distTag], entry.npmDir);
-      console.log(`npm ${entry.name} published (${out ? "already-published tolerated on exit 0" : "ok"})`);
+    console.log(
+      `release preflight OK: ${planPackages.length} package(s) at ${version} in topo order ${order.join(" -> ")}; tag=${tag ?? "none (pre-tag)"}; plan written to ${planOut}`,
+    );
+    for (const pkg of planPackages) {
+      console.log(`${pkg.area}: jsr=${pkg.jsrAction} npm=${pkg.npmAction}`);
     }
   } finally {
     rmSync(scratch, { recursive: true });
@@ -530,4 +748,3 @@ async function runCheckedAllowAlready(argv: string[], cwdDir: string): Promise<b
 }
 
 if ((import.meta as { main?: boolean }).main) await main();
-

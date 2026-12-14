@@ -1,16 +1,38 @@
 import { cmd } from "vael:exec";
 import {
-  copySync,
+  copyFileSync,
   cwd,
   ensureDirSync,
-  isfileSync,
   mkdtempSync,
   readTextFileSync,
   rmSync,
+  statSync,
   walkSync,
   writeTextFileSync,
 } from "vael:fs";
-import { join } from "vael:path";
+import { join, relative } from "vael:path";
+
+function fileExists(path: string): boolean {
+  try {
+    return statSync(path).isFile;
+  } catch {
+    return false;
+  }
+}
+
+/** Recursively duplicate a directory tree with the current `vael:fs` API. */
+function copyTreeSync(from: string, to: string): void {
+  ensureDirSync(to);
+  for (const entry of walkSync(from, { includeDirs: true, includeFiles: true })) {
+    const rel = relative(from, entry.path);
+    if (rel === "") continue;
+    const dest = join(to, rel);
+    if (entry.isDirectory) ensureDirSync(dest);
+    // Symlinks (workspace node_modules) are not files; skip them — the
+    // packed tarball is produced from package.json contents, not node_modules.
+    else if (entry.isFile) copyFileSync(entry.path, dest);
+  }
+}
 
 const root = cwd();
 const scratch = mkdtempSync({ prefix: "neotales-packed-consumer-" });
@@ -306,7 +328,7 @@ try {
     if (!packed) throw new Error(`${name}: npm pack returned no archive record`);
     assertPackedFiles(name, packed.files.map(({ path }) => path), manifest);
     tarballs[name] = join(packDirectory, packed.filename);
-    if (!isfileSync(tarballs[name])) throw new Error(`${name}: packed archive is missing`);
+    if (!fileExists(tarballs[name])) throw new Error(`${name}: packed archive is missing`);
   }
 
   const isolated = mkdtempSync({ dir: scratch, prefix: "x509-pem-no-deps-" });
@@ -406,7 +428,7 @@ if (decodePem("-----BEGIN PUBLIC DATA-----\\nMAMCAQE=\\n-----END PUBLIC DATA----
   const brokenPackage = join(control, "package");
   const brokenPacks = join(control, "packs");
   ensureDirSync(brokenPacks);
-  copySync(join(root, "npm", controlCandidate.directory), brokenPackage);
+  copyTreeSync(join(root, "npm", controlCandidate.directory), brokenPackage);
   const brokenManifest = JSON.parse(
     readTextFileSync(join(brokenPackage, "package.json")),
   ) as { dependencies?: Record<string, string> };

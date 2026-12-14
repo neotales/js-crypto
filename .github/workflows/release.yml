@@ -7,6 +7,13 @@ name: release
 # reusable workflow: npm validates this workflow's filename and environment.
 # Local gate before tagging: `vjs check` + `vjs release:preflight`.
 # First-publish bootstrap for these four packages is documented in RELEASE.md.
+#
+# On `workflow_dispatch` this workflow is a dry run: tests and preflight run,
+# the publish job is gated off by its `if:`. The preflight step passes
+# `--allow-missing-tag`, so a branch ref (e.g. `dev`) validates alignment
+# against the lockstep manifest version; a bare SemVer ref on a tag run still
+# gets strict annotated-tag/SHA verification, and `--publish` always requires
+# a real annotated tag.
 
 on:
   push:
@@ -114,6 +121,7 @@ jobs:
           set -euo pipefail
           vjs check:packages
           vjs check:pins
+          vjs test eng/release-preflight.test.vts
           vjs test:types
           vjs test:deno
           vjs test:node
@@ -166,15 +174,20 @@ jobs:
             git status --short -- npm
             exit 1
           fi
+      - name: Verify release ref (tag triggers only)
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        run: vjs --node-globals eng/release-preflight.vts --check-ref
       - name: Run release preflight
         shell: bash
         run: |
           set -euo pipefail
-          if [[ "${GITHUB_REF:-}" == refs/tags/* ]]; then
-            vjs --node-globals eng/release-preflight.vts --preflight --plan-out .build/release-plan.json
-          else
-            vjs --node-globals eng/release-preflight.vts --preflight --skip-registry --plan-out .build/release-plan.json
-          fi
+          # --allow-missing-tag: a workflow_dispatch from a branch (e.g. dev)
+          # validates against the lockstep manifest version without a tag. On a
+          # refs/tags/v* run GITHUB_REF_NAME is a bare SemVer tag, so strict
+          # annotated-tag/SHA verification still applies; publishing remains
+          # gated to tag refs on the publish job below.
+          vjs --node-globals eng/release-preflight.vts --preflight --allow-missing-tag --plan-out .build/release-plan.json
       - name: Generate release notes
         shell: bash
         run: |
@@ -243,6 +256,9 @@ jobs:
           vjs --version
           npm ci
           vjs build
+      - name: Re-verify release ref with preflight guard
+        shell: bash
+        run: vjs --node-globals eng/release-preflight.vts --check-ref
       - name: Publish in topology order (crypto, age, x509, then keepass)
         shell: bash
         run: vjs --node-globals eng/release-preflight.vts --publish --expect-plan .build/release-plan.json

@@ -62,16 +62,16 @@
       "description": "Run fast multi-runtime benchmarks (<30s hot cases per runtime); writes .build/bench.json and docs/benchmarks.md"
     },
     "release:preflight": {
-      "command": "vjs --node-globals eng/release-preflight.vts --preflight --skip-registry",
-      "description": "Offline dry-run: packaging, version alignment, export graph, deno/npm pack guards (registry skipped)"
+      "command": "vjs eng/release-preflight.vts --preflight --allow-missing-tag",
+      "description": "Live dry-run against npm and JSR: packaging, version alignment, export graph, deno/npm pack guards, registry state (no git tag required; strict annotated-tag/SHA checks apply whenever a tag is present)"
     },
     "release:notes": {
       "command": "vjs --node-globals eng/release-notes.vts --allow-missing-tag",
       "description": "Preview release notes from git history"
     },
     "check": {
-      "description": "Run core js-crypto validation gates",
-      "dependencies": ["build", "check:packages", "check:pins", "test:types", "test:deno", "test:node", "check:pack"],
+      "description": "Run all js-crypto validation gates, including every VaelJS runtime profile",
+      "dependencies": ["build", "check:packages", "check:pins", "test:types", "test:deno", "test:node", "test:bun", "test:vaeljs", "test:vaeljs-native", "test:vaeljs-lite", "test:vaeljs-lite-native", "check:pack"],
       "command": "echo 'js-crypto checks passed'"
     }
   }

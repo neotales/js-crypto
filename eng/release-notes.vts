@@ -1,7 +1,15 @@
 import { cmd } from "vael:exec";
 import { get } from "vael:env";
-import { cwd, ensureDirSync, isfileSync, readTextFileSync, writeTextFileSync } from "vael:fs";
+import { cwd, ensureDirSync, readTextFileSync, statSync, writeTextFileSync } from "vael:fs";
 import { dirname } from "vael:path";
+
+function fileExists(path: string): boolean {
+  try {
+    return statSync(path).isFile;
+  } catch {
+    return false;
+  }
+}
 
 // Release notes for @neotales/js-crypto (release-readiness-spec.md §3.3).
 // Walks first-parent history back to the nearest previous bare SemVer tag
@@ -248,7 +256,7 @@ async function main(): Promise<void> {
 
   let plan: PlanPackageRow[] | null = null;
   const planPath = opts.plan ?? ".build/release-plan.json";
-  if (isfileSync(planPath)) {
+  if (fileExists(planPath)) {
     const parsed = JSON.parse(readTextFileSync(planPath)) as { packages?: PlanPackageRow[] };
     plan = parsed.packages ?? null;
   }
@@ -264,7 +272,7 @@ async function main(): Promise<void> {
   }
   const summary = get("GITHUB_STEP_SUMMARY");
   if (summary) {
-    const prior = isfileSync(summary) ? readTextFileSync(summary) : "";
+    const prior = fileExists(summary) ? readTextFileSync(summary) : "";
     ensureDirSync(dirname(summary));
     writeTextFileSync(summary, prior.endsWith("\n") || !prior ? `${prior}${notes}` : `${prior}\n${notes}`);
   }

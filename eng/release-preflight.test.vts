@@ -1,6 +1,9 @@
 import assert from "vael:assert";
 import test, { run } from "vael:test";
 import {
+  classifyJsrMeta,
+  classifyNpmMeta,
+  comparePlan,
   decideRegistry,
   discoverPackages,
   distTagFor,
@@ -10,6 +13,7 @@ import {
   parseTag,
   sha512Integrity,
   topoOrder,
+  type ReleasePlan,
 } from "./release-preflight.vts";
 import { groupCommits, nearestPreviousBareTag, parseConventional, sanitizeSubject } from "./release-notes.vts";
 
@@ -61,14 +65,66 @@ test("registry decisions fail closed", () => {
   assert.throws(() => decideRegistry({ jsr: "missing", npm: "malformed" }));
 });
 
-test("parseArgs modes, flags and publish guard", () => {
+test("JSR meta 404 -> publish, scoped 200 accepted, malformed fails closed", () => {
+  deepEq(classifyJsrMeta(404, "", "crypto", "0.0.0-alpha.0"), { state: "missing", versionOnJsr: false });
+  for (const scope of ["neotales", "@neotales"]) {
+    deepEq(
+      classifyJsrMeta(200, JSON.stringify({ scope, name: "crypto", versions: {} }), "crypto", "0.0.0-alpha.0"),
+      { state: "present", versionOnJsr: false },
+    );
+    deepEq(
+      classifyJsrMeta(200, JSON.stringify({ scope, name: "crypto", versions: { "0.0.0-alpha.0": {} } }), "crypto", "0.0.0-alpha.0"),
+      { state: "present", versionOnJsr: true },
+    );
+  }
+  assert.throws(() => classifyJsrMeta(500, "", "crypto", "0.0.0-alpha.0"));
+  assert.throws(() => classifyJsrMeta(200, "not json", "crypto", "0.0.0-alpha.0"));
+  assert.throws(() => classifyJsrMeta(200, JSON.stringify({ scope: "other", name: "crypto", versions: {} }), "crypto", "0.0.0-alpha.0"));
+  assert.throws(() => classifyJsrMeta(200, JSON.stringify({ scope: "neotales", name: "age", versions: {} }), "crypto", "0.0.0-alpha.0"));
+  assert.throws(() => classifyJsrMeta(200, JSON.stringify({ scope: "neotales", name: "crypto" }), "crypto", "0.0.0-alpha.0"));
+});
+
+test("npm meta verified-skip requires matching local integrity", () => {
+  const body = (integrity: string) => JSON.stringify({
+    name: "@neotales/crypto",
+    version: "0.0.0-alpha.0",
+    dist: { integrity, tarball: "https://registry.npmjs.org/x.tgz" },
+  });
+  assert.strictEquals(classifyNpmMeta(404, "", "@neotales/crypto", "0.0.0-alpha.0", "sha512-x"), "publish");
+  assert.strictEquals(
+    classifyNpmMeta(200, body("sha512-x"), "@neotales/crypto", "0.0.0-alpha.0", "sha512-x"),
+    "verified-skip",
+  );
+  // No local integrity (offline/--skip-pack plan) must never claim a skip.
+  assert.throws(() => classifyNpmMeta(200, body("sha512-x"), "@neotales/crypto", "0.0.0-alpha.0", undefined));
+  assert.throws(() => classifyNpmMeta(200, body("sha512-y"), "@neotales/crypto", "0.0.0-alpha.0", "sha512-x"));
+  assert.throws(() => classifyNpmMeta(500, "", "@neotales/crypto", "0.0.0-alpha.0", "sha512-x"));
+  assert.throws(() => classifyNpmMeta(200, "{}", "@neotales/crypto", "0.0.0-alpha.0", "sha512-x"));
+});
+
+test("parseArgs modes, flags and publish guards", () => {
   const noEnv = () => undefined;
   deepEq(parseArgs(["--preflight", "--skip-registry"], noEnv), {
-    mode: "preflight", skipRegistry: true, planOut: undefined, expectPlan: undefined, tag: undefined,
+    mode: "preflight",
+    skipRegistry: true,
+    allowMissingTag: false,
+    tagExplicit: false,
+    planOut: undefined,
+    expectPlan: undefined,
+    tag: undefined,
   });
+  const live = parseArgs(["--preflight", "--allow-missing-tag"], noEnv);
+  assert.strictEquals(live.allowMissingTag, true);
+  assert.strictEquals(live.skipRegistry, false);
   assert.strictEquals(parseArgs(["--check-ref"], noEnv).mode, "check-ref");
-  assert.strictEquals(parseArgs(["--publish", "--tag=v1.0.0"], noEnv).tag, "v1.0.0");
+  const tagged = parseArgs(["--publish", "--tag=v1.0.0"], noEnv);
+  assert.strictEquals(tagged.tag, "v1.0.0");
+  assert.strictEquals(tagged.tagExplicit, true);
+  // GITHUB_REF_NAME alone is not explicit; an explicit RELEASE_TAG is.
+  assert.strictEquals(parseArgs([], (k) => (k === "GITHUB_REF_NAME" ? "dev" : undefined)).tagExplicit, false);
+  assert.strictEquals(parseArgs([], (k) => (k === "RELEASE_TAG" ? "v1.0.0" : undefined)).tagExplicit, true);
   assert.throws(() => parseArgs(["--publish", "--skip-registry"], noEnv));
+  assert.throws(() => parseArgs(["--publish", "--allow-missing-tag"], noEnv));
   assert.throws(() => parseArgs(["--bogus"], noEnv));
 });
 
@@ -85,6 +141,70 @@ test("repo discovery finds four aligned packages in dependency order", () => {
   assert.strictEquals(versions.size, 1);
   const order = topoOrder(packages.map((p) => p.area), Object.fromEntries(packages.map((p) => [p.area, p.deps])));
   assert.strictEquals(order.indexOf("crypto") < order.indexOf("keepass"), true);
+});
+
+function plan(): ReleasePlan {
+  return {
+    tag: "v0.0.0-alpha.0",
+    version: "0.0.0-alpha.0",
+    order: ["crypto", "age", "keepass", "x509"],
+    packages: [
+      {
+        name: "@neotales/crypto", area: "crypto", version: "0.0.0-alpha.0",
+        jsrDir: "jsr/crypto", npmDir: "npm/crypto",
+        jsrAction: "publish", npmAction: "publish", sha512: "sha512-crypto", distTag: "alpha",
+      },
+      {
+        name: "@neotales/keepass", area: "keepass", version: "0.0.0-alpha.0",
+        jsrDir: "jsr/keepass", npmDir: "npm/keepass",
+        jsrAction: "skip-existing", npmAction: "verified-skip", sha512: "sha512-keepass", distTag: "alpha",
+      },
+    ],
+  };
+}
+
+test("comparePlan passes identical plans and publish -> skip drift only", () => {
+  comparePlan(plan(), plan());
+  const actual = plan();
+  actual.packages[0]!.jsrAction = "skip-existing";
+  actual.packages[0]!.npmAction = "verified-skip";
+  comparePlan(plan(), actual);
+  // Cross-job tarball bytes are not a safe invariant; a changed sha512 alone
+  // must not fail the comparison.
+  const bytesDiffer = plan();
+  bytesDiffer.packages[0]!.sha512 = "sha512-different";
+  comparePlan(plan(), bytesDiffer);
+});
+
+test("comparePlan fails closed on tag/version/order/identity/reverse drift", () => {
+  const mutations: Array<(p: ReleasePlan) => void> = [
+    (p) => { p.tag = "v0.0.0-alpha.1"; },
+    (p) => { p.version = "0.0.0-alpha.1"; },
+    (p) => { p.order = ["crypto", "keepass", "age", "x509"]; },
+    (p) => { p.packages[0]!.name = "@neotales/other"; },
+    (p) => { p.packages[0]!.version = "0.0.0-alpha.1"; },
+    (p) => { p.packages[0]!.jsrDir = "jsr/other"; },
+    (p) => { p.packages[0]!.npmDir = "npm/other"; },
+    // skip -> publish (the version disappeared) must fail, never republish.
+    (p) => { p.packages[1]!.jsrAction = "publish"; p.packages[1]!.npmAction = "publish"; },
+  ];
+  for (const mutate of mutations) {
+    const actual = plan();
+    mutate(actual);
+    assert.throws(() => comparePlan(plan(), actual));
+  }
+  // An unknown action (e.g. an offline "--skip-registry" plan) cannot publish.
+  const offline = plan();
+  offline.packages[0]!.npmAction = "publish (registry skipped)";
+  assert.throws(() => comparePlan(plan(), offline));
+  // npm verified-skip without local integrity fails closed even if the
+  // expected plan agrees.
+  const noIntegrity = plan();
+  noIntegrity.packages[0]!.jsrAction = "skip-existing";
+  noIntegrity.packages[0]!.npmAction = "verified-skip";
+  noIntegrity.packages[0]!.sha512 = "";
+  delete (noIntegrity.packages[0] as { sha512?: string }).sha512;
+  assert.throws(() => comparePlan(noIntegrity, noIntegrity));
 });
 
 test("release-notes sanitizes and groups commits", () => {
