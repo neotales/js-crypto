@@ -9,7 +9,8 @@
   },
   "exports": {
     ".": "./mod.ts",
-    "./pem": "./pem.ts"
+    "./pem": "./pem.ts",
+    "./oids": "./oids.ts"
   },
   "imports": {
     "@peculiar/asn1-schema": "npm:@peculiar/asn1-schema@3.1.0",

@@ -11,3 +11,10 @@ export declare function semanticToDatabase(document: SemanticDatabase): Database
  * data is present rather than silently dropping data XML cannot represent.
  */
 export declare function databaseToSemantic(database: Database): SemanticDatabase;
+/**
+ * Wipe temporary revealed field/binary/icon byte buffers held by a semantic
+ * document. Call only after the document's bytes have been copied into their
+ * final owner (Database model or serialized XML); buffers shared with a
+ * retained semantic document must not be wiped.
+ */
+export declare function wipeSemanticDatabase(document: SemanticDatabase): void;

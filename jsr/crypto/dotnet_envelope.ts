@@ -9,20 +9,23 @@ const MAX_ITERATIONS = 1_000_000;
 const MAX_INPUT_BYTES = 64 * 1024 * 1024;
 const MAX_METADATA_BYTES = 1024 * 1024;
 
+import { CryptoError } from "./errors.ts";
+export type { CryptoErrorCode } from "./errors.ts";
+
 /** A deliberately non-specific error for malformed, unsupported, or unauthenticated envelopes. */
-export class DotNetEnvelopeError extends Error {
-  readonly code = "DOTNET_ENVELOPE_INVALID";
+export class DotNetEnvelopeError extends CryptoError {
+  override readonly code = "DOTNET_ENVELOPE_INVALID" as const;
   constructor() {
-    super("Invalid or unauthenticated .NET password envelope");
+    super("CRYPTO_AUTH", "Invalid or unauthenticated .NET password envelope");
     this.name = "DotNetEnvelopeError";
   }
 }
 
 /** A Web Crypto backend or operational failure, distinct from rejected envelope data. */
-export class DotNetEnvelopeBackendError extends Error {
-  readonly code = "DOTNET_ENVELOPE_BACKEND";
+export class DotNetEnvelopeBackendError extends CryptoError {
+  override readonly code = "DOTNET_ENVELOPE_BACKEND" as const;
   constructor() {
-    super("Web Crypto backend is unavailable or failed");
+    super("CRYPTO_BACKEND", "Web Crypto backend is unavailable or failed");
     this.name = "DotNetEnvelopeBackendError";
   }
 }
@@ -139,11 +142,13 @@ export async function encryptDotNetAesGcm(
   checkInput(plaintext);
   password = Uint8Array.from(password);
   plaintext = Uint8Array.from(plaintext);
+  const _wipe: Uint8Array[] = [password, plaintext];
+  try {
   if (
     GCM_HEADER + SALT_BYTES + 12 + 16 + plaintext.byteLength > MAX_INPUT_BYTES
   ) invalid();
-  const salt = randomBytes(32);
-  const nonce = randomBytes(12);
+  const salt = randomBytes(32); _wipe.push(salt);
+  const nonce = randomBytes(12); _wipe.push(nonce);
   const header = new Uint8Array(GCM_HEADER);
   const headerView = new DataView(header.buffer);
   [1, 32, 32, 4, 12, 16].forEach((value, index) =>
@@ -170,6 +175,7 @@ export async function encryptDotNetAesGcm(
   result.set(sealed.subarray(-16), GCM_HEADER + SALT_BYTES + 12);
   result.set(sealed.subarray(0, -16), GCM_HEADER + SALT_BYTES + 12 + 16);
   return result;
+  } finally { for (const b of _wipe) b.fill(0); }
 }
 
 /**
@@ -186,6 +192,8 @@ export async function decryptDotNetAesGcm(
   checkInput(envelope);
   password = Uint8Array.from(password);
   envelope = Uint8Array.from(envelope);
+  const _wipe: Uint8Array[] = [password, envelope];
+  try {
   if (envelope.byteLength < GCM_HEADER + SALT_BYTES + 12 + 16) invalid();
   const view = new DataView(
     envelope.buffer,
@@ -204,7 +212,7 @@ export async function decryptDotNetAesGcm(
   const ciphertext = envelope.subarray(76);
   const key = await derive(password, salt, iterations);
   try {
-    const combined = concat(ciphertext, tag);
+    const combined = concat(ciphertext, tag); _wipe.push(combined);
     return new Uint8Array(
       await cryptoApi().subtle.decrypt(
         { name: "AES-GCM", iv: cryptoSource(nonce), tagLength: 128 },
@@ -215,8 +223,18 @@ export async function decryptDotNetAesGcm(
   } catch (error) {
     cryptoFailure(error);
   }
+  } finally { for (const b of _wipe) b.fill(0); }
+
+  throw new DotNetEnvelopeError();
 }
 
+/**
+ * Security note: the derived 256-bit PBKDF2 output is imported for both
+ * AES-CBC and HMAC-SHA-256. This intentionally matches the verified .NET
+ * wire format (profile 1/8/32/4/4); changing it would break cross-language
+ * interoperability. Do not reuse this derivation for new formats -- prefer
+ * AES-GCM or HKDF-expanded separate enc/mac keys there.
+ */
 async function deriveCbcKeys(
   password: Uint8Array,
   salt: Uint8Array,
@@ -274,6 +292,9 @@ async function deriveCbcKeys(
  * metadata, then ciphertext. Salt/IV are generated with Web Crypto per call.
  * Password is raw bytes (UTF-8 encode .NET strings); metadata is copied. Metadata
  * is limited to 1 MiB and envelope input/output to 64 MiB. Compatibility profile only.
+ * Security note: the single PBKDF2 key shared by AES-CBC and HMAC-SHA-256
+ * matches the .NET wire format exactly (see deriveCbcKeys); it is retained
+ * for interoperability, not as a recommendation for new formats.
  */
 export async function encryptDotNetAes256CbcHmac(
   password: Uint8Array,
@@ -286,14 +307,16 @@ export async function encryptDotNetAes256CbcHmac(
   password = Uint8Array.from(password);
   plaintext = Uint8Array.from(plaintext);
   metadata = Uint8Array.from(metadata);
+  const _wipe: Uint8Array[] = [password, plaintext, metadata];
+  try {
   if (metadata.byteLength > 0x7fffffff) invalid();
   const cipherLength = (Math.floor(plaintext.byteLength / 16) + 1) * 16;
   if (
     CBC_HEADER + 8 + 16 + metadata.byteLength + 32 + cipherLength >
       MAX_INPUT_BYTES
   ) invalid();
-  const salt = randomBytes(8);
-  const iv = randomBytes(16);
+  const salt = randomBytes(8); _wipe.push(salt);
+  const iv = randomBytes(16); _wipe.push(iv);
   const iterations = 60_000;
   const header = new Uint8Array(CBC_HEADER);
   const headerView = new DataView(header.buffer);
@@ -317,7 +340,7 @@ export async function encryptDotNetAes256CbcHmac(
   }
   const metadataLength = new Uint8Array(4);
   new DataView(metadataLength.buffer).setUint32(0, metadata.byteLength, false);
-  const macInput = concat(metadataLength, iv, metadata, ciphertext);
+  const macInput = concat(metadataLength, iv, metadata, ciphertext); _wipe.push(macInput);
   let tag: Uint8Array;
   try {
     tag = Uint8Array.from(
@@ -329,6 +352,7 @@ export async function encryptDotNetAes256CbcHmac(
     throw new DotNetEnvelopeBackendError();
   }
   return concat(header, salt, iv, metadata, tag, ciphertext);
+  } finally { for (const b of _wipe) b.fill(0); }
 }
 
 /**
@@ -345,6 +369,8 @@ export async function decryptDotNetAes256CbcHmac(
   checkInput(envelope);
   password = Uint8Array.from(password);
   envelope = Uint8Array.from(envelope);
+  const _wipe: Uint8Array[] = [password, envelope];
+  try {
   if (envelope.byteLength < CBC_HEADER + 8 + 16 + 32 + 16) invalid();
   const view = new DataView(
     envelope.buffer,
@@ -372,7 +398,7 @@ export async function decryptDotNetAes256CbcHmac(
   const keys = await deriveCbcKeys(password, salt, iterations);
   const length = new Uint8Array(4);
   new DataView(length.buffer).setUint32(0, metadataLength, false);
-  const macInput = concat(length, iv, metadata, ciphertext);
+  const macInput = concat(length, iv, metadata, ciphertext); _wipe.push(macInput);
   let authenticated: boolean;
   try {
     authenticated = await cryptoApi().subtle.verify(
@@ -399,4 +425,7 @@ export async function decryptDotNetAes256CbcHmac(
   } catch (error) {
     cryptoFailure(error);
   }
+  } finally { for (const b of _wipe) b.fill(0); }
+
+  throw new DotNetEnvelopeError();
 }

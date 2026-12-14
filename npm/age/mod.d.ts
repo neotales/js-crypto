@@ -1,17 +1,5 @@
-import { Stanza } from "age-encryption";
-/** Stable capability and input errors surfaced by this wrapper. */
-export declare class AgeError extends Error {
-    readonly code: "AGE_INVALID_INPUT" | "AGE_UNSUPPORTED_CAPABILITY" | "AGE_ABORTED";
-    constructor(code: AgeError["code"], message: string, cause?: unknown);
-}
-/**
- * Create the pinned upstream recipient callback for a tagged-v2 public key.
- * Accepts `age1tag…` P-256 or `age1tagpq…` ML-KEM-768/P-256 public recipients;
- * no tagged private identity or decryptor is exposed.
- */
-export declare function createTaggedV2Recipient(recipient: string): {
-    wrapFileKey(fileKey: Uint8Array): Promise<Stanza[]>;
-};
+export { AgeError } from "./errors.ts";
+export type { AgeErrorCode } from "./errors.ts";
 /** Offset-based view of bytes following a detached header or age file start. */
 export interface AgePayloadSource {
     /** Fixed source length in bytes; it must remain stable while the reader is open. */
@@ -53,6 +41,8 @@ export interface AgeSeekReader {
      * returned buffers remain caller-owned.
      */
     dispose(): void;
+    /** `using`-declaration support; equivalent to `dispose()`. */
+    [Symbol.dispose](): void;
 }
 /**
  * Open a detached age header and its separate STREAM payload for random access.
@@ -95,6 +85,42 @@ export declare function generateKeyPair(): Promise<{
     identity: string;
     recipient: string;
 }>;
+/** Key-generation algorithm accepted by {@link generateIdentity} (vael:age-aligned). */
+export type AgeAlgorithm = "mlkem768x25519" | "x25519";
+export type AgeGenerateAlgorithm = AgeAlgorithm;
+/**
+ * Generate an age identity and recipient (vael:age-aligned).
+ * Defaults to post-quantum hybrid `mlkem768x25519`; pass `{ algorithm: "x25519" }` for classical.
+ */
+export declare function generateIdentity(options?: {
+    algorithm?: AgeAlgorithm;
+}): Promise<{
+    identity: string;
+    recipient: string;
+}>;
+/** Derive the recipient string for an identity (vael:age-aligned re-export). */
+export declare function identityToRecipient(identity: string): Promise<string>;
+export interface AgeEncryptOptions {
+    signal?: AbortSignal;
+    requirePostQuantum?: boolean;
+    maxBytes?: number;
+}
+export interface AgeDecryptOptions {
+    signal?: AbortSignal;
+    maxBytes?: number;
+}
+/**
+ * Encrypt for one or more recipients (vael:age-aligned recipient-first order).
+ * SSH recipient lines (`ssh-ed25519 …`/`ssh-rsa …`) are routed to the SSH
+ * recipient implementation when a single such line is given.
+ */
+export declare function encrypt(recipients: string | readonly string[], plaintext: Uint8Array, options?: AgeEncryptOptions): Promise<Uint8Array>;
+/** Decrypt with one or more identities (vael:age-aligned identity-first order). */
+export declare function decrypt(identities: string | readonly string[], ciphertext: Uint8Array, options?: AgeDecryptOptions): Promise<Uint8Array>;
+/** Encrypt for an OpenSSH public-key line; alias kept aligned with `vael:age` naming. */
+export declare function encryptWithSshRecipient(publicKeyLine: string, plaintext: Uint8Array, _options?: {
+    signal?: AbortSignal;
+}): Promise<Uint8Array>;
 /** Encrypt binary plaintext for one supported native age recipient; snapshots plaintext before awaiting. */
 export declare function encryptForRecipient(plaintext: Uint8Array, recipient: string): Promise<Uint8Array>;
 /** Encrypt for same-label X25519 or hybrid recipients; snapshots plaintext before awaiting. */
@@ -158,7 +184,7 @@ export declare function decodeArmor(encoded: string): Uint8Array;
  * boundary, not as rollback. The source reader lock and abort listener are
  * released on completion, cancellation, or failure.
  */
-export declare function encryptStream(plaintext: ReadableStream<Uint8Array>, recipient: string, options?: {
+export declare function encryptStream(plaintext: ReadableStream<Uint8Array>, recipient: string | readonly string[], options?: {
     signal?: AbortSignal;
     maxBytes?: number;
 }): Promise<ReadableStream<Uint8Array>>;
@@ -172,7 +198,7 @@ export declare function encryptStream(plaintext: ReadableStream<Uint8Array>, rec
  * Earlier plaintext chunks may already be emitted if a later chunk fails;
  * cancellation/abort does not retract them.
  */
-export declare function decryptStream(ciphertext: ReadableStream<Uint8Array>, identities: readonly string[], options?: {
+export declare function decryptStream(ciphertext: ReadableStream<Uint8Array>, identities: string | readonly string[], options?: {
     signal?: AbortSignal;
     maxBytes?: number;
 }): Promise<ReadableStream<Uint8Array>>;
@@ -183,10 +209,22 @@ export declare function decryptStream(ciphertext: ReadableStream<Uint8Array>, id
 export declare function authenticateDetachedHeader(header: Uint8Array, identity: string): Promise<{
     authenticated: true;
 }>;
-/** Inspect visible header stanza types without authenticating or validating provenance. */
-export declare function inspectAgeHeader(ciphertext: Uint8Array): Promise<{
-    authenticated: false;
-    stanzaTypes: string[];
-    classification: "hybrid" | "classical" | "passphrase" | "mixed" | "unknown";
-    scryptLogN: number | null;
-}>;
+/** Header inspection result returned by {@link inspect} / {@link inspectAgeHeader}. */
+export interface AgeHeaderInspection {
+    readonly authenticated: false;
+    readonly postQuantumStatus: "yes" | "no" | "unknown";
+    readonly isPostQuantum: boolean;
+    readonly stanzaTypes: string[];
+    readonly stanzaCount: number;
+    readonly classification: "hybrid" | "classical" | "passphrase" | "mixed" | "unknown";
+    readonly scryptLogN: number | null;
+}
+/**
+ * Synchronously inspect visible header stanza types without authenticating or
+ * copying the ciphertext (only the first 1 MiB header is scanned, in place).
+ * Correctly classifies `p256tagv2` / `mlkem768p256tagv2` tagged stanzas and
+ * SSH stanzas. Result is unauthenticated metadata.
+ */
+export declare function inspect(ciphertext: Uint8Array): AgeHeaderInspection;
+/** Backwards-compatible alias for {@link inspect} (now synchronous). */
+export declare function inspectAgeHeader(ciphertext: Uint8Array): AgeHeaderInspection;

@@ -26,6 +26,18 @@
     "./stream_ciphers": {
       "types": "./stream_ciphers.d.ts",
       "import": "./stream_ciphers.js"
+    },
+    "./stream-ciphers": {
+      "types": "./stream_ciphers.d.ts",
+      "import": "./stream_ciphers.js"
+    },
+    "./dotnet-envelope": {
+      "types": "./dotnet_envelope.d.ts",
+      "import": "./dotnet_envelope.js"
+    },
+    "./kdbx-primitives": {
+      "types": "./kdbx_primitives.d.ts",
+      "import": "./kdbx_primitives.js"
     }
   },
   "dependencies": {

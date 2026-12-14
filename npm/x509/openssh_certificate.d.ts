@@ -1,3 +1,4 @@
+import { X509Error } from "./errors.ts";
 /**
  * Bounded parser and verifier for public OpenSSH user/host certificates.
  *
@@ -23,7 +24,7 @@ export interface OpenSshCertificate {
 }
 export type CertificateErrorCode = "INVALID_FORMAT" | "LIMIT_EXCEEDED" | "UNSUPPORTED_ALGORITHM" | "INVALID_POLICY" | "POLICY_REJECTED" | "INVALID_SIGNATURE";
 /** Stable, non-sensitive parse, policy, and verification failure. */
-export declare class OpenSshCertificateError extends Error {
+export declare class OpenSshCertificateError extends X509Error {
     readonly code: CertificateErrorCode;
     constructor(code: CertificateErrorCode, message: string);
 }
@@ -41,8 +42,8 @@ export interface OpenSshVerificationPolicy {
  */
 export declare function parseOpenSshCertificate(input: Uint8Array): OpenSshCertificate;
 /**
- * Verifies signature and caller-supplied type/principal/time policy using the
- * explicitly supplied normal SSH CA public-key blob. `now` is Unix seconds.
- * Critical options are denied unless their names occur in the explicit allowlist.
+ * Verifies an OpenSSH certificate, wrapping raw Web Crypto / ML-DSA backend
+ * failures (importKey, verify) into `OpenSshCertificateError` so callers
+ * never see bare `DOMException`s from this API.
  */
 export declare function verifyOpenSshCertificate(certificate: OpenSshCertificate, caPublicKey: Uint8Array, policy: OpenSshVerificationPolicy): Promise<void>;

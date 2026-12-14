@@ -3,6 +3,8 @@ import {
   encodeOtpSecret,
   formatOtpUri,
   hotp,
+  verifyHotp,
+  verifyTotp,
   OtpError,
   parseOtpUri,
   totp,
@@ -27,248 +29,24 @@ Deno.test("HOTP matches RFC 4226 Appendix D vectors", async () => {
   }
 });
 
-Deno.test("Vael native HMAC takes precedence and preserves the accessor receiver", async () => {
-  const target = globalThis as typeof globalThis & { Vael?: unknown };
-  const previous = target.Vael;
-  let nativeCalls = 0;
-  let receiver: unknown;
-  let args: unknown;
-  const accessor = {
-    getBuiltInModule(this: unknown, name: string) {
-      receiver = this;
-      if (name !== "vael:crypto") throw new Error("Unexpected lookup");
-      return {
-        async hmacAsync(algorithm: string, key: Uint8Array, message: Uint8Array) {
-          nativeCalls++;
-          args = [algorithm, key.length, [...message]];
-          return new Uint8Array(20);
-        },
-      };
-    },
-  };
-  try {
-    target.Vael = accessor;
-    assertEquals(
-      await hotp(new Uint8Array([7]), 0n, { algorithm: "SHA256" }),
-      "000000",
-    );
-    assertEquals(nativeCalls, 1);
-    assertEquals(receiver, accessor);
-    assertEquals(JSON.stringify(args), JSON.stringify(["sha256", 1, [0, 0, 0, 0, 0, 0, 0, 0]]));
-  } finally {
-    if (previous === undefined) delete target.Vael;
-    else target.Vael = previous;
-  }
-});
-
-Deno.test("Vael native HMAC operation errors do not retry through another backend", async () => {
-  const target = globalThis as typeof globalThis & { Vael?: unknown };
-  const previous = target.Vael;
-  let nodeLookup = false;
+Deno.test("HOTP uses pure-JS HMAC with no Vael/process/WebCrypto probing (regression: capability-denial bypass removed)", () => {
+  const target = globalThis as unknown as { Vael?: unknown; process?: unknown };
+  const previousVael = target.Vael;
+  const previousProcess = target.process;
   try {
     target.Vael = {
-      getBuiltInModule(name: string) {
-        if (name === "vael:crypto") {
-          return { hmacAsync: async () => { throw new Error("synthetic failure"); } };
-        }
-        if (name === "node:crypto") nodeLookup = true;
-        return undefined;
-      },
-    };
-    await assertRejects(
-      hotp(new Uint8Array([7]), 0n, { algorithm: "SHA256" }),
-      "CRYPTO_UNAVAILABLE",
-    );
-    assertEquals(nodeLookup, false);
-  } finally {
-    if (previous === undefined) delete target.Vael;
-    else target.Vael = previous;
-  }
-});
-
-Deno.test("Vael native SHA1 rejection does not downgrade to Node or WebCrypto", async () => {
-  const target = globalThis as unknown as { Vael?: unknown; process?: unknown };
-  const previousVael = target.Vael;
-  const previousProcess = target.process;
-  let nodeLookups = 0;
-  const accessor = {
-    getBuiltInModule(name: string) {
-      if (name === "vael:crypto") {
-        return { hmacAsync: async () => { throw new Error("unsupported SHA1"); } };
-      }
-      if (name === "node:crypto") nodeLookups++;
-      return undefined;
-    },
-  };
-  try {
-    target.Vael = accessor;
-    target.process = {
-      getBuiltinModule() {
-        nodeLookups++;
-        return undefined;
-      },
-    };
-    await assertRejects(hotp(new Uint8Array([7]), 0n), "CRYPTO_UNAVAILABLE");
-    assertEquals(nodeLookups, 0);
-  } finally {
-    if (previousVael === undefined) delete target.Vael;
-    else target.Vael = previousVael;
-    if (previousProcess === undefined) delete target.process;
-    else target.process = previousProcess;
-  }
-});
-
-Deno.test("Vael process Node fallback follows an undefined Vael lookup with its receiver", async () => {
-  const target = globalThis as unknown as { Vael?: unknown; process?: unknown };
-  const previousVael = target.Vael;
-  const previousProcess = target.process;
-  const lookups: string[] = [];
-  let receiver: unknown;
-  let macReceiver: unknown;
-  const nodeCrypto = {
-    createHmac(this: unknown) {
-      macReceiver = this;
-      return {
-        update() { return this; },
-        digest() { return new Uint8Array(20); },
-      };
-    },
-  };
-  const processModule = {
-    getBuiltinModule(this: unknown, name: string) {
-      receiver = this;
-      lookups.push(name);
-      if (name !== "node:crypto") return undefined;
-      return nodeCrypto;
-    },
-  };
-  const vael = {
-    getBuiltInModule(name: string) {
-      lookups.push(name);
-      return undefined;
-    },
-  };
-  try {
-    target.Vael = vael;
-    target.process = processModule;
-    assertEquals(await hotp(new Uint8Array([7]), 0n), "000000");
-    assertEquals(JSON.stringify(lookups), JSON.stringify(["vael:crypto", "node:crypto", "node:crypto"]));
-    assertEquals(receiver, processModule);
-    assertEquals(macReceiver, nodeCrypto);
-  } finally {
-    if (previousVael === undefined) delete target.Vael;
-    else target.Vael = previousVael;
-    if (previousProcess === undefined) delete target.process;
-    else target.process = previousProcess;
-  }
-});
-
-Deno.test("Vael Node builtin wins before process lookup", async () => {
-  const target = globalThis as unknown as { Vael?: unknown; process?: unknown };
-  const previousVael = target.Vael;
-  const previousProcess = target.process;
-  const lookups: string[] = [];
-  const nodeCrypto = {
-    createHmac() {
-      return {
-        update() { return this; },
-        digest() { return new Uint8Array(20); },
-      };
-    },
-  };
-  try {
-    target.Vael = {
-      getBuiltInModule(name: string) {
-        lookups.push(name);
-        return name === "node:crypto" ? nodeCrypto : undefined;
+      getBuiltInModule() {
+        throw new Error("capability denied");
       },
     };
     target.process = {
       getBuiltinModule() {
-        lookups.push("process:node:crypto");
-        return undefined;
+        throw new Error("capability denied");
       },
     };
-    assertEquals(await hotp(new Uint8Array([7]), 0n), "000000");
-    assertEquals(JSON.stringify(lookups), JSON.stringify(["vael:crypto", "node:crypto"]));
-  } finally {
-    if (previousVael === undefined) delete target.Vael;
-    else target.Vael = previousVael;
-    if (previousProcess === undefined) delete target.process;
-    else target.process = previousProcess;
-  }
-});
-
-Deno.test("Vael Node operation errors do not fall back to process", async () => {
-  const target = globalThis as unknown as { Vael?: unknown; process?: unknown };
-  const previousVael = target.Vael;
-  const previousProcess = target.process;
-  let processCalls = 0;
-  try {
-    target.Vael = {
-      getBuiltInModule(name: string) {
-        if (name === "vael:crypto") return undefined;
-        return {
-          createHmac() {
-            throw new Error("synthetic node operation failure");
-          },
-        };
-      },
-    };
-    target.process = {
-      getBuiltinModule() {
-        processCalls++;
-        return undefined;
-      },
-    };
-    await assertRejects(hotp(new Uint8Array([7]), 0n), "CRYPTO_UNAVAILABLE");
-    assertEquals(processCalls, 0);
-  } finally {
-    if (previousVael === undefined) delete target.Vael;
-    else target.Vael = previousVael;
-    if (previousProcess === undefined) delete target.process;
-    else target.process = previousProcess;
-  }
-});
-
-Deno.test("Vael malformed Node builtin does not fall back to process", async () => {
-  const target = globalThis as unknown as { Vael?: unknown; process?: unknown };
-  const previousVael = target.Vael;
-  const previousProcess = target.process;
-  let processCalls = 0;
-  try {
-    target.Vael = {
-      getBuiltInModule(name: string) {
-        return name === "vael:crypto" ? undefined : {};
-      },
-    };
-    target.process = {
-      getBuiltinModule() {
-        processCalls++;
-        return undefined;
-      },
-    };
-    await assertRejects(hotp(new Uint8Array([7]), 0n), "CRYPTO_UNAVAILABLE");
-    assertEquals(processCalls, 0);
-  } finally {
-    if (previousVael === undefined) delete target.Vael;
-    else target.Vael = previousVael;
-    if (previousProcess === undefined) delete target.process;
-    else target.process = previousProcess;
-  }
-});
-
-Deno.test("Vael missing Node module without process retains WebCrypto path", async () => {
-  const target = globalThis as unknown as { Vael?: unknown; process?: unknown };
-  const previousVael = target.Vael;
-  const previousProcess = target.process;
-  try {
-    target.Vael = { getBuiltInModule: () => undefined };
-    delete target.process;
-    assertEquals(
-      await hotp(new TextEncoder().encode("12345678901234567890"), 0n),
-      "755224",
-    );
+    assertEquals(hotp(new TextEncoder().encode("12345678901234567890"), 0n), "755224");
+    assertEquals(verifyHotp("755224", new TextEncoder().encode("12345678901234567890"), 0n), true);
+    assertEquals(verifyTotp("287082", new TextEncoder().encode("12345678901234567890"), 59_000), true);
   } finally {
     if (previousVael === undefined) delete target.Vael;
     else target.Vael = previousVael;
@@ -454,14 +232,14 @@ Deno.test("Steam URI profile remains portable TOTP metadata and encoding", async
     "INVALID_URI",
   );
   assertEquals(
-    await totp(decodeOtpSecret(parsed.secret), 59_000, {
+    totp(decodeOtpSecret(parsed.secret), 59_000, {
       encoder: "steam",
       digits: 5,
-    }).then((value) => value.length),
+    }).length,
     5,
   );
-  await assertRejects(
-    hotp(decodeOtpSecret(parsed.secret), 1n, { digits: 5 }),
+  assertThrows(
+    () => hotp(decodeOtpSecret(parsed.secret), 1n, { digits: 5 }),
     "INVALID_INPUT",
   );
 });

@@ -1,3 +1,4 @@
+import { utf8Decode } from "./text.js";
 /** Error parsing an untrusted KDBX header. */
 export class KdbxHeaderError extends Error {
     code;
@@ -122,8 +123,8 @@ export { KeePassColor, KeePassTimestamp, KeePassUuid } from "./primitives.js";
 export { VariantDictionary } from "./variant_dictionary.js";
 export { KeePassError } from "./errors.js";
 export { DEFAULT_LIMITS, resolveLimits } from "./limits.js";
-export { ProtectedValue } from "./secrets.js";
-export { decodeOtpSecret, encodeOtpSecret, formatOtpUri, hotp, OtpError, parseOtpUri, totp, } from "./otp.js";
+export { ProtectedValue, SecretBytes, SecretString } from "./secrets.js";
+export { decodeOtpSecret, encodeOtpSecret, formatOtpUri, hotp, OtpError, parseOtpUri, totp, verifyHotp, verifyTotp, } from "./otp.js";
 export { exportSemanticXml, exportXml, importXml, parseSemanticDocument, parseSemanticXml, } from "./xml.js";
 export { openDatabase, saveDatabase, } from "./file/kdbx4.js";
 export { readLegacyDatabase, writeLegacyDatabase, } from "./file/legacy.js";
@@ -159,7 +160,7 @@ function readKdf(bytes) {
         offset = key.offset;
         let keyName;
         try {
-            keyName = new TextDecoder("utf-8", { fatal: true }).decode(key.value);
+            keyName = utf8Decode(key.value, true);
         }
         catch {
             throw new KdbxHeaderError("INVALID_UTF8", "KDF dictionary key is not valid UTF-8.");

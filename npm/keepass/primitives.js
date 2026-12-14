@@ -1,17 +1,18 @@
 import { invalidArgument, malformed } from "./errors.js";
-const textEncoder = new TextEncoder();
-const textDecoder = new TextDecoder("utf-8", { fatal: true });
+import { base64Decode, base64Encode, utf8Decode, utf8Encode } from "./text.js";
+/** Lazy codec facades: delegate to the runtime codec on each use, never constructed at module top level. */
+const textEncoder = {
+    encode: (input) => utf8Encode(input),
+};
+const textDecoder = {
+    decode: (input) => utf8Decode(input, true),
+};
 function bytesToBase64(bytes) {
-    let output = "";
-    for (const byte of bytes) {
-        output += String.fromCharCode(byte);
-    }
-    return btoa(output);
+    return base64Encode(bytes);
 }
 function base64ToBytes(value) {
     try {
-        const binary = atob(value);
-        return Uint8Array.from(binary, (character) => character.charCodeAt(0));
+        return base64Decode(value);
     }
     catch {
         throw malformed("invalid Base64 value");

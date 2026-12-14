@@ -87,3 +87,12 @@ export declare const OIDS: Readonly<{
     macAddress: "1.3.6.1.1.1.1.22";
     userPrincipalName: "1.3.6.1.4.1.311.20.2.3";
 }>;
+/** Post-quantum OIDs (single source; `PQ_OIDS` in `pq.ts` re-exports this). */
+export declare const PQ_OIDS: Readonly<{
+    mldsa44: "2.16.840.1.101.3.4.3.17";
+    mldsa65: "2.16.840.1.101.3.4.3.18";
+    mldsa87: "2.16.840.1.101.3.4.3.19";
+    mlkem512: "2.16.840.1.101.3.4.4.1";
+    mlkem768: "2.16.840.1.101.3.4.4.2";
+    mlkem1024: "2.16.840.1.101.3.4.4.3";
+}>;

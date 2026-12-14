@@ -88,7 +88,21 @@ async function iife(entry: string, name: string): Promise<string> {
   const result = await Bun.build({ entrypoints: [entry], outfile: dest, format: "iife", target: "browser", packages: "bundle", plugins: [workspacePlugin] });
   if (!result.success) throw Error(result.logs.map(x => x.message).join("\n"));
   const prelude = lane === "jerry" ? 'var console={log:print,error:print,warn:print,info:print};\n' : "";
-  await Bun.write(dest, prelude + await result.outputs[0]!.text());
+  let code = await result.outputs[0]!.text();
+  if (lane === "jerry") {
+    // ES2020 downlevel pass (parity with js-std jerryBundle): rewrites private
+    // fields/class fields that JerryScript's parser rejects. Best-effort: if
+    // typescript is unavailable the untranspiled bundle is used and the lane
+    // reports the precise syntax failure.
+    try {
+      const ts = await import("typescript");
+      code = ts.transpileModule(code, {
+        compilerOptions: { target: ts.ScriptTarget.ES2020, module: ts.ModuleKind.ESNext, removeComments: false },
+        fileName: `${name}.js`,
+      }).outputText;
+    } catch { /* keep untranspiled bundle */ }
+  }
+  await Bun.write(dest, prelude + code);
   // Promise completion is explicit; no top-level await is emitted into legacy hosts.
   return dest;
 }

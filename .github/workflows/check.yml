@@ -23,11 +23,11 @@ jobs:
           - lane: vaeljs
             packages: crypto,age,keepass,x509
           - lane: vaeljs-native
-            packages: crypto,age,x509
+            packages: crypto,age,keepass,x509
           - lane: vaeljs-lite
             packages: crypto,age,keepass,x509
           - lane: vaeljs-lite-native
-            packages: crypto,age,x509
+            packages: crypto,age,keepass,x509
     env:
       TEST_LANES: ${{ matrix.lane }}
       TEST_PACKAGES: ${{ matrix.packages }}

@@ -2,7 +2,7 @@ import { cancelled, malformed, resourceLimit, unsupported } from "../errors.js";
 import { readBoundedStream } from "../compression.js";
 import { DEFAULT_LIMITS } from "../limits.js";
 import { XmlNode } from "./ast.js";
-const decoder = new TextDecoder("utf-8", { fatal: true });
+import { utf8Decode } from "../text.js";
 const namePattern = /^[A-Za-z_][A-Za-z0-9_.-]*$/;
 const whitespacePattern = /^[ \t\r\n]*$/;
 export async function parseXmlStream(source, options = {}) {
@@ -18,7 +18,7 @@ export async function parseXmlStream(source, options = {}) {
     try {
         let text;
         try {
-            text = decoder.decode(bytes);
+            text = utf8Decode(bytes, true);
         }
         catch {
             throw malformed("XML is not valid UTF-8");
@@ -53,9 +53,6 @@ function parseXmlText(text, limits, options) {
         throw resourceLimit("XML exceeds the configured character limit");
     }
     validateXmlCharacters(text);
-    if (text.includes("<!DOCTYPE") || text.includes("<!ENTITY")) {
-        throw unsupportedXml("DTD and entity declarations are forbidden");
-    }
     const document = { root: undefined };
     const stack = [];
     let offset = 0;
@@ -89,6 +86,14 @@ function parseXmlText(text, limits, options) {
             }
             offset = end + 3;
             continue;
+        }
+        if (text.startsWith("<!", offset)) {
+            // Comments handled above; CDATA and any other markup declaration
+            // (DOCTYPE/ENTITY/etc.) are forbidden here, outside comment content.
+            if (text.startsWith("<![CDATA[", offset)) {
+                throw unsupportedXml("CDATA sections are not supported by the KDBX XML policy");
+            }
+            throw unsupportedXml("DTD and entity declarations are forbidden");
         }
         if (text.startsWith("<?", offset)) {
             const end = text.indexOf("?>", offset + 2);
@@ -276,8 +281,7 @@ function decodeEntities(value, maximum) {
             const code = entity[1] === "x" || entity[1] === "X"
                 ? Number.parseInt(entity.slice(2), 16)
                 : Number.parseInt(entity.slice(1), 10);
-            if (!Number.isSafeInteger(code) || code < 0 || code > 0x10ffff ||
-                (code >= 0xd800 && code <= 0xdfff)) {
+            if (!Number.isSafeInteger(code) || !isXmlChar(code)) {
                 throw malformed("invalid XML numeric character reference");
             }
             output += String.fromCodePoint(code);
@@ -291,6 +295,12 @@ function decodeEntities(value, maximum) {
         }
     }
     return output;
+}
+function isXmlChar(code) {
+    return code === 0x9 || code === 0xa || code === 0xd ||
+        (code >= 0x20 && code <= 0xd7ff) ||
+        (code >= 0xe000 && code <= 0xfffd) ||
+        (code >= 0x10000 && code <= 0x10ffff);
 }
 function validateXmlCharacters(text) {
     for (const character of text) {

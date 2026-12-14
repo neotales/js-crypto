@@ -1,11 +1,13 @@
+import { CryptoError } from "./errors.ts";
+export type { CryptoErrorCode } from "./errors.ts";
 /** A deliberately non-specific error for malformed, unsupported, or unauthenticated envelopes. */
-export declare class DotNetEnvelopeError extends Error {
-    readonly code = "DOTNET_ENVELOPE_INVALID";
+export declare class DotNetEnvelopeError extends CryptoError {
+    readonly code: "DOTNET_ENVELOPE_INVALID";
     constructor();
 }
 /** A Web Crypto backend or operational failure, distinct from rejected envelope data. */
-export declare class DotNetEnvelopeBackendError extends Error {
-    readonly code = "DOTNET_ENVELOPE_BACKEND";
+export declare class DotNetEnvelopeBackendError extends CryptoError {
+    readonly code: "DOTNET_ENVELOPE_BACKEND";
     constructor();
 }
 /**
@@ -28,6 +30,9 @@ export declare function decryptDotNetAesGcm(password: Uint8Array, envelope: Uint
  * metadata, then ciphertext. Salt/IV are generated with Web Crypto per call.
  * Password is raw bytes (UTF-8 encode .NET strings); metadata is copied. Metadata
  * is limited to 1 MiB and envelope input/output to 64 MiB. Compatibility profile only.
+ * Security note: the single PBKDF2 key shared by AES-CBC and HMAC-SHA-256
+ * matches the .NET wire format exactly (see deriveCbcKeys); it is retained
+ * for interoperability, not as a recommendation for new formats.
  */
 export declare function encryptDotNetAes256CbcHmac(password: Uint8Array, plaintext: Uint8Array, metadata?: Uint8Array): Promise<Uint8Array>;
 /**

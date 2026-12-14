@@ -37,6 +37,7 @@ export class InnerRandomStream {
         this.disposed = true;
         this.cipher.dispose();
     }
+    [Symbol.dispose]() { this.dispose(); }
 }
 export function createInnerStream(id, key) {
     if (id !== 2 && id !== 3) {

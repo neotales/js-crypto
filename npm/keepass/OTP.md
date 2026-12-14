@@ -9,8 +9,8 @@ short-lived authenticators, not encryption keys.
 import { hotp, totp } from "./otp.ts";
 
 const secret = new TextEncoder().encode("synthetic test key");
-const codeAtCounter = await hotp(secret, 42n);
-const codeAtTime = await totp(secret, 1_700_000_000_000);
+const codeAtCounter = hotp(secret, 42n);
+const codeAtTime = totp(secret, 1_700_000_000_000);
 console.log(codeAtCounter, codeAtTime);
 ```
 
@@ -21,24 +21,16 @@ never read from a system clock. HOTP counters are `bigint` values in the
 unsigned 64-bit range. TOTP also supports the portable Steam Guard five-letter
 alphabet via `{ encoder: "steam" }`.
 
-Under Vael, HMAC uses `vael:crypto.hmacAsync` first when available. If the
-native module or method is absent, the library checks
-`Vael.getBuiltInModule("node:crypto")`. Only when that lookup returns
-`undefined` may it check `process.getBuiltinModule("node:crypto")`; profiles
-without `process` simply have no process fallback. VaelJS and VaelJS Lite
-alpha.16 passed synthetic HOTP SHA1, SHA256, and SHA512 RFC vectors in both
-compatibility and native profiles. This is a narrow observation, not a general
-claim of Vael crypto support.
-
-The native profiles do not provide `URL` / `URLSearchParams`; consequently
-the KeePass runtime smoke suite's OTP URI formatting case fails there with
-`OTP URI fields are invalid`. That failure is separate from HMAC and code
-generation. The compatibility profiles pass the complete KeePass suite.
-An independent public-package consumer also passed four synthetic RFC HOTP /
-TOTP vectors in all four VaelJS alpha.16 profiles. No real credentials are
-used. In other runtimes, the existing WebCrypto path remains. An operation
-failure in any selected backend is reported as `OtpError`
-(`CRYPTO_UNAVAILABLE`) and is never retried.
+HOTP/TOTP are synchronous and compute HMAC through `@neotales/crypto`
+(`hmacSha1`/`hmacSha256`/`hmacSha512`, pure-JS `@noble/hashes`) on every
+runtime. There is no WebCrypto, Node, or `Vael.getBuiltInModule` probing, and
+no capability-denial fallback: a denied builtin can never be bypassed through
+`process.getBuiltinModule`. `verifyHotp(code, secret, counter, options?)` and
+`verifyTotp(code, secret, timeMs, options?)` verify codes with a bounded
+lookahead/window. `parseOtpUri`/`formatOtpUri` use a strict pure-JS
+`otpauth://` parser/formatter (no `URL`/`URLSearchParams`), so the module works
+identically on VaelJS native profiles, QuickJS, and other engines without
+those globals.
 
 `encodeOtpSecret` and `decodeOtpSecret` implement case-insensitive RFC 4648
 Base32 conversion with optional exact padding and ASCII whitespace. URI labels

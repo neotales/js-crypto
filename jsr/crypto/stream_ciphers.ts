@@ -3,22 +3,27 @@
  * Stream ciphers are unauthenticated: use the AEAD API for new encryption formats.
  */
 import type { Bytes } from "./utils.ts";
+import { assertAttachedBytes } from "./utils.ts";
+import { CryptoError } from "./errors.ts";
+import { asciiBytes } from "./text.ts";
 import { chacha20poly1305 } from "@noble/ciphers/chacha.js";
 
 const rotl = (value: number, count: number): number =>
   (value << count | value >>> (32 - count)) >>> 0;
-const read32 = (bytes: Bytes, offset: number): number =>
+const read32 = (bytes: Uint8Array, offset: number): number =>
   (bytes[offset] | bytes[offset + 1] << 8 | bytes[offset + 2] << 16 | bytes[offset + 3] << 24) >>> 0;
-const write32 = (bytes: Bytes, offset: number, value: number): void => {
+const write32 = (bytes: Uint8Array, offset: number, value: number): void => {
   bytes[offset] = value;
   bytes[offset + 1] = value >>> 8;
   bytes[offset + 2] = value >>> 16;
   bytes[offset + 3] = value >>> 24;
 };
-function length(value: Bytes, size: number, name: string): void {
+function length(value: Uint8Array, size: number, name: string): void {
   if (value.length !== size) throw new RangeError(`${name} must be ${size} bytes.`);
 }
-function concat(...parts: Bytes[]): Bytes {
+const SIGMA32 = asciiBytes("expand 32-byte k");
+const SIGMA16 = asciiBytes("expand 16-byte k");
+function concat(...parts: Uint8Array[]): Uint8Array {
   const output = new Uint8Array(parts.reduce((sum, part) => sum + part.length, 0));
   let offset = 0;
   for (const part of parts) {
@@ -28,13 +33,13 @@ function concat(...parts: Bytes[]): Bytes {
   return output;
 }
 
-function chachaBlock(key: Bytes, nonce: Bytes, counter: number): Bytes {
+function chachaBlock(key: Uint8Array, nonce: Uint8Array, counter: number): Bytes {
   length(key, 32, "ChaCha20 key");
   length(nonce, 12, "ChaCha20 nonce");
   if (!Number.isInteger(counter) || counter < 0 || counter > 0xffffffff) {
     throw new RangeError("ChaCha20 block counter is out of range.");
   }
-  const constants = new TextEncoder().encode("expand 32-byte k");
+  const constants = SIGMA32;
   const initial = new Uint32Array(16);
   for (let i = 0; i < 4; i++) initial[i] = read32(constants, i * 4);
   for (let i = 0; i < 8; i++) initial[i + 4] = read32(key, i * 4);
@@ -53,6 +58,7 @@ function chachaBlock(key: Bytes, nonce: Bytes, counter: number): Bytes {
   }
   const result = new Uint8Array(64);
   for (let i = 0; i < 16; i++) write32(result, i * 4, (state[i] + initial[i]) >>> 0);
+  state.fill(0); initial.fill(0);
   return result;
 }
 
@@ -63,7 +69,8 @@ function chachaBlock(key: Bytes, nonce: Bytes, counter: number): Bytes {
  * must fit through block 0xffffffff, inclusive. This allocates an output as large
  * as `input`; callers must keep it within the runtime's typed-array allocation limit.
  */
-export function chacha20(key: Bytes, nonce: Bytes, input: Bytes, counter = 0): Bytes {
+export function chacha20(key: Uint8Array, nonce: Uint8Array, input: Uint8Array, counter = 0): Bytes {
+  assertAttachedBytes(key); assertAttachedBytes(nonce); assertAttachedBytes(input);
   length(key, 32, "ChaCha20 key");
   length(nonce, 12, "ChaCha20 nonce");
   if (!Number.isInteger(counter) || counter < 0 || counter > 0xffffffff) {
@@ -86,11 +93,12 @@ export function chacha20(key: Bytes, nonce: Bytes, input: Bytes, counter = 0): B
  * through `Number.MAX_SAFE_INTEGER`, so higher counters are not supported. The call
  * allocates an output as large as `input`; callers must keep it within runtime limits.
  */
-export function salsa20(key: Bytes, nonce: Bytes, input: Bytes, counter = 0): Bytes {
+export function salsa20(key: Uint8Array, nonce: Uint8Array, input: Uint8Array, counter = 0): Bytes {
+  assertAttachedBytes(key); assertAttachedBytes(nonce); assertAttachedBytes(input);
   if (key.length !== 16 && key.length !== 32) throw new RangeError("Salsa20 key must be 16 or 32 bytes.");
   length(nonce, 8, "Salsa20 nonce");
   if (!Number.isSafeInteger(counter) || counter < 0) throw new RangeError("Salsa20 counter is invalid.");
-  const sigma = new TextEncoder().encode(key.length === 32 ? "expand 32-byte k" : "expand 16-byte k");
+  const sigma = key.length === 32 ? SIGMA32 : SIGMA16;
   const output = new Uint8Array(input.length);
   for (let offset = 0; offset < input.length; offset += 64) {
     const blockCounter = counter + offset / 64;
@@ -116,6 +124,7 @@ export function salsa20(key: Bytes, nonce: Bytes, input: Bytes, counter = 0): By
       const word = i >>> 2;
       output[offset + i] = input[offset + i] ^ ((s[word] + initial[word]) >>> (8 * (i & 3)) & 255);
     }
+    s.fill(0); initial.fill(0);
   }
   return output;
 }
@@ -132,7 +141,8 @@ export function salsa20(key: Bytes, nonce: Bytes, input: Bytes, counter = 0): By
  * `RangeError`; other backend validation failures propagate. JavaScript
  * execution is not guaranteed constant-time.
  */
-export function chacha20Poly1305Encrypt(key: Bytes, nonce: Bytes, plaintext: Bytes, aad: Bytes = new Uint8Array()): Bytes {
+export function chacha20Poly1305Encrypt(key: Uint8Array, nonce: Uint8Array, plaintext: Uint8Array, aad: Uint8Array = new Uint8Array()): Bytes {
+  assertAttachedBytes(key); assertAttachedBytes(nonce); assertAttachedBytes(plaintext); assertAttachedBytes(aad);
   length(key, 32, "ChaCha20-Poly1305 key"); length(nonce, 12, "ChaCha20-Poly1305 nonce");
   // Noble consumes these borrowed views synchronously and allocates its own output.
   return chacha20poly1305(key, nonce, aad).encrypt(plaintext);
@@ -150,7 +160,8 @@ export function chacha20Poly1305Encrypt(key: Bytes, nonce: Bytes, plaintext: Byt
  * Other backend validation failures propagate. JavaScript execution is not
  * guaranteed constant-time.
  */
-export function chacha20Poly1305Decrypt(key: Bytes, nonce: Bytes, input: Bytes, aad: Bytes = new Uint8Array()): Bytes {
+export function chacha20Poly1305Decrypt(key: Uint8Array, nonce: Uint8Array, input: Uint8Array, aad: Uint8Array = new Uint8Array()): Bytes {
+  assertAttachedBytes(key); assertAttachedBytes(nonce); assertAttachedBytes(input); assertAttachedBytes(aad);
   length(key, 32, "ChaCha20-Poly1305 key"); length(nonce, 12, "ChaCha20-Poly1305 nonce");
   if (input.length < 16) throw new RangeError("ChaCha20-Poly1305 input is truncated.");
   try {
@@ -158,7 +169,7 @@ export function chacha20Poly1305Decrypt(key: Bytes, nonce: Bytes, input: Bytes, 
   } catch (error) {
     // Noble 2.5.0's ChaCha20-Poly1305 tag comparison throws exactly this error.
     if (error instanceof Error && error.message === "invalid tag") {
-      throw new Error("ChaCha20-Poly1305 authentication failed.", { cause: error });
+      throw new CryptoError("CRYPTO_AUTH", "ChaCha20-Poly1305 authentication failed.", { cause: error });
     }
     throw error;
   }

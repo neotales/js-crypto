@@ -3,6 +3,9 @@ import { hkdf } from "@noble/hashes/hkdf.js";
 import { sha256 } from "@noble/hashes/sha2.js";
 import { Decrypter } from "age-encryption";
 import type { AgePayloadSource, AgeSeekLimits, AgeSeekReader } from "./mod.ts";
+import { AgeError } from "./errors.ts";
+import { asciiBytes, utf8Decode } from "./text.ts";
+const PAYLOAD_LABEL = asciiBytes("payload");
 
 const STREAM_CHUNK_SIZE = 64 * 1024;
 const STREAM_TAG_SIZE = 16;
@@ -40,7 +43,7 @@ function resolveSeekLimits(limits: AgeSeekLimits): ResolvedSeekLimits {
     !Number.isSafeInteger(resolved.maxOutputBytes) ||
     resolved.maxOutputBytes < 0
   ) {
-    throw new RangeError("invalid age seek limits");
+    throw new AgeError("AGE_LIMIT", "invalid age seek limits");
   }
   return resolved;
 }
@@ -74,16 +77,16 @@ export async function createAgeSeekReaderInternal(
 ): Promise<AgeSeekReader> {
   const resolved = resolveSeekLimits(limits);
   if (!(header instanceof Uint8Array)) {
-    throw new TypeError("detached age header must be a Uint8Array");
+    throw new AgeError("AGE_FORMAT", "detached age header must be a Uint8Array");
   }
   if (
     source === null || typeof source !== "object" ||
     typeof source.readAt !== "function"
   ) {
-    throw new TypeError("age payload source must provide readAt");
+    throw new AgeError("AGE_INVALID_INPUT", "age payload source must provide readAt");
   }
   if (typeof identity !== "string") {
-    throw new TypeError("age identity must be a string");
+    throw new AgeError("AGE_INVALID_INPUT", "age identity must be a string");
   }
   const sourceSize = source.size;
   if (
@@ -91,16 +94,17 @@ export async function createAgeSeekReaderInternal(
     sourceSize < STREAM_NONCE_SIZE + STREAM_TAG_SIZE ||
     sourceSize > resolved.maxCiphertextBytes
   ) {
-    throw new RangeError("invalid or oversized age payload");
+    throw new AgeError("AGE_LIMIT", "invalid or oversized age payload");
   }
   if (
     header.length === 0 || header.length > resolved.maxHeaderBytes ||
     header[header.length - 1] !== 10
   ) {
-    throw new RangeError("invalid or oversized detached age header");
+    throw new AgeError("AGE_LIMIT", "invalid or oversized detached age header");
   }
   const ownedHeader = Uint8Array.from(header);
-  const headerText = new TextDecoder("utf-8", { fatal: true }).decode(ownedHeader);
+  let headerText: string;
+  try { headerText = utf8Decode(ownedHeader, true); } catch (cause) { ownedHeader.fill(0); throw new AgeError("AGE_FORMAT", "detached age header is not valid UTF-8", cause); }
   const macLineStart = headerText.indexOf("\n--- ");
   if (
     !headerText.startsWith("age-encryption.org/v1\n") ||
@@ -109,13 +113,16 @@ export async function createAgeSeekReaderInternal(
       headerText.length - 1 ||
     headerText.indexOf("\n--- ", macLineStart + 1) >= 0
   ) {
-    throw new Error("detached age header must end at its MAC line");
+    ownedHeader.fill(0); throw new AgeError("AGE_FORMAT", "detached age header must end at its MAC line");
   }
   const decrypter = new Decrypter();
   decrypter.addIdentity(identity);
   // Upstream parses the complete textual header, unwraps its file key, and
   // verifies the header HMAC before returning the key.
-  const fileKey = await decrypter.decryptHeader(ownedHeader);
+  let fileKey: Awaited<ReturnType<typeof decrypter.decryptHeader>>;
+  try { fileKey = await decrypter.decryptHeader(ownedHeader); }
+  catch (cause) { throw new AgeError("AGE_AUTH", "detached age header authentication failed", cause); }
+  finally { ownedHeader.fill(0); }
   let nonce: Uint8Array<ArrayBufferLike> = new Uint8Array();
   let payloadKey: Uint8Array;
   try {
@@ -124,7 +131,7 @@ export async function createAgeSeekReaderInternal(
       sha256,
       fileKey,
       nonce,
-      new TextEncoder().encode("payload"),
+      PAYLOAD_LABEL,
       32,
     );
   } finally {
@@ -135,17 +142,17 @@ export async function createAgeSeekReaderInternal(
   const encryptedSize = sourceSize - STREAM_NONCE_SIZE;
   if (encryptedSize < STREAM_TAG_SIZE) {
     payloadKey.fill(0);
-    throw new Error("truncated age STREAM payload");
+    throw new AgeError("AGE_FORMAT", "truncated age STREAM payload");
   }
   const chunkCount = Math.ceil(encryptedSize / ENCRYPTED_CHUNK_SIZE);
   if (!Number.isSafeInteger(chunkCount) || chunkCount < 1) {
     payloadKey.fill(0);
-    throw new RangeError("age payload has too many STREAM chunks");
+    throw new AgeError("AGE_LIMIT", "age payload has too many STREAM chunks");
   }
   const lastChunkSize = encryptedSize - (chunkCount - 1) * ENCRYPTED_CHUNK_SIZE;
   if (lastChunkSize < STREAM_TAG_SIZE || lastChunkSize > ENCRYPTED_CHUNK_SIZE) {
     payloadKey.fill(0);
-    throw new Error("invalid age STREAM payload length");
+    throw new AgeError("AGE_FORMAT", "invalid age STREAM payload length");
   }
   const plaintextSize = encryptedSize - chunkCount * STREAM_TAG_SIZE;
   const lastIndex = chunkCount - 1;
@@ -155,7 +162,7 @@ export async function createAgeSeekReaderInternal(
   const abortController = new AbortController();
 
   function assertOpen(): void {
-    if (disposed) throw new Error("age seek reader has been disposed");
+    if (disposed) throw new AgeError("AGE_CLOSED", "age seek reader has been disposed");
   }
 
   async function readChunk(index: number): Promise<Uint8Array> {
@@ -185,7 +192,7 @@ export async function createAgeSeekReaderInternal(
     const expectedLength = chunkLength - STREAM_TAG_SIZE;
     if (plaintext.length !== expectedLength) {
       plaintext.fill(0);
-      throw new Error("age STREAM chunk length is invalid");
+      throw new AgeError("AGE_AUTH", "age STREAM chunk length is invalid");
     }
     cachedPlaintext.fill(0);
     cachedPlaintext = plaintext;
@@ -203,6 +210,15 @@ export async function createAgeSeekReaderInternal(
     throw error;
   }
 
+  const disposeReader = (): void => {
+    if (disposed) return;
+    disposed = true;
+    abortController.abort();
+    payloadKey.fill(0);
+    cachedPlaintext.fill(0);
+    cachedPlaintext = new Uint8Array();
+    cachedIndex = -1;
+  };
   return {
     plaintextSize,
     async readAt(offset: number, length: number): Promise<Uint8Array> {
@@ -255,15 +271,8 @@ export async function createAgeSeekReaderInternal(
         }
       }
     },
-    dispose(): void {
-      if (disposed) return;
-      disposed = true;
-      abortController.abort();
-      payloadKey.fill(0);
-      cachedPlaintext.fill(0);
-      cachedPlaintext = new Uint8Array();
-      cachedIndex = -1;
-    },
+    [Symbol.dispose]: disposeReader,
+    dispose: disposeReader,
   };
 }
 
@@ -280,10 +289,10 @@ export async function openSeekableAgeInternal(
     source === null || typeof source !== "object" ||
     typeof source.readAt !== "function"
   ) {
-    throw new TypeError("age file source must provide readAt");
+    throw new AgeError("AGE_INVALID_INPUT", "age file source must provide readAt");
   }
   if (typeof identity !== "string") {
-    throw new TypeError("age identity must be a string");
+    throw new AgeError("AGE_INVALID_INPUT", "age identity must be a string");
   }
   const sourceSize = source.size;
   const maximumFileSize = resolved.maxHeaderBytes +
@@ -294,7 +303,7 @@ export async function openSeekableAgeInternal(
     sourceSize < STREAM_NONCE_SIZE + STREAM_TAG_SIZE ||
     sourceSize > maximumFileSize
   ) {
-    throw new RangeError("invalid or oversized age file source");
+    throw new AgeError("AGE_LIMIT", "invalid or oversized age file source");
   }
 
   const requestLimit = Math.min(
@@ -329,7 +338,7 @@ export async function openSeekableAgeInternal(
     const part = await source.readAt(position, count);
     if (!(part instanceof Uint8Array) || part.length !== count) {
       ownedHeader.fill(0);
-      throw new Error("age file source returned an incomplete header read");
+      throw new AgeError("AGE_FORMAT", "age file source returned an incomplete header read");
     }
     ownedHeader.set(part, position);
     for (let index = 0; index < part.length; index++) {
@@ -354,7 +363,7 @@ export async function openSeekableAgeInternal(
   }
   if (headerEnd < 0) {
     ownedHeader.fill(0);
-    throw new RangeError("age header is truncated or exceeds maxHeaderBytes");
+    throw new AgeError("AGE_LIMIT", "age header is truncated or exceeds maxHeaderBytes");
   }
 
   const header = ownedHeader.slice(0, headerEnd);
@@ -363,7 +372,7 @@ export async function openSeekableAgeInternal(
   const payloadSize = sourceSize - header.length;
   if (payloadSize > resolved.maxCiphertextBytes) {
     header.fill(0);
-    throw new RangeError("age payload exceeds maxCiphertextBytes");
+    throw new AgeError("AGE_LIMIT", "age payload exceeds maxCiphertextBytes");
   }
   const payloadOffset = header.length;
   const payloadSource: AgePayloadSource = {
@@ -374,7 +383,7 @@ export async function openSeekableAgeInternal(
         !Number.isSafeInteger(length) || length < 0 ||
         offset + length > payloadSize
       ) {
-        return Promise.reject(new RangeError("age payload range is out of bounds"));
+        return Promise.reject(new AgeError("AGE_LIMIT", "age payload range is out of bounds"));
       }
       return source.readAt(payloadOffset + offset, length, signal);
     },
@@ -399,7 +408,7 @@ function makeStreamNonce(index: number, final: boolean): Uint8Array {
     nonce[i] = remaining % 256;
     remaining = Math.floor(remaining / 256);
   }
-  if (remaining !== 0) throw new RangeError("age STREAM chunk index overflow");
+  if (remaining !== 0) throw new AgeError("AGE_LIMIT", "age STREAM chunk index overflow");
   if (final) nonce[11] = 1;
   return nonce;
 }
@@ -415,17 +424,17 @@ async function exactRead(
   for (let position = 0; position < length;) {
     if (signal?.aborted) {
       result.fill(0);
-      throw new Error("age seek reader has been disposed");
+      throw new AgeError("AGE_CLOSED", "age seek reader has been disposed");
     }
     const count = Math.min(maxReadBytes, length - position);
     const part = await source.readAt(offset + position, count, signal);
     if (signal?.aborted) {
       result.fill(0);
-      throw new Error("age seek reader has been disposed");
+      throw new AgeError("AGE_CLOSED", "age seek reader has been disposed");
     }
     if (!(part instanceof Uint8Array) || part.length !== count) {
       result.fill(0);
-      throw new Error("age payload source returned an incomplete read");
+      throw new AgeError("AGE_FORMAT", "age payload source returned an incomplete read");
     }
     result.set(part, position);
     position += count;

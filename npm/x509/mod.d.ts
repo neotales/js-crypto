@@ -1,4 +1,7 @@
 import "reflect-metadata";
+export { X509Error, PemError } from "./errors.ts";
+export type { X509ErrorCode } from "./errors.ts";
+export { OIDS } from "./oids.ts";
 import { KeyUsageFlags, Pkcs10CertificateRequest, X509Certificate } from "@peculiar/x509";
 export { parsePqCertificate, PQ_OIDS, verifyPqCertificateSignature } from "./pq.ts";
 export type { MlDsaName, MlKemName, ParsedPqCertificate } from "./pq.ts";
@@ -67,12 +70,11 @@ export interface CertificateOptions extends CertificateRequestOptions {
     isCertificateAuthority?: boolean;
     /** Maximum subordinate CAs, only for an intermediate CA. */
     pathLength?: number;
+    /** Issuance time; defaults to the current time and must lie within issuer validity. */
+    now?: Date;
 }
 /** Options for a certificate authority certificate. */
-export interface CertificateAuthorityOptions extends CertificateOptions {
-    /** Maximum number of subordinate CA certificates. */
-    pathLength?: number;
-}
+export type CertificateAuthorityOptions = Omit<CertificateOptions, "isCertificateAuthority" | "publicKey">;
 /** Creates an ephemeral keypair whose private key is nonextractable. */
 export declare function generateSyntheticKeyPair(options?: SyntheticKeyOptions): Promise<CryptoKeyPair>;
 /** Creates a self-signed CA certificate using an ephemeral nonextractable key. */
@@ -93,7 +95,7 @@ export declare function createCertificateRequest(options: CertificateRequestOpti
 /** Checks the CSR's proof-of-possession signature; does not validate identity or trust. */
 export declare function verifyCertificateRequest(request: Pkcs10CertificateRequest): Promise<boolean>;
 /** Issues from a verified CSR public key using an option snapshot; subject and extensions come only from caller options. */
-export declare function issueCertificateFromRequest(issuer: X509Certificate, issuerPrivateKey: CryptoKey, request: Pkcs10CertificateRequest, options: Omit<CertificateOptions, "publicKey">): Promise<{
+export declare function issueCertificateFromRequest(issuer: X509Certificate, issuerPrivateKey: CryptoKey, request: Pkcs10CertificateRequest, options: Omit<CertificateOptions, "publicKey" | "algorithm">): Promise<{
     certificate: X509Certificate;
 }>;
 /** Verifies only a certificate's signature against the supplied issuer certificate. */

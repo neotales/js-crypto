@@ -1,3 +1,4 @@
+/** Lazy codec facades: delegate to the runtime codec on each use, never constructed at module top level. */
 declare const textEncoder: TextEncoder;
 declare const textDecoder: TextDecoder;
 declare function bytesToBase64(bytes: Uint8Array): string;

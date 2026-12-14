@@ -2,7 +2,10 @@ import { cbc, ecb } from "@noble/ciphers/aes.js";
 import { argon2d as nobleArgon2d, argon2dAsync as nobleArgon2dAsync, argon2id as nobleArgon2id, argon2idAsync as nobleArgon2idAsync, } from "@noble/hashes/argon2.js";
 import { hmac } from "@noble/hashes/hmac.js";
 import { sha1 } from "@noble/hashes/legacy.js";
-import { sha256, sha512 } from "@noble/hashes/sha2.js";
+import { sha256 as nobleSha256, sha512 as nobleSha512 } from "@noble/hashes/sha2.js";
+import { assertAttachedBytes } from "./utils.js";
+import { CryptoError } from "./errors.js";
+import { utf8Encode } from "./text.js";
 import { chacha20, salsa20 } from "./stream_ciphers.js";
 /** Clear byte buffers owned by the caller. */
 export function wipeBytes(...values) {
@@ -11,23 +14,35 @@ export function wipeBytes(...values) {
 }
 /** Return SHA-256 of `data` without modifying it. */
 export function sha256Sync(data) {
-    return sha256(data);
+    assertAttachedBytes(data);
+    return nobleSha256(data);
 }
+/** Synchronous SHA-256 (preferred unsuffixed name). */
+export const sha256 = sha256Sync;
 /** Return SHA-512 of `data` without modifying it. */
 export function sha512Sync(data) {
-    return sha512(data);
+    assertAttachedBytes(data);
+    return nobleSha512(data);
 }
+/** Synchronous SHA-512 (preferred unsuffixed name). */
+export const sha512 = sha512Sync;
 /** Return HMAC-SHA-1 of `data`. */
 export function hmacSha1(key, data) {
+    assertAttachedBytes(key);
+    assertAttachedBytes(data);
     return hmac(sha1, key, data);
 }
 /** Return HMAC-SHA-256 of `data`. */
 export function hmacSha256(key, data) {
-    return hmac(sha256, key, data);
+    assertAttachedBytes(key);
+    assertAttachedBytes(data);
+    return hmac(nobleSha256, key, data);
 }
 /** Return HMAC-SHA-512 of `data`. */
 export function hmacSha512(key, data) {
-    return hmac(sha512, key, data);
+    assertAttachedBytes(key);
+    assertAttachedBytes(data);
+    return hmac(nobleSha512, key, data);
 }
 /** Synchronous HMAC-SHA-256 compatibility alias. */
 export const hmacSha256Sync = hmacSha256;
@@ -56,7 +71,7 @@ export async function aesKdf(key, seed, rounds) {
                 await new Promise((resolve) => setTimeout(resolve, 0));
             }
         }
-        return sha256(transformed);
+        return nobleSha256(transformed);
     }
     finally {
         wipeBytes(transformed);
@@ -68,9 +83,14 @@ export async function aesKdf(key, seed, rounds) {
  */
 export function argon2(password, salt, options = {}) {
     const prepared = prepareArgon2(password, salt, options);
-    return prepared.variant === "argon2d"
-        ? nobleArgon2d(prepared.password, prepared.salt, prepared.options)
-        : nobleArgon2id(prepared.password, prepared.salt, prepared.options);
+    try {
+        return prepared.variant === "argon2d"
+            ? nobleArgon2d(prepared.password, prepared.salt, prepared.options)
+            : nobleArgon2id(prepared.password, prepared.salt, prepared.options);
+    }
+    finally {
+        wipeBytes(prepared.password, prepared.salt);
+    }
 }
 /**
  * Derive a KeePass Argon2d/Argon2id key while periodically yielding to the
@@ -81,9 +101,14 @@ export function argon2(password, salt, options = {}) {
 export async function argon2Async(password, salt, options = {}) {
     const prepared = prepareArgon2(password, salt, options);
     const asyncOptions = { ...prepared.options, asyncTick: 10 };
-    return prepared.variant === "argon2d"
-        ? await nobleArgon2dAsync(prepared.password, prepared.salt, asyncOptions)
-        : await nobleArgon2idAsync(prepared.password, prepared.salt, asyncOptions);
+    try {
+        return prepared.variant === "argon2d"
+            ? await nobleArgon2dAsync(prepared.password, prepared.salt, asyncOptions)
+            : await nobleArgon2idAsync(prepared.password, prepared.salt, asyncOptions);
+    }
+    finally {
+        wipeBytes(prepared.password, prepared.salt);
+    }
 }
 function prepareArgon2(password, salt, options) {
     const iterations = options.iterations ?? 3;
@@ -113,7 +138,7 @@ function prepareArgon2(password, salt, options) {
     return {
         variant,
         password: typeof password === "string"
-            ? new TextEncoder().encode(password)
+            ? utf8Encode(password)
             : Uint8Array.from(password),
         salt: Uint8Array.from(salt),
         options: {
@@ -134,10 +159,16 @@ function prepareArgon2(password, salt, options) {
 }
 /** Encrypt AES-CBC using PKCS#7 padding; CBC is unauthenticated. */
 export async function aesCbcEncrypt(key, iv, plaintext) {
+    assertAttachedBytes(key);
+    assertAttachedBytes(iv);
+    assertAttachedBytes(plaintext);
     return cbc(key, iv).encrypt(plaintext);
 }
 /** Decrypt AES-CBC with PKCS#7 padding; callers must authenticate ciphertext separately. */
 export async function aesCbcDecrypt(key, iv, ciphertext) {
+    assertAttachedBytes(key);
+    assertAttachedBytes(iv);
+    assertAttachedBytes(ciphertext);
     return cbc(key, iv).decrypt(ciphertext);
 }
 /** Stateful ChaCha20 stream interface for KeePass protected values. */
@@ -148,6 +179,8 @@ export class ChaCha20StreamCipher {
     nonce;
     /** Create a protected-value stream with a 32-byte key and 12-byte nonce. */
     constructor(key, nonce) {
+        assertAttachedBytes(key);
+        assertAttachedBytes(nonce);
         if (key.length !== 32 || nonce.length !== 12) {
             throw new RangeError("ChaCha20 requires a 32-byte key and 12-byte nonce");
         }
@@ -157,14 +190,31 @@ export class ChaCha20StreamCipher {
     /** XOR the next keystream bytes into `data`; mutates the supplied buffer. */
     transform(data) {
         if (this.disposed)
-            throw new Error("ChaCha20 stream is disposed");
-        const withinBlock = this.offset % 64;
-        const stream = chacha20(this.key, this.nonce, new Uint8Array(data.length + withinBlock), Math.floor(this.offset / 64));
-        for (let i = 0; i < data.length; i++)
-            data[i] ^= stream[i + withinBlock];
-        this.offset += data.length;
-        wipeBytes(stream);
+            throw new CryptoError("CRYPTO_CLOSED", "ChaCha20 stream is disposed");
+        assertAttachedBytes(data);
+        let done = 0;
+        while (done < data.length) {
+            const withinBlock = this.offset % 64;
+            const take = Math.min(64 - withinBlock, data.length - done);
+            const scratch = new Uint8Array(withinBlock + take);
+            try {
+                const stream = chacha20(this.key, this.nonce, scratch, Math.floor(this.offset / 64));
+                try {
+                    for (let i = 0; i < take; i++)
+                        data[done + i] ^= stream[withinBlock + i];
+                }
+                finally {
+                    wipeBytes(stream);
+                }
+            }
+            finally {
+                wipeBytes(scratch);
+            }
+            this.offset += take;
+            done += take;
+        }
     }
+    [Symbol.dispose]() { this.dispose(); }
     /** Wipe the owned key and nonce. */
     dispose() {
         this.disposed = true;
@@ -179,6 +229,8 @@ export class Salsa20StreamCipher {
     nonce;
     /** Create a protected-value stream with a 16/32-byte key and 8-byte nonce. */
     constructor(key, nonce) {
+        assertAttachedBytes(key);
+        assertAttachedBytes(nonce);
         if ((key.length !== 16 && key.length !== 32) || nonce.length !== 8) {
             throw new RangeError("Salsa20 requires a 16/32-byte key and 8-byte nonce");
         }
@@ -188,14 +240,31 @@ export class Salsa20StreamCipher {
     /** XOR the next keystream bytes into `data`; mutates the supplied buffer. */
     transform(data) {
         if (this.disposed)
-            throw new Error("Salsa20 stream is disposed");
-        const withinBlock = this.offset % 64;
-        const stream = salsa20(this.key, this.nonce, new Uint8Array(data.length + withinBlock), Math.floor(this.offset / 64));
-        for (let i = 0; i < data.length; i++)
-            data[i] ^= stream[i + withinBlock];
-        this.offset += data.length;
-        wipeBytes(stream);
+            throw new CryptoError("CRYPTO_CLOSED", "Salsa20 stream is disposed");
+        assertAttachedBytes(data);
+        let done = 0;
+        while (done < data.length) {
+            const withinBlock = this.offset % 64;
+            const take = Math.min(64 - withinBlock, data.length - done);
+            const scratch = new Uint8Array(withinBlock + take);
+            try {
+                const stream = salsa20(this.key, this.nonce, scratch, Math.floor(this.offset / 64));
+                try {
+                    for (let i = 0; i < take; i++)
+                        data[done + i] ^= stream[withinBlock + i];
+                }
+                finally {
+                    wipeBytes(stream);
+                }
+            }
+            finally {
+                wipeBytes(scratch);
+            }
+            this.offset += take;
+            done += take;
+        }
     }
+    [Symbol.dispose]() { this.dispose(); }
     /** Wipe the owned key and nonce. */
     dispose() {
         this.disposed = true;

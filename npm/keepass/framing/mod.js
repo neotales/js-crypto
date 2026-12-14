@@ -493,61 +493,68 @@ export function parseInnerHeader(data, maximum = DEFAULT_MAX, maxRecords = 1 << 
         throw new FramingError("LIMIT", "Invalid inner-header limit.");
     }
     data = copyBytes(data);
-    if (data.length > maximum) {
-        throw new FramingError("LIMIT", "Inner header exceeds limit.");
+    try {
+        if (data.length > maximum) {
+            throw new FramingError("LIMIT", "Inner header exceeds limit.");
+        }
+        let p = 0, id, key, total = 0;
+        const binaries = [];
+        while (p < data.length) {
+            if (p + 5 > data.length) {
+                throw new FramingError("TRUNCATED", "Inner field header truncated.");
+            }
+            const fieldId = data[p++], n = get32(data, p);
+            p += 4;
+            if (n > maxFieldBytes || n > data.length - p) {
+                throw new FramingError(n > data.length - p ? "TRUNCATED" : "LIMIT", "Invalid inner field length.");
+            }
+            const v = data.subarray(p, p + n);
+            p += n;
+            if (fieldId === 0) {
+                if (n || id === undefined || !key) {
+                    throw new FramingError("MALFORMED", "Invalid inner terminator or missing stream metadata.");
+                }
+                return { streamId: id, streamKey: key, binaries, bytesRead: p };
+            }
+            if (fieldId === 1) {
+                if (n !== 4) {
+                    throw new FramingError("MALFORMED", "Invalid stream ID field.");
+                }
+                id = get32(v, 0);
+                if (id !== 2 && id !== 3) {
+                    throw new FramingError("UNSUPPORTED", "Unsupported inner stream ID.");
+                }
+            }
+            else if (fieldId === 2) {
+                if (!n) {
+                    throw new FramingError("MALFORMED", "Invalid stream key field.");
+                }
+                key = copyBytes(v);
+            }
+            else if (fieldId === 3) {
+                if (!n || n - 1 > maximum - total) {
+                    throw new FramingError("MALFORMED", "Invalid attachment record.");
+                }
+                total += n - 1;
+                if (binaries.length >= maxRecords) {
+                    throw new FramingError("LIMIT", "Attachment count exceeds limit.");
+                }
+                binaries.push({
+                    protected: (v[0] & 1) !== 0,
+                    data: copyRange(v, 1, v.length),
+                });
+            }
+            else {
+                throw new FramingError("UNSUPPORTED", "Unknown inner-header field.");
+            }
+        }
+        throw new FramingError("TRUNCATED", "Missing inner header terminator.");
     }
-    let p = 0, id, key, total = 0;
-    const binaries = [];
-    while (p < data.length) {
-        if (p + 5 > data.length) {
-            throw new FramingError("TRUNCATED", "Inner field header truncated.");
-        }
-        const fieldId = data[p++], n = get32(data, p);
-        p += 4;
-        if (n > maxFieldBytes || n > data.length - p) {
-            throw new FramingError(n > data.length - p ? "TRUNCATED" : "LIMIT", "Invalid inner field length.");
-        }
-        const v = data.subarray(p, p + n);
-        p += n;
-        if (fieldId === 0) {
-            if (n || id === undefined || !key) {
-                throw new FramingError("MALFORMED", "Invalid inner terminator or missing stream metadata.");
-            }
-            return { streamId: id, streamKey: key, binaries, bytesRead: p };
-        }
-        if (fieldId === 1) {
-            if (n !== 4) {
-                throw new FramingError("MALFORMED", "Invalid stream ID field.");
-            }
-            id = get32(v, 0);
-            if (id !== 2 && id !== 3) {
-                throw new FramingError("UNSUPPORTED", "Unsupported inner stream ID.");
-            }
-        }
-        else if (fieldId === 2) {
-            if (!n) {
-                throw new FramingError("MALFORMED", "Invalid stream key field.");
-            }
-            key = copyBytes(v);
-        }
-        else if (fieldId === 3) {
-            if (!n || n - 1 > maximum - total) {
-                throw new FramingError("MALFORMED", "Invalid attachment record.");
-            }
-            total += n - 1;
-            if (binaries.length >= maxRecords) {
-                throw new FramingError("LIMIT", "Attachment count exceeds limit.");
-            }
-            binaries.push({
-                protected: (v[0] & 1) !== 0,
-                data: copyRange(v, 1, v.length),
-            });
-        }
-        else {
-            throw new FramingError("UNSUPPORTED", "Unknown inner-header field.");
-        }
+    finally {
+        // The owned copy (decrypted XML + stream key + attachments) is wiped on
+        // every path; returned key/binaries are independent copies.
+        wipe(data);
     }
-    throw new FramingError("TRUNCATED", "Missing inner header terminator.");
 }
 function byteStream(data) {
     return new ReadableStream({

@@ -1,5 +1,5 @@
 import { unsupported } from "../errors.js";
-import { databaseToSemantic } from "./model_codec.js";
+import { databaseToSemantic, wipeSemanticDatabase } from "./model_codec.js";
 import { writeEncryptedSemanticXml, } from "../xml.js";
 /**
  * Produces the XML payload used inside an encrypted KDBX file.
@@ -18,8 +18,14 @@ export function writeEncryptedDatabaseXml(database, protectedStream, binaryStora
         throw unsupported("database cannot be serialized losslessly");
     }
     const semantic = databaseToSemantic(database);
-    validateSemanticForEncryptedXml(semantic);
-    return writeEncryptedSemanticXml(semantic, protectedStream, binaryStorage);
+    try {
+        validateSemanticForEncryptedXml(semantic);
+        return writeEncryptedSemanticXml(semantic, protectedStream, binaryStorage);
+    }
+    finally {
+        // Revealed field/binary copies are temporary; wipe after serialization.
+        wipeSemanticDatabase(semantic);
+    }
 }
 function validateSemanticForEncryptedXml(database) {
     const binaryCount = database.binaries.length ||

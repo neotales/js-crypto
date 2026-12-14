@@ -1,5 +1,6 @@
 import { ChaCha20StreamCipher, wipeBytes } from "@neotales/crypto";
 import { invalidArgument } from "./errors.js";
+import { utf8Decode, utf8Encode } from "./text.js";
 const inspect = Symbol.for("nodejs.util.inspect.custom");
 export class SecretBytes {
     encrypted;
@@ -67,18 +68,22 @@ export class SecretBytes {
         wipeBytes(this.encrypted, this.key, this.nonce);
         this.onDispose?.();
     }
+    [Symbol.dispose]() { this.dispose(); }
     [inspect]() {
         return `SecretBytes { length: ${this.plaintextLength}, disposed: ${this.disposed} }`;
     }
-    /** Returns a diagnostic summary without serializing encrypted storage bytes. */
+    /** Redacted serialization: never emits secret bytes or plaintext. */
     toJSON() {
-        return this[inspect]();
+        return "[REDACTED]";
+    }
+    toString() {
+        return "[REDACTED]";
     }
 }
 export class SecretString {
     bytes;
     constructor(value, options = {}) {
-        this.bytes = new SecretBytes(new TextEncoder().encode(value), options);
+        this.bytes = new SecretBytes(utf8Encode(value), options);
     }
     get length() {
         return this.bytes.length;
@@ -87,17 +92,21 @@ export class SecretString {
         return this.bytes.isDisposed;
     }
     reveal() {
-        return this.bytes.withRevealed((value) => new TextDecoder("utf-8", { fatal: true }).decode(value));
+        return this.bytes.withRevealed((value) => utf8Decode(value, true));
     }
     withRevealed(operation) {
-        return this.bytes.withRevealed((value) => operation(new TextDecoder("utf-8", { fatal: true }).decode(value)));
+        return this.bytes.withRevealed((value) => operation(utf8Decode(value, true)));
     }
     clone() {
-        return new SecretString(this.reveal());
+        // Clone via revealed bytes without retaining an intermediate JS string beyond the new SecretBytes copy.
+        return this.bytes.withRevealed((value) => new SecretString(utf8Decode(value, true)));
     }
     dispose() {
         this.bytes.dispose();
     }
+    [Symbol.dispose]() { this.dispose(); }
+    toJSON() { return "[REDACTED]"; }
+    toString() { return "[REDACTED]"; }
     [inspect]() {
         return `SecretString { length: ${this.length}, disposed: ${this.isDisposed} }`;
     }
@@ -106,7 +115,7 @@ export class ProtectedValue {
     value;
     constructor(value, options = {}) {
         this.value = typeof value === "string"
-            ? new SecretBytes(new TextEncoder().encode(value), options)
+            ? new SecretBytes(utf8Encode(value), options)
             : new SecretBytes(value, options);
     }
     static fromBytes(value, options = {}) {
@@ -125,26 +134,32 @@ export class ProtectedValue {
         return this.value.reveal();
     }
     revealText() {
-        return this.value.withRevealed((value) => new TextDecoder("utf-8", { fatal: true }).decode(value));
+        return this.value.withRevealed((value) => utf8Decode(value, true));
     }
     withRevealedBytes(operation) {
         return this.value.withRevealed(operation);
     }
     withRevealedText(operation) {
-        return this.value.withRevealed((value) => operation(new TextDecoder("utf-8", { fatal: true }).decode(value)));
+        return this.value.withRevealed((value) => operation(utf8Decode(value, true)));
     }
     clone() {
-        return this.value.withRevealed((value) => new ProtectedValue(value));
+        const cloned = Object.create(ProtectedValue.prototype);
+        cloned.value = this.value.clone();
+        return cloned;
     }
     dispose() {
         this.value.dispose();
     }
+    [Symbol.dispose]() { this.dispose(); }
     [inspect]() {
         return `ProtectedValue { length: ${this.length}, disposed: ${this.isDisposed} }`;
     }
-    /** Returns a diagnostic summary; use `revealBytes` for intentional access. */
+    /** Redacted serialization; use `revealBytes` for intentional access. */
     toJSON() {
-        return this[inspect]();
+        return "[REDACTED]";
+    }
+    toString() {
+        return "[REDACTED]";
     }
 }
 export { SecretBytes as Secret };

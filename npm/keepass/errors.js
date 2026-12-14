@@ -1,9 +1,26 @@
+const KIND_TO_CODE = {
+    truncated: "KEEPASS_TRUNCATED",
+    malformed: "KEEPASS_MALFORMED",
+    unsupported: "KEEPASS_UNSUPPORTED",
+    resource_limit: "KEEPASS_LIMIT",
+    authentication: "KEEPASS_AUTH",
+    invalid_argument: "KEEPASS_INVALID",
+    cancelled: "KEEPASS_CANCELLED",
+    runtime: "KEEPASS_INTERNAL",
+    closed: "KEEPASS_CLOSED",
+    not_found: "KEEPASS_NOT_FOUND",
+};
 export class KeePassError extends Error {
     kind;
+    code;
+    limit;
     constructor(kind, message, options) {
         super(message, options);
         this.name = "KeePassError";
         this.kind = kind;
+        this.code = options?.code ?? KIND_TO_CODE[kind];
+        if (options?.limit !== undefined)
+            this.limit = options.limit;
     }
 }
 export function truncated() {
@@ -15,8 +32,8 @@ export function malformed(message = "malformed KDBX input") {
 export function unsupported(message = "unsupported KDBX feature") {
     return new KeePassError("unsupported", message);
 }
-export function resourceLimit(message = "KDBX resource limit exceeded") {
-    return new KeePassError("resource_limit", message);
+export function resourceLimit(message = "KDBX resource limit exceeded", limit) {
+    return new KeePassError("resource_limit", message, limit ? { limit } : undefined);
 }
 export function authentication(message = "KDBX authentication failed") {
     return new KeePassError("authentication", message);
@@ -26,4 +43,7 @@ export function invalidArgument(message = "invalid KeePass argument") {
 }
 export function cancelled() {
     return new KeePassError("cancelled", "KDBX operation cancelled");
+}
+export function closed(message = "database is closed") {
+    return new KeePassError("closed", message);
 }

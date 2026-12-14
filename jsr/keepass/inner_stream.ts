@@ -37,18 +37,18 @@ export class InnerRandomStream {
     }
     this.id = id as InnerStreamId;
     if (id === 2) {
-      const key = sha256Sync(protectedStreamKey as unknown as Bytes);
+      const key = sha256Sync(protectedStreamKey);
       this.cipher = new Salsa20StreamCipher(
-        key as unknown as Bytes,
-        SALSA_NONCE as unknown as Bytes,
+        key,
+        SALSA_NONCE,
       );
       wipeBytes(key);
       return;
     }
-    const material = sha512Sync(protectedStreamKey as unknown as Bytes);
+    const material = sha512Sync(protectedStreamKey);
     this.cipher = new ChaCha20StreamCipher(
-      material.slice(0, 32) as unknown as Bytes,
-      material.slice(32, 44) as unknown as Bytes,
+      material.slice(0, 32),
+      material.slice(32, 44),
     );
     wipeBytes(material);
   }
@@ -57,7 +57,7 @@ export class InnerRandomStream {
     if (this.disposed) {
       throw invalidArgument("inner random stream is disposed");
     }
-    this.cipher.transform(data as unknown as Bytes);
+    this.cipher.transform(data);
     return data;
   }
 
@@ -68,6 +68,8 @@ export class InnerRandomStream {
     this.disposed = true;
     this.cipher.dispose();
   }
+
+  public [Symbol.dispose](): void { this.dispose(); }
 }
 
 export function createInnerStream(

@@ -1,15 +1,15 @@
 import { certificateToDer } from "./mod.js";
+import { X509Error } from "./errors.js";
+import { asciiBytes, utf8Decode } from "./text.js";
 const MAX_CERT_BYTES = 16 * 1024 * 1024;
 const MAX_CHAIN_ENTRIES = 64;
 const MAX_WIRE_BYTES = 32 * 1024 * 1024;
-const encoder = new TextEncoder();
-const decoder = new TextDecoder("utf-8", { fatal: true });
 const RSA_OID = [0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x01];
 const EC_OID = [0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01];
 const P256_OID = [0x2a, 0x86, 0x48, 0xce, 0x3d, 0x03, 0x01, 0x07];
 const ED25519_OID = [0x2b, 0x65, 0x70];
 function fail(message) {
-    throw new TypeError(message);
+    throw new X509Error("X509_FORMAT", message);
 }
 function readTlv(input, offset) {
     if (offset >= input.length)
@@ -140,7 +140,7 @@ export function certificateToLegacySshWire(input) {
     const certificate = der(input);
     const type = keyType(certificate);
     const out = [];
-    writeString(out, encoder.encode(type));
+    writeString(out, asciiBytes(type));
     writeString(out, certificate);
     return Uint8Array.from(out);
 }
@@ -149,7 +149,7 @@ export function certificateFromLegacySshWire(input) {
     if (input.length > MAX_WIRE_BYTES)
         fail("SSH wire value is too large");
     const cursor = { value: 0 };
-    const type = decoder.decode(readString(input, cursor));
+    const type = utf8Decode(readString(input, cursor), true);
     const certificate = readString(input, cursor);
     der(certificate);
     if (cursor.value !== input.length || type !== keyType(certificate))
@@ -170,7 +170,7 @@ export function certificateChainToRfc6187Wire(value) {
     if (value.keyType !== type)
         fail("RFC 6187 key type does not match the first certificate");
     const out = [];
-    writeString(out, encoder.encode(type));
+    writeString(out, asciiBytes(type));
     writeU32(out, certificates.length);
     for (const certificate of certificates)
         writeString(out, certificate);
@@ -184,7 +184,7 @@ export function certificateChainFromRfc6187Wire(input) {
     if (input.length > MAX_WIRE_BYTES)
         fail("RFC 6187 wire value is too large");
     const cursor = { value: 0 };
-    const type = decoder.decode(readString(input, cursor));
+    const type = utf8Decode(readString(input, cursor), true);
     if (!["x509v3-ssh-rsa", "x509v3-ecdsa-sha2-nistp256", "x509v3-ssh-ed25519"].includes(type)) {
         fail("Unsupported RFC 6187 key type");
     }
@@ -215,6 +215,9 @@ function encodeBase64(input) {
     return output;
 }
 function decodeBase64(input) {
+    if (input.length > Math.ceil(MAX_WIRE_BYTES / 3) * 4) {
+        fail("Invalid standard base64");
+    }
     if (!/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(input)) {
         fail("Invalid standard base64");
     }
@@ -239,6 +242,8 @@ export function certificateToAuthorizedKey(input) {
 }
 /** Parses an authorized-key line and returns its exact original DER certificate. */
 export function certificateFromAuthorizedKey(line) {
+    if (/[\r\n\0]/.test(line))
+        fail("Invalid authorized-key line");
     const fields = line.trim().split(/\s+/);
     if (fields.length < 2)
         fail("Invalid authorized-key line");

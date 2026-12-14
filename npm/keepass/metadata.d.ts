@@ -39,6 +39,9 @@ export declare class Field {
     constructor(key: string, value: ProtectedValue, protectedValue?: boolean, protectInMemory?: boolean);
     clone(): Field;
     dispose(): void;
+    [Symbol.dispose](): void;
+    toJSON(): string;
+    toString(): string;
     [inspect](): string;
 }
 export declare class BinaryRecord {
@@ -48,6 +51,9 @@ export declare class BinaryRecord {
     revealBytes(): Uint8Array;
     clone(): BinaryRecord;
     dispose(): void;
+    [Symbol.dispose](): void;
+    toJSON(): string;
+    toString(): string;
     [inspect](): string;
 }
 export declare class BinaryPool {
@@ -61,6 +67,9 @@ export declare class BinaryPool {
     find(data: Uint8Array, protectedValue: boolean): number | undefined;
     clone(): BinaryPool;
     dispose(): void;
+    [Symbol.dispose](): void;
+    toJSON(): string;
+    toString(): string;
     [inspect](): string;
 }
 export interface Attachment {
@@ -130,6 +139,9 @@ export declare class Entry {
     clearHistory(): void;
     clone(): Entry;
     dispose(): void;
+    [Symbol.dispose](): void;
+    toJSON(): string;
+    toString(): string;
     [inspect](): string;
 }
 export declare class Group {
@@ -152,6 +164,9 @@ export declare class Group {
     constructor(name: string, id?: KeePassUuid);
     clone(): Group;
     dispose(): void;
+    [Symbol.dispose](): void;
+    toJSON(): string;
+    toString(): string;
     [inspect](): string;
 }
 export declare class CustomIcon {

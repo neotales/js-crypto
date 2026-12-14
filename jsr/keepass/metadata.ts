@@ -87,6 +87,10 @@ export class Field {
     this.value.dispose();
   }
 
+  public [Symbol.dispose](): void { this.dispose(); }
+  public toJSON(): string { return "[REDACTED]"; }
+  public toString(): string { return "[REDACTED]"; }
+
   public [inspect](): string {
     return `Field { key: ${this.key}, length: ${this.value.length}, protected: ${this.protectedValue} }`;
   }
@@ -109,6 +113,10 @@ export class BinaryRecord {
   public dispose(): void {
     this.value.dispose();
   }
+
+  public [Symbol.dispose](): void { this.dispose(); }
+  public toJSON(): string { return "[REDACTED]"; }
+  public toString(): string { return "[REDACTED]"; }
 
   public [inspect](): string {
     return `BinaryRecord { length: ${this.value.length}, protected: ${this.protectedValue} }`;
@@ -150,11 +158,14 @@ export class BinaryPool {
   }
 
   public find(data: Uint8Array, protectedValue: boolean): number | undefined {
-    const index = this.recordsValue.findIndex((record) =>
-      record.protectedValue === protectedValue &&
-      equal(record.revealBytes(), data)
-    );
-    return index < 0 ? undefined : index;
+    for (let index = 0; index < this.recordsValue.length; index++) {
+      const record = this.recordsValue[index];
+      if (record.protectedValue !== protectedValue) continue;
+      // Compare inside withRevealedBytes so the revealed copy is wiped immediately.
+      const matches = record.value.withRevealedBytes((bytes) => equal(bytes, data));
+      if (matches) return index;
+    }
+    return undefined;
   }
 
   public clone(): BinaryPool {
@@ -175,6 +186,10 @@ export class BinaryPool {
     }
     this.recordsValue.length = 0;
   }
+
+  public [Symbol.dispose](): void { this.dispose(); }
+  public toJSON(): string { return "[REDACTED]"; }
+  public toString(): string { return "[REDACTED]"; }
 
   public [inspect](): string {
     return `BinaryPool { records: ${this.recordsValue.length}, disposed: ${this.disposed} }`;
@@ -414,6 +429,10 @@ export class Entry {
     disposeEntries([this]);
   }
 
+  public [Symbol.dispose](): void { this.dispose(); }
+  public toJSON(): string { return "[REDACTED]"; }
+  public toString(): string { return "[REDACTED]"; }
+
   public [inspect](): string {
     return `Entry { id: ${this.id.toBase64()}, titleLength: ${this.title.length}, fields: ${this.fields.length}, history: ${this.history.length} }`;
   }
@@ -469,6 +488,10 @@ export class Group {
   public dispose(): void {
     disposeGroups([this]);
   }
+
+  public [Symbol.dispose](): void { this.dispose(); }
+  public toJSON(): string { return "[REDACTED]"; }
+  public toString(): string { return "[REDACTED]"; }
 
   public [inspect](): string {
     return `Group { id: ${this.id.toBase64()}, name: ${this.name}, entries: ${this.entries.length}, groups: ${this.groups.length} }`;

@@ -1,4 +1,6 @@
 import { ml_dsa44, ml_dsa65, ml_dsa87 } from "@noble/post-quantum/ml-dsa.js";
+import { X509Error } from "./errors.ts";
+import { asciiBytes, base64UrlEncode, utf8Decode, utf8Encode } from "./text.ts";
 
 /**
  * Bounded parser and verifier for public OpenSSH user/host certificates.
@@ -34,10 +36,10 @@ export type CertificateErrorCode =
   | "INVALID_SIGNATURE";
 
 /** Stable, non-sensitive parse, policy, and verification failure. */
-export class OpenSshCertificateError extends Error {
-  readonly code: CertificateErrorCode;
+export class OpenSshCertificateError extends X509Error {
+  override readonly code: CertificateErrorCode;
   constructor(code: CertificateErrorCode, message: string) {
-    super(message);
+    super(code, message);
     this.name = "OpenSshCertificateError";
     this.code = code;
   }
@@ -55,7 +57,6 @@ export interface OpenSshVerificationPolicy {
 const MAX_CERTIFICATE_BYTES = 1_048_576;
 const MAX_FIELD_BYTES = 262_144;
 const MAX_ENTRIES = 1024;
-const decoder = new TextDecoder("utf-8", { fatal: true });
 
 function invalid(message: string): never {
   throw new OpenSshCertificateError("INVALID_FORMAT", message);
@@ -100,7 +101,7 @@ class Reader {
   }
   text(): string {
     try {
-      return decoder.decode(this.string());
+      return utf8Decode(this.string(), true);
     } catch {
       invalid("Invalid UTF-8 in OpenSSH certificate");
     }
@@ -300,7 +301,7 @@ export function parseOpenSshCertificate(input: Uint8Array): OpenSshCertificate {
     if (r.string().length !== expected) invalid("Invalid ML-DSA subject key");
   }
   const subjectKey = concat(
-    blob(new TextEncoder().encode(baseAlgorithm)),
+    blob(utf8Encode(baseAlgorithm)),
     input.subarray(subjectStart, r.offset),
   );
   const serial = r.u64();
@@ -368,11 +369,43 @@ function certificateBaseAlgorithm(name: string): string | undefined {
   return known[name];
 }
 
+/**
+ * Validate a canonical positive SSH mpint and return it unchanged.
+ * Rejects negative encodings (leading byte >= 0x80) and non-canonical
+ * zero-padding (a leading 0x00 not required by the next byte's top bit,
+ * or a padded zero). Empty input is the canonical zero.
+ */
 function mpintBytes(value: Uint8Array): Uint8Array {
-  if (value.length === 0 || (value[0] & 0x80) === 0) return value;
-  const padded = new Uint8Array(value.length + 1);
-  padded.set(value, 1);
-  return padded;
+  if (value.length === 0) return value;
+  if (value[0] & 0x80) invalid("Negative SSH mpint is not supported");
+  if (value[0] === 0 && (value.length === 1 || !(value[1] & 0x80))) {
+    invalid("Non-canonical SSH mpint encoding");
+  }
+  return value;
+}
+
+/** Strip the single canonical leading zero of a padded positive mpint, if present. */
+function unpaddedMpint(value: Uint8Array): Uint8Array {
+  const canonical = mpintBytes(value);
+  return canonical[0] === 0 ? canonical.subarray(1) : canonical;
+}
+
+/**
+ * Convert a canonical mpint scalar to exactly `scalarLength` big-endian bytes,
+ * asserting that an over-length encoding has exactly one leading zero byte.
+ */
+function scalarBytes(value: Uint8Array, scalarLength: number): Uint8Array {
+  const canonical = mpintBytes(value);
+  let magnitude = canonical;
+  if (canonical.length === scalarLength + 1) {
+    if (canonical[0] !== 0) invalid("Invalid ECDSA signature scalar length");
+    magnitude = canonical.subarray(1);
+  } else if (canonical.length > scalarLength) {
+    invalid("Invalid ECDSA signature scalar length");
+  }
+  const output = new Uint8Array(scalarLength);
+  output.set(magnitude, scalarLength - magnitude.length);
+  return output;
 }
 
 function sshSignatureToRaw(
@@ -380,23 +413,12 @@ function sshSignatureToRaw(
   scalarLength: number,
 ): Uint8Array {
   const r = new Reader(signatureBlob);
-  const first = mpintBytes(r.string());
-  const second = mpintBytes(r.string());
-  if (
-    !r.done() || first.length > scalarLength + 1 ||
-    second.length > scalarLength + 1
-  ) {
-    invalid("Invalid ECDSA signature");
-  }
+  const first = r.string();
+  const second = r.string();
+  if (!r.done()) invalid("Invalid ECDSA signature");
   const output = new Uint8Array(scalarLength * 2);
-  output.set(
-    first.subarray(Math.max(0, first.length - scalarLength)),
-    scalarLength - Math.min(scalarLength, first.length),
-  );
-  output.set(
-    second.subarray(Math.max(0, second.length - scalarLength)),
-    scalarLength * 2 - Math.min(scalarLength, second.length),
-  );
+  output.set(scalarBytes(first, scalarLength));
+  output.set(scalarBytes(second, scalarLength), scalarLength);
   return output;
 }
 
@@ -414,7 +436,7 @@ function rsaSignatureAlgorithm(name: string): "SHA-256" | "SHA-512" {
  * explicitly supplied normal SSH CA public-key blob. `now` is Unix seconds.
  * Critical options are denied unless their names occur in the explicit allowlist.
  */
-export async function verifyOpenSshCertificate(
+async function verifyOpenSshCertificateInternal(
   certificate: OpenSshCertificate,
   caPublicKey: Uint8Array,
   policy: OpenSshVerificationPolicy,
@@ -437,6 +459,12 @@ export async function verifyOpenSshCertificate(
     throw new OpenSshCertificateError(
       "POLICY_REJECTED",
       "Certificate type or principal does not match policy",
+    );
+  }
+  if (policy.now < 0n) {
+    throw new OpenSshCertificateError(
+      "INVALID_POLICY",
+      "Certificate policy time must not be negative",
     );
   }
   if (policy.now < certificate.validAfter) {
@@ -515,7 +543,7 @@ export async function verifyOpenSshCertificate(
       signature.subarray(0, 2420),
       representative,
       mlKey,
-      { context: new TextEncoder().encode("COMPSIG-MLDSA44-Ed25519-SHA512") },
+      { context: asciiBytes("COMPSIG-MLDSA44-Ed25519-SHA512") },
     );
     const edCryptoKey = await crypto.subtle.importKey(
       "raw",
@@ -559,24 +587,16 @@ export async function verifyOpenSshCertificate(
       representative,
       mlKey,
       {
-        context: new TextEncoder().encode("COMPSIG-MLDSA87-ECDSA-P384-SHA512"),
+        context: asciiBytes("COMPSIG-MLDSA87-ECDSA-P384-SHA512"),
       },
     );
     const scalars = new Reader(signature.subarray(4627));
-    const r = mpintBytes(scalars.string());
-    const s = mpintBytes(scalars.string());
-    if (!scalars.done() || r.length > 49 || s.length > 49) {
-      invalid("Invalid P-384 signature scalars");
-    }
+    const rScalar = scalars.string();
+    const sScalar = scalars.string();
+    if (!scalars.done()) invalid("Invalid P-384 signature scalars");
     const raw = new Uint8Array(96);
-    raw.set(
-      r.subarray(Math.max(0, r.length - 48)),
-      48 - Math.min(48, r.length),
-    );
-    raw.set(
-      s.subarray(Math.max(0, s.length - 48)),
-      96 - Math.min(48, s.length),
-    );
+    raw.set(scalarBytes(rScalar, 48));
+    raw.set(scalarBytes(sScalar, 48), 48);
     const p384Key = await crypto.subtle.importKey(
       "raw",
       new Uint8Array(point).buffer,
@@ -614,6 +634,17 @@ export async function verifyOpenSshCertificate(
   } else if (algorithm === "ssh-rsa" && data.caAlgorithm === "ssh-rsa") {
     const exponent = key.string();
     const modulus = key.string();
+    {
+      const magnitude = unpaddedMpint(modulus);
+      // Require at least a 2048-bit modulus: 256 bytes with the top bit set.
+      if (magnitude.length < 256 || (magnitude.length === 256 && !(magnitude[0] & 0x80))) {
+        throw new OpenSshCertificateError(
+          "INVALID_FORMAT",
+          "RSA CA modulus is below the 2048-bit minimum",
+        );
+      }
+      unpaddedMpint(exponent);
+    }
     if (
       data.signatureAlgorithm !== "rsa-sha2-256" &&
       data.signatureAlgorithm !== "rsa-sha2-512"
@@ -711,6 +742,28 @@ export async function verifyOpenSshCertificate(
   }
 }
 
+
+/**
+ * Verifies an OpenSSH certificate, wrapping raw Web Crypto / ML-DSA backend
+ * failures (importKey, verify) into `OpenSshCertificateError` so callers
+ * never see bare `DOMException`s from this API.
+ */
+export async function verifyOpenSshCertificate(
+  certificate: OpenSshCertificate,
+  caPublicKey: Uint8Array,
+  policy: OpenSshVerificationPolicy,
+): Promise<void> {
+  try {
+    await verifyOpenSshCertificateInternal(certificate, caPublicKey, policy);
+  } catch (error) {
+    if (error instanceof OpenSshCertificateError) throw error;
+    throw new OpenSshCertificateError(
+      "INVALID_FORMAT",
+      "OpenSSH certificate verification failed",
+    );
+  }
+}
+
 async function compositeRepresentative(
   label: string,
   message: Uint8Array,
@@ -719,8 +772,8 @@ async function compositeRepresentative(
     await crypto.subtle.digest("SHA-512", new Uint8Array(message).buffer),
   );
   return concat(
-    new TextEncoder().encode("CompositeAlgorithmSignatures2025"),
-    new TextEncoder().encode(label),
+    asciiBytes("CompositeAlgorithmSignatures2025"),
+    utf8Encode(label),
     new Uint8Array([0]),
     digest,
   );
@@ -729,10 +782,5 @@ async function compositeRepresentative(
 function base64Url(bytes: Uint8Array): string {
   let first = 0;
   while (first < bytes.length - 1 && bytes[first] === 0) first++;
-  let binary = "";
-  for (const byte of bytes.subarray(first)) binary += String.fromCharCode(byte);
-  return btoa(binary).replaceAll("+", "-").replaceAll("/", "_").replace(
-    /=+$/,
-    "",
-  );
+  return base64UrlEncode(bytes.subarray(first));
 }

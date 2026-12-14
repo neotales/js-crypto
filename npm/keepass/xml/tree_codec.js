@@ -1,3 +1,4 @@
+import { utf8Decode, utf8Encode } from "../text.js";
 import { cancelled, malformed } from "../errors.js";
 import { KeePassUuid } from "../primitives.js";
 import { addBinary, decodeBinary, parseCustomData, parseTimes, } from "./meta_codec.js";
@@ -133,7 +134,7 @@ function parseField(node, context) {
         const bytes = decodeBinary(value, context);
         let decoded;
         try {
-            decoded = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+            decoded = utf8Decode(bytes, true);
         }
         catch {
             throw malformed("protected field is not UTF-8");
@@ -143,7 +144,7 @@ function parseField(node, context) {
     return {
         key,
         value: value.text,
-        bytes: new TextEncoder().encode(value.text),
+        bytes: utf8Encode(value.text),
         protected: false,
         protectInMemory,
     };

@@ -9,6 +9,8 @@ export interface LegacyBinaryContext {
         data: Uint8Array;
         protected: boolean;
     }>;
+    /** Cumulative decoded binary bytes tracked incrementally (O(1) per add). */
+    totalBinaryBytes?: number;
     legacyReferences: Map<number, number>;
     legacyBinaryReferences: boolean;
     limits: KeePassLimits;

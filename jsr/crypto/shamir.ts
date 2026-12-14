@@ -2,7 +2,8 @@
  * MIT-licensed Neotales Shamir secret sharing implementation.
  * GF(256) arithmetic uses the AES polynomial and generator 3.
  */
-import { type Bytes, wipeBytes } from "./utils.ts";
+import { type Bytes, wipeBytes, assertAttachedBytes, assertNotSharedBuffer } from "./utils.ts";
+import { CryptoError } from "./errors.ts";
 
 const MAX_ENTROPY_BYTES = 65_536;
 
@@ -69,13 +70,19 @@ function viewsOverlap(left: Uint8Array, right: Uint8Array): boolean {
  * `secret` or an output share is rejected before wiping to avoid clobbering
  * caller-owned views.
  */
+export const MAX_SHAMIR_SECRET_BYTES = 8 * 1024 * 1024;
+export const MAX_SHAMIR_TOTAL_BYTES = 64 * 1024 * 1024;
 export function shamirSplit(
-  secret: Bytes,
+  secret: Uint8Array,
   threshold: number,
   shareCount: number,
-  randomProvider?: (length: number) => Bytes,
+  randomProvider?: (length: number) => Uint8Array,
 ): ShamirShare[] {
+  assertAttachedBytes(secret);
+  assertNotSharedBuffer(secret);
   if (!secret.length) throw new RangeError("Shamir secret must not be empty.");
+  if (secret.length > MAX_SHAMIR_SECRET_BYTES) throw new CryptoError("CRYPTO_LIMIT", "Shamir secret exceeds the 8 MiB limit.");
+  if (Number.isInteger(shareCount) && shareCount >= 1 && secret.length * shareCount > MAX_SHAMIR_TOTAL_BYTES) throw new CryptoError("CRYPTO_LIMIT", "Shamir shares exceed the 64 MiB limit.");
   if (!Number.isInteger(threshold) || threshold < 2) throw new RangeError("Shamir threshold must be at least two.");
   if (!Number.isInteger(shareCount) || shareCount < threshold || shareCount > 255) {
     throw new RangeError("Shamir share count is invalid.");
@@ -87,10 +94,10 @@ export function shamirSplit(
   let completed = false;
   try {
     for (let index = 0; index < shareCount; index++) {
-      shares.push({
+      shares.push(Object.freeze({
         index: index + 1,
         value: new Uint8Array(secret.length),
-      });
+      }));
     }
     if (randomProvider === undefined) {
       const bytesPerBatch = Math.floor(MAX_ENTROPY_BYTES / noiseLength);
@@ -155,7 +162,9 @@ export function shamirSplit(
  * cannot establish that shares belong together or detect tampering.
  * GF(256) table lookups and JavaScript execution are not guaranteed constant-time.
  */
-export function shamirCombine(shares: readonly ShamirShare[]): Bytes {
+export function shamirCombine(shares: readonly ShamirShare[], threshold?: number): Bytes {
+  if (threshold !== undefined && (!Number.isInteger(threshold) || threshold < 2 || shares.length < threshold)) throw new RangeError("Shamir threshold is invalid for the supplied shares.");
+  for (const share of shares) { assertAttachedBytes(share.value); assertNotSharedBuffer(share.value); }
   if (shares.length < 2) throw new RangeError("At least two Shamir shares are required.");
   const length = shares[0].value.length;
   const seen = new Uint8Array(256);

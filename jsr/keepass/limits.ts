@@ -14,6 +14,8 @@ export interface KeePassLimits {
   maxXmlDepth: number;
   maxBinaryBytes: number;
   maxBinaryRecords: number;
+  maxArgon2WorkKibPasses: number;
+  maxEntries: number;
 }
 
 export const DEFAULT_LIMITS: Readonly<KeePassLimits> = Object.freeze({
@@ -30,9 +32,15 @@ export const DEFAULT_LIMITS: Readonly<KeePassLimits> = Object.freeze({
   maxXmlDepth: 256,
   maxBinaryBytes: 64 * 1024 * 1024,
   maxBinaryRecords: 1 << 20,
+  maxArgon2WorkKibPasses: 16_777_216,
+  maxEntries: 1_000_000,
 });
 
 export function validateLimits(limits: KeePassLimits = DEFAULT_LIMITS): void {
+  // Tolerate limit objects constructed before maxArgon2WorkKibPasses/maxEntries existed.
+  const l = limits as Partial<KeePassLimits>;
+  l.maxArgon2WorkKibPasses ??= DEFAULT_LIMITS.maxArgon2WorkKibPasses;
+  l.maxEntries ??= DEFAULT_LIMITS.maxEntries;
   if (
     !Number.isSafeInteger(limits.maxInputBytes) || limits.maxInputBytes < 1 ||
     !Number.isSafeInteger(limits.maxHeaderBytes) ||
@@ -52,7 +60,10 @@ export function validateLimits(limits: KeePassLimits = DEFAULT_LIMITS): void {
     !Number.isSafeInteger(limits.maxXmlDepth) || limits.maxXmlDepth < 1 ||
     !Number.isSafeInteger(limits.maxBinaryBytes) || limits.maxBinaryBytes < 1 ||
     !Number.isSafeInteger(limits.maxBinaryRecords) ||
-    limits.maxBinaryRecords < 1
+    limits.maxBinaryRecords < 1 ||
+    !Number.isSafeInteger(limits.maxArgon2WorkKibPasses) ||
+    limits.maxArgon2WorkKibPasses < 1 ||
+    !Number.isSafeInteger(limits.maxEntries) || limits.maxEntries < 1
   ) {
     throw invalidArgument(
       "KDBX resource limits must be finite and primitive-safe",
@@ -62,6 +73,9 @@ export function validateLimits(limits: KeePassLimits = DEFAULT_LIMITS): void {
 
 export function resolveLimits(limits?: Partial<KeePassLimits>): KeePassLimits {
   const resolved = { ...DEFAULT_LIMITS, ...limits };
+  // Tolerate previously-constructed full limit objects lacking the new fields.
+  resolved.maxArgon2WorkKibPasses ??= DEFAULT_LIMITS.maxArgon2WorkKibPasses;
+  resolved.maxEntries ??= DEFAULT_LIMITS.maxEntries;
   validateLimits(resolved);
   return resolved;
 }

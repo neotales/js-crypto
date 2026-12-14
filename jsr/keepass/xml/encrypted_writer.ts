@@ -2,7 +2,7 @@ import { unsupported } from "../errors.ts";
 import type { Database } from "../database.ts";
 import type { InnerRandomStream } from "../inner_stream.ts";
 import type { KeePassUuid } from "../primitives.ts";
-import { databaseToSemantic } from "./model_codec.ts";
+import { databaseToSemantic, wipeSemanticDatabase } from "./model_codec.ts";
 import {
   type SemanticDatabase,
   type SemanticEntry,
@@ -31,8 +31,13 @@ export function writeEncryptedDatabaseXml(
     throw unsupported("database cannot be serialized losslessly");
   }
   const semantic = databaseToSemantic(database);
-  validateSemanticForEncryptedXml(semantic);
-  return writeEncryptedSemanticXml(semantic, protectedStream, binaryStorage);
+  try {
+    validateSemanticForEncryptedXml(semantic);
+    return writeEncryptedSemanticXml(semantic, protectedStream, binaryStorage);
+  } finally {
+    // Revealed field/binary copies are temporary; wipe after serialization.
+    wipeSemanticDatabase(semantic);
+  }
 }
 
 function validateSemanticForEncryptedXml(database: SemanticDatabase): void {

@@ -51,7 +51,7 @@ Deno.test("decodePem: rejects mismatched labels, malformed padding, and trailing
   throws(() => decodePem(`${pem}\n${pem}`));
   throws(() => decodePem(pem.replace("\nMAMCAQE=", " MAMCAQE=")));
   for (const payload of ["MAMCAQF=", "MAMCAQ==", "MAMCAQ=A", "MAMCAQ-_"]) {
-    throws(() => decodePem(pem.replace("MAMCAQE=", payload)), "TypeError");
+    throws(() => decodePem(pem.replace("MAMCAQE=", payload)), "PemError");
   }
 });
 

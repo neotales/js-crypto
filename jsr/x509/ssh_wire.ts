@@ -1,4 +1,6 @@
 import { certificateToDer } from "./mod.ts";
+import { X509Error } from "./errors.ts";
+import { asciiBytes, utf8Decode } from "./text.ts";
 
 /** SSH public-key algorithm names supported by the X.509 wire converters. */
 export type SshX509KeyType =
@@ -16,15 +18,13 @@ export interface Rfc6187PublicKey {
 const MAX_CERT_BYTES = 16 * 1024 * 1024;
 const MAX_CHAIN_ENTRIES = 64;
 const MAX_WIRE_BYTES = 32 * 1024 * 1024;
-const encoder = new TextEncoder();
-const decoder = new TextDecoder("utf-8", { fatal: true });
 const RSA_OID = [0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x01];
 const EC_OID = [0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01];
 const P256_OID = [0x2a, 0x86, 0x48, 0xce, 0x3d, 0x03, 0x01, 0x07];
 const ED25519_OID = [0x2b, 0x65, 0x70];
 
 function fail(message: string): never {
-  throw new TypeError(message);
+  throw new X509Error("X509_FORMAT", message);
 }
 
 function readTlv(input: Uint8Array, offset: number): { tag: number; content: number; end: number } {
@@ -149,7 +149,7 @@ export function certificateToLegacySshWire(input: Uint8Array | string): Uint8Arr
   const certificate = der(input);
   const type = keyType(certificate);
   const out: number[] = [];
-  writeString(out, encoder.encode(type));
+  writeString(out, asciiBytes(type));
   writeString(out, certificate);
   return Uint8Array.from(out);
 }
@@ -158,7 +158,7 @@ export function certificateToLegacySshWire(input: Uint8Array | string): Uint8Arr
 export function certificateFromLegacySshWire(input: Uint8Array): Uint8Array {
   if (input.length > MAX_WIRE_BYTES) fail("SSH wire value is too large");
   const cursor = { value: 0 };
-  const type = decoder.decode(readString(input, cursor));
+  const type = utf8Decode(readString(input, cursor), true);
   const certificate = readString(input, cursor);
   der(certificate);
   if (cursor.value !== input.length || type !== keyType(certificate)) fail("Invalid legacy X.509 SSH wire value");
@@ -176,7 +176,7 @@ export function certificateChainToRfc6187Wire(value: Rfc6187PublicKey): Uint8Arr
   const type = keyType(certificates[0]);
   if (value.keyType !== type) fail("RFC 6187 key type does not match the first certificate");
   const out: number[] = [];
-  writeString(out, encoder.encode(type));
+  writeString(out, asciiBytes(type));
   writeU32(out, certificates.length);
   for (const certificate of certificates) writeString(out, certificate);
   writeU32(out, responses.length);
@@ -188,7 +188,7 @@ export function certificateChainToRfc6187Wire(value: Rfc6187PublicKey): Uint8Arr
 export function certificateChainFromRfc6187Wire(input: Uint8Array): Rfc6187PublicKey {
   if (input.length > MAX_WIRE_BYTES) fail("RFC 6187 wire value is too large");
   const cursor = { value: 0 };
-  const type = decoder.decode(readString(input, cursor)) as SshX509KeyType;
+  const type = utf8Decode(readString(input, cursor), true) as SshX509KeyType;
   if (!["x509v3-ssh-rsa", "x509v3-ecdsa-sha2-nistp256", "x509v3-ssh-ed25519"].includes(type)) {
     fail("Unsupported RFC 6187 key type");
   }
@@ -220,6 +220,9 @@ function encodeBase64(input: Uint8Array): string {
 }
 
 function decodeBase64(input: string): Uint8Array {
+  if (input.length > Math.ceil(MAX_WIRE_BYTES / 3) * 4) {
+    fail("Invalid standard base64");
+  }
   if (!/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(input)) {
     fail("Invalid standard base64");
   }
@@ -244,6 +247,7 @@ export function certificateToAuthorizedKey(input: Uint8Array | string): string {
 
 /** Parses an authorized-key line and returns its exact original DER certificate. */
 export function certificateFromAuthorizedKey(line: string): Uint8Array {
+  if (/[\r\n\0]/.test(line)) fail("Invalid authorized-key line");
   const fields = line.trim().split(/\s+/);
   if (fields.length < 2) fail("Invalid authorized-key line");
   const certificate = certificateFromLegacySshWire(decodeBase64(fields[1]));

@@ -1,3 +1,4 @@
+import { utf8Encode } from "../text.ts";
 import { malformed, unsupported } from "../errors.ts";
 import { KeePassColor, KeePassUuid } from "../primitives.ts";
 import { Database } from "../database.ts";
@@ -82,6 +83,28 @@ export function databaseToSemantic(database: Database): SemanticDatabase {
     Uint8Array.from(binary)
   );
   return result;
+}
+
+/**
+ * Wipe temporary revealed field/binary/icon byte buffers held by a semantic
+ * document. Call only after the document's bytes have been copied into their
+ * final owner (Database model or serialized XML); buffers shared with a
+ * retained semantic document must not be wiped.
+ */
+export function wipeSemanticDatabase(document: SemanticDatabase): void {
+  const wipeEntry = (entry: SemanticEntry): void => {
+    for (const field of entry.fields) field.bytes?.fill(0);
+    for (const attachment of entry.attachments) attachment.data?.fill(0);
+    for (const history of entry.history) wipeEntry(history);
+  };
+  const wipeGroup = (group: SemanticGroup): void => {
+    for (const entry of group.entries) wipeEntry(entry);
+    for (const child of group.groups) wipeGroup(child);
+  };
+  wipeGroup(document.root);
+  for (const binary of document.binaries) binary.data.fill(0);
+  for (const binary of document.meta.legacyBinaries) binary.fill(0);
+  for (const icon of document.meta.customIcons) icon.data.fill(0);
 }
 
 function metadataFromSemantic(source: SemanticDatabase["meta"]): Metadata {
@@ -205,7 +228,7 @@ function entryFromSemantic(source: SemanticEntry): Entry {
   for (const field of source.fields) {
     const value = field.protected
       ? ProtectedValue.fromBytes(
-        field.bytes ?? new TextEncoder().encode(field.value),
+        field.bytes ?? utf8Encode(field.value),
       )
       : ProtectedValue.fromText(field.value);
     const converted = new Field(

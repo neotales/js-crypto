@@ -1,4 +1,4 @@
-import { invalidArgument } from "./errors.ts";
+import { closed, invalidArgument } from "./errors.ts";
 import { KeePassUuid } from "./primitives.ts";
 import { VariantDictionary } from "./variant_dictionary.ts";
 import {
@@ -38,11 +38,22 @@ export class Database {
     return this.disposed;
   }
 
+  /** Alias for `isDisposed` (vael:keepass-aligned). */
+  public get closed(): boolean {
+    return this.disposed;
+  }
+
+  private assertOpen(): void {
+    if (this.disposed) throw closed();
+  }
+
   public findEntry(id: KeePassUuid): Entry | undefined {
+    this.assertOpen();
     return findEntry(this.root, id);
   }
 
   public findGroup(id: KeePassUuid): Group | undefined {
+    this.assertOpen();
     return findGroup(this.root, id);
   }
 
@@ -50,6 +61,7 @@ export class Database {
     onGroup: (group: Group) => void,
     onEntry: (entry: Entry) => void,
   ): void {
+    this.assertOpen();
     validateTree(this.root);
     walkGroup(this.root, onGroup, onEntry);
   }
@@ -58,6 +70,7 @@ export class Database {
     path: string,
     options: PathOptions = PathOptions.default(),
   ): Group | undefined {
+    this.assertOpen();
     return findGroupByPath(this, path, options);
   }
 
@@ -65,6 +78,7 @@ export class Database {
     path: string,
     options: PathOptions = PathOptions.default(),
   ): Entry | undefined {
+    this.assertOpen();
     return findEntryByPath(this, path, options);
   }
 
@@ -72,10 +86,12 @@ export class Database {
     path: string,
     options: PathOptions = PathOptions.default(),
   ): Entry[] {
+    this.assertOpen();
     return entriesByPath(this, path, options);
   }
 
   public removeEntry(group: Group, id: KeePassUuid): boolean {
+    this.assertOpen();
     const index = group.entries.findIndex((entry) => uuidEqual(entry.id, id));
     if (index < 0) {
       return false;
@@ -85,6 +101,7 @@ export class Database {
   }
 
   public removeGroup(parent: Group, id: KeePassUuid): boolean {
+    this.assertOpen();
     const index = parent.groups.findIndex((group) => uuidEqual(group.id, id));
     if (index < 0) {
       return false;
@@ -94,6 +111,7 @@ export class Database {
   }
 
   public clearHistory(entry: Entry): void {
+    this.assertOpen();
     entry.clearHistory();
   }
 
@@ -109,7 +127,7 @@ export class Database {
     strategy: MergeStrategy = MergeStrategy.KeepTarget,
   ): void {
     if (this.disposed || source.disposed) {
-      throw invalidArgument("database is disposed");
+      throw closed();
     }
     validateTree(this.root);
     validateTree(source.root);
@@ -128,6 +146,7 @@ export class Database {
   }
 
   public copy(): Database {
+    this.assertOpen();
     validateTree(this.root);
     const result = new Database(this.binaryPool.clone());
     result.meta = copyMetadata(this.meta);
@@ -154,6 +173,12 @@ export class Database {
     disposeGroupTree(this.root);
     this.binaryPool.dispose();
   }
+
+  public [Symbol.dispose](): void { this.dispose(); }
+
+  /** Redacted serialization: never emits titles, fields, or binary contents. */
+  public toJSON(): string { return "[REDACTED]"; }
+  public toString(): string { return "Database { [REDACTED] }"; }
 
   public [inspect](): string {
     return `Database { root: ${this.root.id.toBase64()}, entries: ${

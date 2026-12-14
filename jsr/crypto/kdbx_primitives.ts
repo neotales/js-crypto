@@ -7,8 +7,11 @@ import {
 } from "@noble/hashes/argon2.js";
 import { hmac } from "@noble/hashes/hmac.js";
 import { sha1 } from "@noble/hashes/legacy.js";
-import { sha256, sha512 } from "@noble/hashes/sha2.js";
+import { sha256 as nobleSha256, sha512 as nobleSha512 } from "@noble/hashes/sha2.js";
 import type { Bytes } from "./utils.ts";
+import { assertAttachedBytes } from "./utils.ts";
+import { CryptoError } from "./errors.ts";
+import { utf8Encode } from "./text.ts";
 import { chacha20, salsa20 } from "./stream_ciphers.ts";
 
 export type { Bytes };
@@ -21,28 +24,37 @@ export function wipeBytes(
 }
 
 /** Return SHA-256 of `data` without modifying it. */
-export function sha256Sync(data: Bytes): Bytes {
-  return sha256(data);
+export function sha256Sync(data: Uint8Array): Bytes {
+  assertAttachedBytes(data);
+  return nobleSha256(data);
 }
+/** Synchronous SHA-256 (preferred unsuffixed name). */
+export const sha256 = sha256Sync;
 
 /** Return SHA-512 of `data` without modifying it. */
-export function sha512Sync(data: Bytes): Bytes {
-  return sha512(data);
+export function sha512Sync(data: Uint8Array): Bytes {
+  assertAttachedBytes(data);
+  return nobleSha512(data);
 }
+/** Synchronous SHA-512 (preferred unsuffixed name). */
+export const sha512 = sha512Sync;
 
 /** Return HMAC-SHA-1 of `data`. */
-export function hmacSha1(key: Bytes, data: Bytes): Bytes {
+export function hmacSha1(key: Uint8Array, data: Uint8Array): Bytes {
+  assertAttachedBytes(key); assertAttachedBytes(data);
   return hmac(sha1, key, data);
 }
 
 /** Return HMAC-SHA-256 of `data`. */
-export function hmacSha256(key: Bytes, data: Bytes): Bytes {
-  return hmac(sha256, key, data);
+export function hmacSha256(key: Uint8Array, data: Uint8Array): Bytes {
+  assertAttachedBytes(key); assertAttachedBytes(data);
+  return hmac(nobleSha256, key, data);
 }
 
 /** Return HMAC-SHA-512 of `data`. */
-export function hmacSha512(key: Bytes, data: Bytes): Bytes {
-  return hmac(sha512, key, data);
+export function hmacSha512(key: Uint8Array, data: Uint8Array): Bytes {
+  assertAttachedBytes(key); assertAttachedBytes(data);
+  return hmac(nobleSha512, key, data);
 }
 
 /** Synchronous HMAC-SHA-256 compatibility alias. */
@@ -57,8 +69,8 @@ export const hmacSha512Sync = hmacSha512;
  * 2,048 rounds; at the maximum cost this still takes substantial time.
  */
 export async function aesKdf(
-  key: Bytes,
-  seed: Bytes,
+  key: Uint8Array,
+  seed: Uint8Array,
   rounds: number,
 ): Promise<Bytes> {
   if (key.length !== 32 || seed.length !== 32) {
@@ -79,7 +91,7 @@ export async function aesKdf(
         await new Promise<void>((resolve) => setTimeout(resolve, 0));
       }
     }
-    return sha256(transformed);
+    return nobleSha256(transformed);
   } finally {
     wipeBytes(transformed);
   }
@@ -97,9 +109,9 @@ export interface Argon2Options {
   /** Output size in bytes. Defaults to 32 and is limited to 64. */
   tagLength?: number;
   /** Argon2 associated data; not modified. */
-  associatedData?: Bytes;
+  associatedData?: Uint8Array;
   /** Argon2 secret input; not modified. */
-  knownSecret?: Bytes;
+  knownSecret?: Uint8Array;
 }
 
 /**
@@ -107,14 +119,16 @@ export interface Argon2Options {
  * 64 MiB memory, 16 lanes and 64 output bytes to limit attacker-controlled work.
  */
 export function argon2(
-  password: Bytes | string,
-  salt: Bytes,
+  password: Uint8Array | string,
+  salt: Uint8Array,
   options: Argon2Options = {},
 ): Bytes {
   const prepared = prepareArgon2(password, salt, options);
-  return prepared.variant === "argon2d"
-    ? nobleArgon2d(prepared.password, prepared.salt, prepared.options)
-    : nobleArgon2id(prepared.password, prepared.salt, prepared.options);
+  try {
+    return prepared.variant === "argon2d"
+      ? nobleArgon2d(prepared.password, prepared.salt, prepared.options)
+      : nobleArgon2id(prepared.password, prepared.salt, prepared.options);
+  } finally { wipeBytes(prepared.password, prepared.salt); }
 }
 
 /**
@@ -124,20 +138,22 @@ export function argon2(
  * one lane, 32-byte output); each scheduled work slice is at most about 10 ms.
  */
 export async function argon2Async(
-  password: Bytes | string,
-  salt: Bytes,
+  password: Uint8Array | string,
+  salt: Uint8Array,
   options: Argon2Options = {},
 ): Promise<Bytes> {
   const prepared = prepareArgon2(password, salt, options);
   const asyncOptions = { ...prepared.options, asyncTick: 10 };
-  return prepared.variant === "argon2d"
-    ? await nobleArgon2dAsync(prepared.password, prepared.salt, asyncOptions)
-    : await nobleArgon2idAsync(prepared.password, prepared.salt, asyncOptions);
+  try {
+    return prepared.variant === "argon2d"
+      ? await nobleArgon2dAsync(prepared.password, prepared.salt, asyncOptions)
+      : await nobleArgon2idAsync(prepared.password, prepared.salt, asyncOptions);
+  } finally { wipeBytes(prepared.password, prepared.salt); }
 }
 
 function prepareArgon2(
-  password: Bytes | string,
-  salt: Bytes,
+  password: Uint8Array | string,
+  salt: Uint8Array,
   options: Argon2Options,
 ): {
   variant: "argon2d" | "argon2id";
@@ -150,8 +166,8 @@ function prepareArgon2(
     dkLen: number;
     version: number;
     maxmem: number;
-    key?: Bytes;
-    personalization?: Bytes;
+    key?: Uint8Array;
+    personalization?: Uint8Array;
   };
 } {
   const iterations = options.iterations ?? 3;
@@ -187,7 +203,7 @@ function prepareArgon2(
   return {
     variant,
     password: typeof password === "string"
-      ? new TextEncoder().encode(password)
+      ? utf8Encode(password)
       : Uint8Array.from(password),
     salt: Uint8Array.from(salt),
     options: {
@@ -209,19 +225,21 @@ function prepareArgon2(
 
 /** Encrypt AES-CBC using PKCS#7 padding; CBC is unauthenticated. */
 export async function aesCbcEncrypt(
-  key: Bytes,
-  iv: Bytes,
-  plaintext: Bytes,
+  key: Uint8Array,
+  iv: Uint8Array,
+  plaintext: Uint8Array,
 ): Promise<Bytes> {
+  assertAttachedBytes(key); assertAttachedBytes(iv); assertAttachedBytes(plaintext);
   return cbc(key, iv).encrypt(plaintext);
 }
 
 /** Decrypt AES-CBC with PKCS#7 padding; callers must authenticate ciphertext separately. */
 export async function aesCbcDecrypt(
-  key: Bytes,
-  iv: Bytes,
-  ciphertext: Bytes,
+  key: Uint8Array,
+  iv: Uint8Array,
+  ciphertext: Uint8Array,
 ): Promise<Bytes> {
+  assertAttachedBytes(key); assertAttachedBytes(iv); assertAttachedBytes(ciphertext);
   return cbc(key, iv).decrypt(ciphertext);
 }
 
@@ -232,7 +250,8 @@ export class ChaCha20StreamCipher {
   private readonly key: Bytes;
   private readonly nonce: Bytes;
   /** Create a protected-value stream with a 32-byte key and 12-byte nonce. */
-  public constructor(key: Bytes, nonce: Bytes) {
+  public constructor(key: Uint8Array, nonce: Uint8Array) {
+    assertAttachedBytes(key); assertAttachedBytes(nonce);
     if (key.length !== 32 || nonce.length !== 12) {
       throw new RangeError("ChaCha20 requires a 32-byte key and 12-byte nonce");
     }
@@ -240,19 +259,23 @@ export class ChaCha20StreamCipher {
     this.nonce = Uint8Array.from(nonce);
   }
   /** XOR the next keystream bytes into `data`; mutates the supplied buffer. */
-  public transform(data: Bytes): void {
-    if (this.disposed) throw new Error("ChaCha20 stream is disposed");
-    const withinBlock = this.offset % 64;
-    const stream = chacha20(
-      this.key,
-      this.nonce,
-      new Uint8Array(data.length + withinBlock),
-      Math.floor(this.offset / 64),
-    );
-    for (let i = 0; i < data.length; i++) data[i] ^= stream[i + withinBlock];
-    this.offset += data.length;
-    wipeBytes(stream);
+  public transform(data: Uint8Array): void {
+    if (this.disposed) throw new CryptoError("CRYPTO_CLOSED", "ChaCha20 stream is disposed");
+    assertAttachedBytes(data);
+    let done = 0;
+    while (done < data.length) {
+      const withinBlock = this.offset % 64;
+      const take = Math.min(64 - withinBlock, data.length - done);
+      const scratch = new Uint8Array(withinBlock + take);
+      try {
+        const stream = chacha20(this.key, this.nonce, scratch, Math.floor(this.offset / 64));
+        try { for (let i = 0; i < take; i++) data[done + i] ^= stream[withinBlock + i]; }
+        finally { wipeBytes(stream); }
+      } finally { wipeBytes(scratch); }
+      this.offset += take; done += take;
+    }
   }
+  public [Symbol.dispose](): void { this.dispose(); }
   /** Wipe the owned key and nonce. */
   public dispose(): void {
     this.disposed = true;
@@ -267,7 +290,8 @@ export class Salsa20StreamCipher {
   private readonly key: Bytes;
   private readonly nonce: Bytes;
   /** Create a protected-value stream with a 16/32-byte key and 8-byte nonce. */
-  public constructor(key: Bytes, nonce: Bytes) {
+  public constructor(key: Uint8Array, nonce: Uint8Array) {
+    assertAttachedBytes(key); assertAttachedBytes(nonce);
     if ((key.length !== 16 && key.length !== 32) || nonce.length !== 8) {
       throw new RangeError(
         "Salsa20 requires a 16/32-byte key and 8-byte nonce",
@@ -277,19 +301,23 @@ export class Salsa20StreamCipher {
     this.nonce = Uint8Array.from(nonce);
   }
   /** XOR the next keystream bytes into `data`; mutates the supplied buffer. */
-  public transform(data: Bytes): void {
-    if (this.disposed) throw new Error("Salsa20 stream is disposed");
-    const withinBlock = this.offset % 64;
-    const stream = salsa20(
-      this.key,
-      this.nonce,
-      new Uint8Array(data.length + withinBlock),
-      Math.floor(this.offset / 64),
-    );
-    for (let i = 0; i < data.length; i++) data[i] ^= stream[i + withinBlock];
-    this.offset += data.length;
-    wipeBytes(stream);
+  public transform(data: Uint8Array): void {
+    if (this.disposed) throw new CryptoError("CRYPTO_CLOSED", "Salsa20 stream is disposed");
+    assertAttachedBytes(data);
+    let done = 0;
+    while (done < data.length) {
+      const withinBlock = this.offset % 64;
+      const take = Math.min(64 - withinBlock, data.length - done);
+      const scratch = new Uint8Array(withinBlock + take);
+      try {
+        const stream = salsa20(this.key, this.nonce, scratch, Math.floor(this.offset / 64));
+        try { for (let i = 0; i < take; i++) data[done + i] ^= stream[withinBlock + i]; }
+        finally { wipeBytes(stream); }
+      } finally { wipeBytes(scratch); }
+      this.offset += take; done += take;
+    }
   }
+  public [Symbol.dispose](): void { this.dispose(); }
   /** Wipe the owned key and nonce. */
   public dispose(): void {
     this.disposed = true;

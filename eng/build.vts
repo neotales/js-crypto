@@ -9,7 +9,7 @@ const supplementalDocs: Partial<Record<(typeof areas)[number], string[]>> = {
 };
 const manifests = Object.fromEntries(
   areas.map((area) => [area, JSON.parse(readTextFileSync(`jsr/${area}/deno.json`))]),
-) as Record<(typeof areas)[number], { name: string; version: string; imports?: Record<string, string> }>;
+) as Record<(typeof areas)[number], { name: string; version: string; imports?: Record<string, string>; exports?: unknown }>;
 const localSiblings = Object.fromEntries(
   Object.values(manifests).map((manifest) => [manifest.name, manifest.version]),
 );
@@ -41,18 +41,17 @@ for (const area of areas) {
     type: "module",
     module: "./mod.js",
     types: "./mod.d.ts",
-    exports: area === "crypto"
-      ? {
-        ".": { types: "./mod.d.ts", import: "./mod.js" },
-        "./shamir": { types: "./shamir.d.ts", import: "./shamir.js" },
-        "./stream_ciphers": { types: "./stream_ciphers.d.ts", import: "./stream_ciphers.js" },
-      }
-      : area === "x509"
-      ? {
-        ".": { types: "./mod.d.ts", import: "./mod.js" },
-        "./pem": { types: "./pem.d.ts", import: "./pem.js" },
-      }
-      : { ".": { types: "./mod.d.ts", import: "./mod.js" } },
+    // npm exports are derived from the JSR export map so subpaths cannot drift.
+    exports: (() => {
+      const raw: unknown = (manifest as { exports?: unknown }).exports;
+      const entries: Array<[string, string]> = typeof raw === "string"
+        ? [[".", raw]]
+        : Object.entries(raw as Record<string, string>);
+      return Object.fromEntries(entries.map(([subpath, target]) => {
+        const base = target.replace(/\.ts$/, "");
+        return [subpath, { types: `${base}.d.ts`, import: `${base}.js` }];
+      }));
+    })(),
     ...(Object.keys(dependencies).length > 0 ? { dependencies } : {}),
     files: ["**/*.js", "**/*.d.ts", "README.md", "LICENSE.md", ...(supplementalDocs[area] ?? [])],
   };

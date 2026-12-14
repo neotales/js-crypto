@@ -17,6 +17,9 @@ export declare class Database {
     private disposed;
     constructor(binaryPool?: BinaryPool);
     get isDisposed(): boolean;
+    /** Alias for `isDisposed` (vael:keepass-aligned). */
+    get closed(): boolean;
+    private assertOpen;
     findEntry(id: KeePassUuid): Entry | undefined;
     findGroup(id: KeePassUuid): Group | undefined;
     walk(onGroup: (group: Group) => void, onEntry: (entry: Entry) => void): void;
@@ -36,6 +39,10 @@ export declare class Database {
     mergeFrom(source: Database, strategy?: MergeStrategy): void;
     copy(): Database;
     dispose(): void;
+    [Symbol.dispose](): void;
+    /** Redacted serialization: never emits titles, fields, or binary contents. */
+    toJSON(): string;
+    toString(): string;
     [inspect](): string;
 }
 export { MergeStrategy };

@@ -1,5 +1,6 @@
 import { type Bytes, ChaCha20StreamCipher, wipeBytes } from "@neotales/crypto";
 import { invalidArgument } from "./errors.ts";
+import { utf8Decode, utf8Encode } from "./text.ts";
 
 const inspect = Symbol.for("nodejs.util.inspect.custom");
 
@@ -27,7 +28,7 @@ export class SecretBytes {
     this.encrypted = Uint8Array.from(plaintext);
     const cipher = new ChaCha20StreamCipher(this.key, this.nonce);
     try {
-      cipher.transform(this.encrypted as unknown as Bytes);
+      cipher.transform(this.encrypted);
     } finally {
       cipher.dispose();
     }
@@ -49,7 +50,7 @@ export class SecretBytes {
     const output = Uint8Array.from(this.encrypted);
     const cipher = new ChaCha20StreamCipher(this.key, this.nonce);
     try {
-      cipher.transform(output as unknown as Bytes);
+      cipher.transform(output);
     } finally {
       cipher.dispose();
     }
@@ -80,13 +81,19 @@ export class SecretBytes {
     this.onDispose?.();
   }
 
+  public [Symbol.dispose](): void { this.dispose(); }
+
   public [inspect](): string {
     return `SecretBytes { length: ${this.plaintextLength}, disposed: ${this.disposed} }`;
   }
 
-  /** Returns a diagnostic summary without serializing encrypted storage bytes. */
+  /** Redacted serialization: never emits secret bytes or plaintext. */
   public toJSON(): string {
-    return this[inspect]();
+    return "[REDACTED]";
+  }
+
+  public toString(): string {
+    return "[REDACTED]";
   }
 }
 
@@ -94,7 +101,7 @@ export class SecretString {
   private readonly bytes: SecretBytes;
 
   public constructor(value: string, options: SecretOptions = {}) {
-    this.bytes = new SecretBytes(new TextEncoder().encode(value), options);
+    this.bytes = new SecretBytes(utf8Encode(value), options);
   }
 
   public get length(): number {
@@ -106,24 +113,26 @@ export class SecretString {
   }
 
   public reveal(): string {
-    return this.bytes.withRevealed((value) =>
-      new TextDecoder("utf-8", { fatal: true }).decode(value)
-    );
+    return this.bytes.withRevealed((value) => utf8Decode(value, true));
   }
 
   public withRevealed<T>(operation: (value: string) => T): T {
-    return this.bytes.withRevealed((value) =>
-      operation(new TextDecoder("utf-8", { fatal: true }).decode(value))
-    );
+    return this.bytes.withRevealed((value) => operation(utf8Decode(value, true)));
   }
 
   public clone(): SecretString {
-    return new SecretString(this.reveal());
+    // Clone via revealed bytes without retaining an intermediate JS string beyond the new SecretBytes copy.
+    return this.bytes.withRevealed((value) => new SecretString(utf8Decode(value, true)));
   }
 
   public dispose(): void {
     this.bytes.dispose();
   }
+
+  public [Symbol.dispose](): void { this.dispose(); }
+
+  public toJSON(): string { return "[REDACTED]"; }
+  public toString(): string { return "[REDACTED]"; }
 
   public [inspect](): string {
     return `SecretString { length: ${this.length}, disposed: ${this.isDisposed} }`;
@@ -135,7 +144,7 @@ export class ProtectedValue {
 
   public constructor(value: Uint8Array | string, options: SecretOptions = {}) {
     this.value = typeof value === "string"
-      ? new SecretBytes(new TextEncoder().encode(value), options)
+      ? new SecretBytes(utf8Encode(value), options)
       : new SecretBytes(value, options);
   }
 
@@ -166,9 +175,7 @@ export class ProtectedValue {
   }
 
   public revealText(): string {
-    return this.value.withRevealed((value) =>
-      new TextDecoder("utf-8", { fatal: true }).decode(value)
-    );
+    return this.value.withRevealed((value) => utf8Decode(value, true));
   }
 
   public withRevealedBytes<T>(operation: (value: Uint8Array) => T): T {
@@ -176,26 +183,32 @@ export class ProtectedValue {
   }
 
   public withRevealedText<T>(operation: (value: string) => T): T {
-    return this.value.withRevealed((value) =>
-      operation(new TextDecoder("utf-8", { fatal: true }).decode(value))
-    );
+    return this.value.withRevealed((value) => operation(utf8Decode(value, true)));
   }
 
   public clone(): ProtectedValue {
-    return this.value.withRevealed((value) => new ProtectedValue(value));
+    const cloned = Object.create(ProtectedValue.prototype) as ProtectedValue;
+    (cloned as unknown as { value: SecretBytes }).value = this.value.clone();
+    return cloned;
   }
 
   public dispose(): void {
     this.value.dispose();
   }
 
+  public [Symbol.dispose](): void { this.dispose(); }
+
   public [inspect](): string {
     return `ProtectedValue { length: ${this.length}, disposed: ${this.isDisposed} }`;
   }
 
-  /** Returns a diagnostic summary; use `revealBytes` for intentional access. */
+  /** Redacted serialization; use `revealBytes` for intentional access. */
   public toJSON(): string {
-    return this[inspect]();
+    return "[REDACTED]";
+  }
+
+  public toString(): string {
+    return "[REDACTED]";
   }
 }
 

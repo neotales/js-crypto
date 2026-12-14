@@ -14,6 +14,7 @@ export interface PemBlock {
  */
 export declare function decodePem(input: string, options?: {
     maxBytes?: number;
+    expectedLabel?: string;
 }): PemBlock;
 /** Encodes one DER value as a conventional PEM block with 64-column base64 lines. */
 export declare function encodePem(label: string, input: Uint8Array): string;

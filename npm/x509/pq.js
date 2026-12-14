@@ -1,13 +1,7 @@
 import { ml_dsa44, ml_dsa65, ml_dsa87 } from "@noble/post-quantum/ml-dsa.js";
-/** RFC 9881 ML-DSA and RFC 9935 ML-KEM algorithm identifiers. */
-export const PQ_OIDS = Object.freeze({
-    mldsa44: "2.16.840.1.101.3.4.3.17",
-    mldsa65: "2.16.840.1.101.3.4.3.18",
-    mldsa87: "2.16.840.1.101.3.4.3.19",
-    mlkem512: "2.16.840.1.101.3.4.4.1",
-    mlkem768: "2.16.840.1.101.3.4.4.2",
-    mlkem1024: "2.16.840.1.101.3.4.4.3",
-});
+import { PQ_OIDS } from "./oids.js";
+import { X509Error } from "./errors.js";
+export { PQ_OIDS };
 const ML_DSA_LENGTHS = {
     mldsa44: { publicKey: 1312, signature: 2420 },
     mldsa65: { publicKey: 1952, signature: 3309 },
@@ -20,11 +14,11 @@ const ML_KEM_KEY_LENGTHS = {
 };
 function readTlv(bytes, offset, limit) {
     if (offset >= limit)
-        throw new TypeError("Truncated DER value");
+        throw new X509Error("X509_FORMAT", "Truncated DER value");
     const start = offset;
     const tag = bytes[offset++];
     if ((tag & 0x1f) === 0x1f || offset >= limit)
-        throw new TypeError("Unsupported or truncated DER tag");
+        throw new X509Error("X509_FORMAT", "Unsupported or truncated DER tag");
     const first = bytes[offset++];
     let length;
     if (first < 0x80)
@@ -32,18 +26,18 @@ function readTlv(bytes, offset, limit) {
     else {
         const count = first & 0x7f;
         if (count === 0 || count > 4 || offset + count > limit || bytes[offset] === 0) {
-            throw new TypeError("Invalid DER length");
+            throw new X509Error("X509_FORMAT", "Invalid DER length");
         }
         length = 0;
         for (let index = 0; index < count; index++)
             length = length * 256 + bytes[offset++];
         if (length < 128)
-            throw new TypeError("Non-minimal DER length");
+            throw new X509Error("X509_FORMAT", "Non-minimal DER length");
     }
     const content = offset;
     const end = content + length;
     if (end > limit)
-        throw new TypeError("DER value exceeds its container");
+        throw new X509Error("X509_FORMAT", "DER value exceeds its container");
     return { tag, start, content, end };
 }
 function children(bytes, container) {
@@ -57,17 +51,17 @@ function children(bytes, container) {
 }
 function oid(bytes, item) {
     if (item.tag !== 0x06 || item.content === item.end)
-        throw new TypeError("Expected DER OBJECT IDENTIFIER");
+        throw new X509Error("X509_FORMAT", "Expected DER OBJECT IDENTIFIER");
     const values = [];
     let value = 0;
     let open = false;
     for (let index = item.content; index < item.end; index++) {
         const byte = bytes[index];
         if (!open && byte === 0x80)
-            throw new TypeError("Non-minimal OBJECT IDENTIFIER arc");
+            throw new X509Error("X509_FORMAT", "Non-minimal OBJECT IDENTIFIER arc");
         value = value * 128 + (byte & 0x7f);
         if (!Number.isSafeInteger(value))
-            throw new TypeError("OBJECT IDENTIFIER arc is too large");
+            throw new X509Error("X509_FORMAT", "OBJECT IDENTIFIER arc is too large");
         open = (byte & 0x80) !== 0;
         if (!open) {
             values.push(value);
@@ -75,20 +69,20 @@ function oid(bytes, item) {
         }
     }
     if (open || values.length === 0)
-        throw new TypeError("Truncated OBJECT IDENTIFIER");
+        throw new X509Error("X509_FORMAT", "Truncated OBJECT IDENTIFIER");
     const first = values.shift();
     const arc0 = Math.min(Math.floor(first / 40), 2);
     return [arc0, first - arc0 * 40, ...values].join(".");
 }
 function algorithm(bytes, item) {
     if (item.tag !== 0x30)
-        throw new TypeError("Expected AlgorithmIdentifier SEQUENCE");
+        throw new X509Error("X509_FORMAT", "Expected AlgorithmIdentifier SEQUENCE");
     const fields = children(bytes, item);
     if (fields.length < 1 || fields.length > 2)
-        throw new TypeError("Malformed AlgorithmIdentifier");
+        throw new X509Error("X509_FORMAT", "Malformed AlgorithmIdentifier");
     const value = oid(bytes, fields[0]);
     if ((classifySignature(value) || classifyKey(value)) && fields.length !== 1) {
-        throw new TypeError("PQ AlgorithmIdentifier parameters must be absent");
+        throw new X509Error("X509_FORMAT", "PQ AlgorithmIdentifier parameters must be absent");
     }
     return value;
 }
@@ -118,47 +112,47 @@ export function parsePqCertificate(input) {
     const bytes = Uint8Array.from(input);
     const certificate = readTlv(bytes, 0, bytes.length);
     if (certificate.tag !== 0x30 || certificate.end !== bytes.length)
-        throw new TypeError("Expected one complete DER Certificate");
+        throw new X509Error("X509_FORMAT", "Expected one complete DER Certificate");
     const certFields = children(bytes, certificate);
     if (certFields.length !== 3 || certFields[0].tag !== 0x30 || certFields[2].tag !== 0x03) {
-        throw new TypeError("Malformed DER Certificate");
+        throw new X509Error("X509_FORMAT", "Malformed DER Certificate");
     }
     const tbsFields = children(bytes, certFields[0]);
     let index = tbsFields[0]?.tag === 0xa0 ? 1 : 0;
     if (tbsFields.length < index + 6)
-        throw new TypeError("Malformed TBSCertificate");
+        throw new X509Error("X509_FORMAT", "Malformed TBSCertificate");
     const tbsSignature = tbsFields[index + 1];
     const outerSignatureAlgorithm = algorithm(bytes, certFields[1]);
     if (algorithm(bytes, tbsSignature) !== outerSignatureAlgorithm) {
-        throw new TypeError("Certificate signature AlgorithmIdentifiers do not match");
+        throw new X509Error("X509_FORMAT", "Certificate signature AlgorithmIdentifiers do not match");
     }
     index += 4; // serial, signature, issuer, validity
     const subject = tbsFields[index++];
     const spki = tbsFields[index];
     if (!subject || subject.tag !== 0x30 || !spki || spki.tag !== 0x30)
-        throw new TypeError("Malformed SubjectPublicKeyInfo");
+        throw new X509Error("X509_FORMAT", "Malformed SubjectPublicKeyInfo");
     const spkiFields = children(bytes, spki);
     if (spkiFields.length !== 2 || spkiFields[1].tag !== 0x03)
-        throw new TypeError("Malformed SubjectPublicKeyInfo");
+        throw new X509Error("X509_FORMAT", "Malformed SubjectPublicKeyInfo");
     const signatureAlgorithm = classifySignature(outerSignatureAlgorithm);
     const subjectPublicKeyAlgorithm = classifyKey(algorithm(bytes, spkiFields[0]));
     const signatureBits = certFields[2];
     const publicBits = spkiFields[1];
     if (signatureBits.content === signatureBits.end || bytes[signatureBits.content] !== 0 ||
         publicBits.content === publicBits.end || bytes[publicBits.content] !== 0) {
-        throw new TypeError("PQ certificate BIT STRING must have zero unused bits");
+        throw new X509Error("X509_FORMAT", "PQ certificate BIT STRING must have zero unused bits");
     }
     const signature = bytes.slice(signatureBits.content + 1, signatureBits.end);
     const subjectPublicKey = bytes.slice(publicBits.content + 1, publicBits.end);
     if (signatureAlgorithm && signature.length !== ML_DSA_LENGTHS[signatureAlgorithm].signature) {
-        throw new TypeError(`${signatureAlgorithm} signature must be ${ML_DSA_LENGTHS[signatureAlgorithm].signature} bytes`);
+        throw new X509Error("X509_FORMAT", `${signatureAlgorithm} signature must be ${ML_DSA_LENGTHS[signatureAlgorithm].signature} bytes`);
     }
     if (subjectPublicKeyAlgorithm) {
         const expectedKeyLength = subjectPublicKeyAlgorithm.startsWith("mlkem")
             ? ML_KEM_KEY_LENGTHS[subjectPublicKeyAlgorithm]
             : ML_DSA_LENGTHS[subjectPublicKeyAlgorithm].publicKey;
         if (subjectPublicKey.length !== expectedKeyLength) {
-            throw new TypeError(`${subjectPublicKeyAlgorithm} subject public key must be ${expectedKeyLength} bytes`);
+            throw new X509Error("X509_FORMAT", `${subjectPublicKeyAlgorithm} subject public key must be ${expectedKeyLength} bytes`);
         }
     }
     return {
@@ -182,15 +176,15 @@ export function parsePqCertificate(input) {
  */
 export async function verifyPqCertificateSignature(certificate, issuerAlgorithm, issuerPublicKey, verifier) {
     if (!certificate.signatureAlgorithm)
-        throw new TypeError("Certificate does not use an identified ML-DSA signature");
+        throw new X509Error("X509_FORMAT", "Certificate does not use an identified ML-DSA signature");
     if (issuerAlgorithm !== certificate.signatureAlgorithm)
-        throw new TypeError("Issuer key algorithm does not match certificate signature algorithm");
+        throw new X509Error("X509_FORMAT", "Issuer key algorithm does not match certificate signature algorithm");
     const lengths = ML_DSA_LENGTHS[issuerAlgorithm];
     if (issuerPublicKey.length !== lengths.publicKey) {
-        throw new TypeError(`ML-DSA public key must be ${lengths.publicKey} bytes`);
+        throw new X509Error("X509_FORMAT", `ML-DSA public key must be ${lengths.publicKey} bytes`);
     }
     if (certificate.signature.length !== lengths.signature) {
-        throw new TypeError(`ML-DSA signature must be ${lengths.signature} bytes`);
+        throw new X509Error("X509_FORMAT", `ML-DSA signature must be ${lengths.signature} bytes`);
     }
     if (verifier) {
         return await verifier(issuerAlgorithm, certificate.signature.slice(), certificate.tbsCertificate.slice(), Uint8Array.from(issuerPublicKey));

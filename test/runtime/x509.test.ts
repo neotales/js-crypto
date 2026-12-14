@@ -1,4 +1,4 @@
-import { decodePem, encodePem, validateDer } from "@neotales/x509";
+import { decodePem, encodePem, validateDer } from "@neotales/x509/pem";
 import { assert, equalBytes } from "./assert.ts";
 
 export async function run(): Promise<number> {

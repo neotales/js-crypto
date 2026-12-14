@@ -38,16 +38,16 @@
       "description": "Run runtime suites on VaelJS compatibility profile"
     },
     "test:vaeljs-native": {
-      "command": "bun eng/runtime-lane.ts vaeljs-native crypto/crypto crypto/age crypto/x509",
-      "description": "Run runtime suites on VaelJS native profile (keepass excluded, matching check.yml matrix)"
+      "command": "bun eng/runtime-lane.ts vaeljs-native",
+      "description": "Run runtime suites on VaelJS native profile (all 4 packages)"
     },
     "test:vaeljs-lite": {
       "command": "bun eng/runtime-lane.ts vaeljs-lite",
       "description": "Run runtime suites on VaelJS Lite compatibility profile"
     },
     "test:vaeljs-lite-native": {
-      "command": "bun eng/runtime-lane.ts vaeljs-lite-native crypto/crypto crypto/age crypto/x509",
-      "description": "Run runtime suites on VaelJS Lite native profile (keepass excluded, matching check.yml matrix)"
+      "command": "bun eng/runtime-lane.ts vaeljs-lite-native",
+      "description": "Run runtime suites on VaelJS Lite native profile (all 4 packages)"
     },
     "test:matrix": {
       "command": "vjs eng/scripts/test-matrix.vts",

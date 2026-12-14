@@ -1,5 +1,7 @@
 import { Database } from "../database.ts";
-import { semanticToDatabase } from "../xml/model_codec.ts";
+import { semanticToDatabase, wipeSemanticDatabase } from "../xml/model_codec.ts";
+import { resolveLimits, type KeePassLimits } from "../limits.ts";
+import { resourceLimit } from "../errors.ts";
 import { importXml } from "../xml.ts";
 import { writeEncryptedDatabaseXml } from "../xml/encrypted_writer.ts";
 import {
@@ -29,7 +31,27 @@ export interface Kdbx4Options {
   signal?: AbortSignal;
   maxBytes?: number;
   maxKdfRounds?: number;
+  /** Resource limits enforced during open (merged over `DEFAULT_LIMITS`). */
+  limits?: Partial<KeePassLimits>;
+  /** `"trusted"` permits the documented higher Argon2 work ceiling; `"standard"` uses defaults. */
+  profile?: "standard" | "trusted";
 }
+
+/** Options for {@link saveDatabase}; `settings` preserves an opened settings object. */
+export interface KeePassSaveOptions {
+  preset?: "recommended" | "compatible" | "preserve";
+  settings?: Kdbx4SaveSettings;
+  signal?: AbortSignal;
+}
+
+const RECOMMENDED_SAVE_SETTINGS: Kdbx4SaveSettings = {
+  version: 1,
+  formatVersion: "4.1",
+  kdf: { kind: "aes-kdf", rounds: 1 },
+  cipher: "aes-256-cbc",
+  compression: "none",
+  streamId: 2,
+};
 
 function check(signal?: AbortSignal): void {
   if (signal?.aborted) throw cancelled();
@@ -58,6 +80,10 @@ export async function openDatabase(
     throw invalidArgument("KDBX composite key must contain 32 bytes");
   }
   check(options.signal);
+  const limits = resolveLimits(options.limits);
+  if (options.profile === "trusted") {
+    limits.maxArgon2WorkKibPasses = Math.max(limits.maxArgon2WorkKibPasses, limits.maxArgon2MemoryKiB * limits.maxArgon2Iterations);
+  }
   const opened = await openKdbx4(bytes, {
     compositeKey,
     maxBytes: options.maxBytes,
@@ -72,10 +98,17 @@ export async function openDatabase(
         legacyBinaryReferences: false,
         innerBinaries: opened.binaries,
         signal: options.signal,
+        limits,
       })
     );
     check(options.signal);
     const database = semanticToDatabase(semantic);
+    wipeSemanticDatabase(semantic);
+    const entryCount = countEntries(database.root);
+    if (entryCount > limits.maxEntries) {
+      database.dispose();
+      throw resourceLimit("KDBX entry count exceeds the configured limit", { limit: "maxEntries", requested: entryCount, maximum: limits.maxEntries });
+    }
     try {
       check(options.signal);
       return { database, settings: opened.settings };
@@ -103,9 +136,30 @@ export async function openDatabase(
 export async function saveDatabase(
   database: Database,
   compositeKey: Uint8Array,
-  profile: Kdbx4SaveSettings,
+  profile?: Kdbx4SaveSettings | KeePassSaveOptions,
   options: Pick<Kdbx4Options, "signal"> = {},
 ): Promise<Uint8Array> {
+  // Third argument may be legacy raw settings, a KeePassSaveOptions object,
+  // or omitted (recommended defaults).
+  let resolvedProfile: Kdbx4SaveSettings;
+  let resolvedSignal = options.signal;
+  if (profile === undefined) {
+    resolvedProfile = { ...RECOMMENDED_SAVE_SETTINGS, kdf: { ...RECOMMENDED_SAVE_SETTINGS.kdf } };
+  } else if (profile === null || typeof profile !== "object" || "version" in profile || "kdf" in profile) {
+    resolvedProfile = profile as Kdbx4SaveSettings;
+  } else {
+    const saveOptions = profile as KeePassSaveOptions;
+    resolvedSignal = saveOptions.signal ?? resolvedSignal;
+    if (saveOptions.settings !== undefined) {
+      resolvedProfile = saveOptions.settings;
+    } else if (saveOptions.preset === "preserve") {
+      throw invalidArgument("preset \"preserve\" requires settings from openDatabase");
+    } else {
+      resolvedProfile = { ...RECOMMENDED_SAVE_SETTINGS, kdf: { ...RECOMMENDED_SAVE_SETTINGS.kdf }, ...(saveOptions.preset === "compatible" ? { formatVersion: "4.0" as const } : {}) };
+    }
+    options = { ...options, signal: resolvedSignal };
+  }
+  profile = resolvedProfile;
   check(options.signal);
   if (!(compositeKey instanceof Uint8Array) || compositeKey.length !== 32) {
     throw invalidArgument("KDBX composite key must contain 32 bytes");
@@ -178,4 +232,21 @@ function validateSettings(profile: Kdbx4SaveSettings): void {
       kdf.parallelism > 16 || kdf.memoryKiB * kdf.iterations > 16_777_216
     ) throw invalidArgument("Invalid KDBX save settings");
   } else throw invalidArgument("Invalid KDBX save settings");
+}
+
+function countEntries(root: Database["root"]): number {
+  let count = 0;
+  const stack: Array<typeof root> = [root];
+  const seen = new Set<unknown>();
+  while (stack.length > 0) {
+    const group = stack.pop()!;
+    if (seen.has(group)) break;
+    seen.add(group);
+    count += group.entries.length;
+    for (const history of group.entries) {
+      for (const h of history.history) count += 1;
+    }
+    for (const child of group.groups) stack.push(child);
+  }
+  return count;
 }

@@ -10,7 +10,7 @@ import type { Bytes } from "./utils.ts";
  * must fit through block 0xffffffff, inclusive. This allocates an output as large
  * as `input`; callers must keep it within the runtime's typed-array allocation limit.
  */
-export declare function chacha20(key: Bytes, nonce: Bytes, input: Bytes, counter?: number): Bytes;
+export declare function chacha20(key: Uint8Array, nonce: Uint8Array, input: Uint8Array, counter?: number): Bytes;
 /**
  * XORs bytes with Salsa20/20 keystream; this primitive provides no authentication.
  * `key` is 16 or 32 bytes and `nonce` is 8 bytes. Never reuse a nonce with the same key.
@@ -18,7 +18,7 @@ export declare function chacha20(key: Bytes, nonce: Bytes, input: Bytes, counter
  * through `Number.MAX_SAFE_INTEGER`, so higher counters are not supported. The call
  * allocates an output as large as `input`; callers must keep it within runtime limits.
  */
-export declare function salsa20(key: Bytes, nonce: Bytes, input: Bytes, counter?: number): Bytes;
+export declare function salsa20(key: Uint8Array, nonce: Uint8Array, input: Uint8Array, counter?: number): Bytes;
 /**
  * Encrypts and authenticates with RFC 8439 ChaCha20-Poly1305; output is ciphertext followed by its 16-byte tag.
  * `key` is 32 bytes; `nonce` is 12 bytes and must never repeat under the same key.
@@ -31,7 +31,7 @@ export declare function salsa20(key: Bytes, nonce: Bytes, input: Bytes, counter?
  * `RangeError`; other backend validation failures propagate. JavaScript
  * execution is not guaranteed constant-time.
  */
-export declare function chacha20Poly1305Encrypt(key: Bytes, nonce: Bytes, plaintext: Bytes, aad?: Bytes): Bytes;
+export declare function chacha20Poly1305Encrypt(key: Uint8Array, nonce: Uint8Array, plaintext: Uint8Array, aad?: Uint8Array): Bytes;
 /**
  * Authenticates before decrypting; rejects truncated or modified ciphertext.
  * `key` is 32 bytes and `nonce` is 12 bytes; the nonce must match the encryption
@@ -44,4 +44,4 @@ export declare function chacha20Poly1305Encrypt(key: Bytes, nonce: Bytes, plaint
  * Other backend validation failures propagate. JavaScript execution is not
  * guaranteed constant-time.
  */
-export declare function chacha20Poly1305Decrypt(key: Bytes, nonce: Bytes, input: Bytes, aad?: Bytes): Bytes;
+export declare function chacha20Poly1305Decrypt(key: Uint8Array, nonce: Uint8Array, input: Uint8Array, aad?: Uint8Array): Bytes;

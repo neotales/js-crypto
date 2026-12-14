@@ -1,28 +1,19 @@
+import { base64Decode, base64Encode } from "./text.js";
+import { PemError, X509Error } from "./errors.js";
 /** Maximum accepted decoded block size. */
 export const DEFAULT_MAX_PEM_BYTES = 1_048_576;
 const MAX_DER_DEPTH = 64;
 const LABEL = "[A-Z0-9](?:[A-Z0-9 -]*[A-Z0-9])?";
 function decodeBase64(encoded) {
-    const fromBase64 = Uint8Array.fromBase64;
-    if (fromBase64) {
-        const bytes = fromBase64.call(Uint8Array, encoded);
-        if (bytes.toBase64?.() !== encoded)
-            throw new TypeError("PEM payload is not canonical base64");
-        return bytes;
+    try {
+        return base64Decode(encoded);
     }
-    const binary = atob(encoded);
-    if (btoa(binary) !== encoded)
-        throw new TypeError("PEM payload is not canonical base64");
-    return Uint8Array.from(binary, (char) => char.charCodeAt(0));
+    catch {
+        throw new PemError("PEM payload is not canonical base64");
+    }
 }
 function encodeBase64(bytes) {
-    const toBase64 = bytes.toBase64;
-    if (toBase64)
-        return toBase64.call(bytes);
-    let binary = "";
-    for (const byte of bytes)
-        binary += String.fromCharCode(byte);
-    return btoa(binary);
+    return base64Encode(bytes);
 }
 function maxBytesOption(maxBytes) {
     const resolved = maxBytes ?? DEFAULT_MAX_PEM_BYTES;
@@ -53,23 +44,32 @@ export function decodePem(input, options = {}) {
     const begin = header.exec(lines[first] ?? "");
     const end = footer.exec(lines[last] ?? "");
     if (!begin || !end || begin[1] !== end[1] || last <= first + 1)
-        throw new TypeError("Expected one PEM block with matching labels and separate framing lines");
+        throw new PemError("Expected one PEM block with matching labels and separate framing lines");
+    if (options.expectedLabel !== undefined && begin[1] !== options.expectedLabel)
+        throw new PemError("PEM label does not match expectedLabel");
     const bodyLines = lines.slice(first + 1, last);
     if (bodyLines.some((line) => !line || line.length > 64 || !/^[A-Za-z0-9+/=]+$/.test(line))) {
-        throw new TypeError("PEM body must contain base64 on lines of at most 64 characters");
+        throw new PemError("PEM body must contain base64 on lines of at most 64 characters");
     }
     const encodedLength = bodyLines.reduce((total, line) => total + line.length, 0);
     if (encodedLength > maxEncodedLength)
         throw new RangeError("PEM payload exceeds maxBytes");
     const encoded = bodyLines.join("");
     if (!encoded || encoded.length % 4 !== 0 || !/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(encoded)) {
-        throw new TypeError("PEM payload is not canonical base64");
+        throw new PemError("PEM payload is not canonical base64");
     }
     const decodedLength = encoded.length / 4 * 3 - (encoded.endsWith("==") ? 2 : encoded.endsWith("=") ? 1 : 0);
     if (decodedLength > maxBytes)
         throw new RangeError("PEM payload exceeds maxBytes");
     const der = decodeBase64(encoded);
-    validateDer(der, { maxBytes });
+    try {
+        validateDer(der, { maxBytes });
+    }
+    catch (e) {
+        if (e instanceof RangeError)
+            throw e;
+        throw new PemError(e instanceof Error ? e.message : "Invalid DER");
+    }
     const lineOffsets = [];
     let sourceOffset = 0;
     for (const line of lines) {
@@ -87,7 +87,7 @@ export function decodePem(input, options = {}) {
 /** Encodes one DER value as a conventional PEM block with 64-column base64 lines. */
 export function encodePem(label, input) {
     if (!new RegExp(`^${LABEL}$`).test(label))
-        throw new TypeError("PEM label must be uppercase words");
+        throw new PemError("PEM label must be uppercase words");
     const der = validateDer(input);
     const encoded = encodeBase64(der);
     const lines = encoded.match(/.{1,64}/g) ?? [];
@@ -105,28 +105,28 @@ export function validateDer(input, options = {}) {
     const bytes = input;
     function value(start, limit, depth) {
         if (depth > MAX_DER_DEPTH)
-            throw new TypeError(`DER nesting exceeds limit at offset ${start}`);
+            throw new X509Error("X509_FORMAT", `DER nesting exceeds limit at offset ${start}`);
         if (start + 2 > limit)
-            throw new TypeError(`Invalid DER at offset ${start}`);
+            throw new X509Error("X509_FORMAT", `Invalid DER at offset ${start}`);
         let offset = start;
         const tag = bytes[offset++];
         if ((tag & 0x1f) === 0x1f)
-            throw new TypeError(`High-tag DER is unsupported at offset ${start}`);
+            throw new X509Error("X509_FORMAT", `High-tag DER is unsupported at offset ${start}`);
         const firstLength = bytes[offset++];
         let length = firstLength;
         if (firstLength & 0x80) {
             const count = firstLength & 0x7f;
             if (!count || count > 4 || offset + count > limit || bytes[offset] === 0)
-                throw new TypeError(`Non-canonical DER length at offset ${start}`);
+                throw new X509Error("X509_FORMAT", `Non-canonical DER length at offset ${start}`);
             length = 0;
             for (let i = 0; i < count; i++)
                 length = length * 256 + bytes[offset++];
             if (length < 128 || !Number.isSafeInteger(length))
-                throw new TypeError(`Non-canonical DER length at offset ${start}`);
+                throw new X509Error("X509_FORMAT", `Non-canonical DER length at offset ${start}`);
         }
         const end = offset + length;
         if (end > limit)
-            throw new TypeError(`Truncated DER value at offset ${start}`);
+            throw new X509Error("X509_FORMAT", `Truncated DER value at offset ${start}`);
         if ((tag & 0x20) !== 0) {
             while (offset < end)
                 offset = value(offset, end, depth + 1);
@@ -135,16 +135,16 @@ export function validateDer(input, options = {}) {
             const redundantPositiveSign = length > 1 && bytes[offset] === 0 && !(bytes[offset + 1] & 0x80);
             const redundantNegativeSign = length > 1 && bytes[offset] === 0xff && (bytes[offset + 1] & 0x80) !== 0;
             if ((tag === 0x02 || tag === 0x0a) && (length === 0 || redundantPositiveSign || redundantNegativeSign))
-                throw new TypeError(`Non-canonical DER integer at offset ${start}`);
+                throw new X509Error("X509_FORMAT", `Non-canonical DER integer at offset ${start}`);
             if (tag === 0x05 && length !== 0)
-                throw new TypeError(`Invalid DER NULL at offset ${start}`);
+                throw new X509Error("X509_FORMAT", `Invalid DER NULL at offset ${start}`);
             if (tag === 0x03 && (length === 0 || bytes[offset] > 7))
-                throw new TypeError(`Invalid DER bit string at offset ${start}`);
+                throw new X509Error("X509_FORMAT", `Invalid DER bit string at offset ${start}`);
         }
         return end;
     }
     if (!bytes.length || value(0, bytes.length, 0) !== bytes.length)
-        throw new TypeError("DER input must contain exactly one value");
+        throw new X509Error("X509_FORMAT", "DER input must contain exactly one value");
     // Uint8Array.from copies even Node Buffer inputs (whose slice() aliases).
     return Uint8Array.from(input);
 }

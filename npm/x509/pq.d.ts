@@ -1,12 +1,5 @@
-/** RFC 9881 ML-DSA and RFC 9935 ML-KEM algorithm identifiers. */
-export declare const PQ_OIDS: Readonly<{
-    mldsa44: "2.16.840.1.101.3.4.3.17";
-    mldsa65: "2.16.840.1.101.3.4.3.18";
-    mldsa87: "2.16.840.1.101.3.4.3.19";
-    mlkem512: "2.16.840.1.101.3.4.4.1";
-    mlkem768: "2.16.840.1.101.3.4.4.2";
-    mlkem1024: "2.16.840.1.101.3.4.4.3";
-}>;
+import { PQ_OIDS } from "./oids.ts";
+export { PQ_OIDS };
 export type MlDsaName = "mldsa44" | "mldsa65" | "mldsa87";
 export type MlKemName = "mlkem512" | "mlkem768" | "mlkem1024";
 export interface ParsedPqCertificate {

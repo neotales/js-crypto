@@ -1,6 +1,7 @@
+import { utf8Decode, utf8Encode } from "../text.js";
 import { createInnerStream } from "../inner_stream.js";
 import { KeePassError, cancelled, unsupported } from "../errors.js";
-import { semanticToDatabase } from "../xml/model_codec.js";
+import { semanticToDatabase, wipeSemanticDatabase } from "../xml/model_codec.js";
 import { importXml } from "../xml.js";
 import { writeEncryptedDatabaseXml } from "../xml/encrypted_writer.js";
 import { readLegacyDocument, writeLegacyDocument, } from "../legacy/document.js";
@@ -47,6 +48,7 @@ export async function readLegacyDatabase(input, compositeKey, options) {
             semantic.meta.color = undefined;
         }
         const database = semanticToDatabase(semantic);
+        wipeSemanticDatabase(semantic);
         try {
             check(options.signal);
             return { database, settings: document.saveSettings };
@@ -107,11 +109,11 @@ export async function writeLegacyDatabase(database, compositeKey, options) {
             stream = undefined;
         }
         check(options.signal);
-        const text = new TextDecoder("utf-8", { fatal: true }).decode(xml);
+        const text = utf8Decode(xml, true);
         if (!text.startsWith('<?xml version="1.0" encoding="utf-8"?><KeePassFile><Meta>')) {
             throw unsupported("KDBX3 XML writer produced an unexpected document");
         }
-        const withHeaderHash = new TextEncoder().encode(text.replace("<Meta>", "<Meta><HeaderHash></HeaderHash>"));
+        const withHeaderHash = utf8Encode(text.replace("<Meta>", "<Meta><HeaderHash></HeaderHash>"));
         const saveOptions = {
             compositeKey,
             masterSeed,

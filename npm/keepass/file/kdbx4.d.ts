@@ -1,4 +1,5 @@
 import { Database } from "../database.ts";
+import { type KeePassLimits } from "../limits.ts";
 import { type Kdbx4SaveSettings } from "../transport/mod.ts";
 /** Synthetic already-derived key and explicit supported save profile. */
 export type Kdbx4Profile = Kdbx4SaveSettings;
@@ -15,6 +16,16 @@ export interface Kdbx4Options {
     signal?: AbortSignal;
     maxBytes?: number;
     maxKdfRounds?: number;
+    /** Resource limits enforced during open (merged over `DEFAULT_LIMITS`). */
+    limits?: Partial<KeePassLimits>;
+    /** `"trusted"` permits the documented higher Argon2 work ceiling; `"standard"` uses defaults. */
+    profile?: "standard" | "trusted";
+}
+/** Options for {@link saveDatabase}; `settings` preserves an opened settings object. */
+export interface KeePassSaveOptions {
+    preset?: "recommended" | "compatible" | "preserve";
+    settings?: Kdbx4SaveSettings;
+    signal?: AbortSignal;
 }
 /**
  * Authenticates and opens a bounded in-memory KDBX4 document into the mutable model.
@@ -44,4 +55,4 @@ export declare function openDatabase(bytes: Uint8Array, compositeKey: Uint8Array
  * and transport stages and between payload blocks. An active crypto primitive
  * cannot be interrupted.
  */
-export declare function saveDatabase(database: Database, compositeKey: Uint8Array, profile: Kdbx4SaveSettings, options?: Pick<Kdbx4Options, "signal">): Promise<Uint8Array>;
+export declare function saveDatabase(database: Database, compositeKey: Uint8Array, profile?: Kdbx4SaveSettings | KeePassSaveOptions, options?: Pick<Kdbx4Options, "signal">): Promise<Uint8Array>;

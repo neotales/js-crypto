@@ -22,6 +22,10 @@
     "./pem": {
       "types": "./pem.d.ts",
       "import": "./pem.js"
+    },
+    "./oids": {
+      "types": "./oids.d.ts",
+      "import": "./oids.js"
     }
   },
   "dependencies": {

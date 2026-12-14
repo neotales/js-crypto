@@ -16,9 +16,11 @@ export declare class SecretBytes {
     withRevealed<T>(operation: (value: Uint8Array) => T): T;
     clone(): SecretBytes;
     dispose(): void;
+    [Symbol.dispose](): void;
     [inspect](): string;
-    /** Returns a diagnostic summary without serializing encrypted storage bytes. */
+    /** Redacted serialization: never emits secret bytes or plaintext. */
     toJSON(): string;
+    toString(): string;
 }
 export declare class SecretString {
     private readonly bytes;
@@ -29,6 +31,9 @@ export declare class SecretString {
     withRevealed<T>(operation: (value: string) => T): T;
     clone(): SecretString;
     dispose(): void;
+    [Symbol.dispose](): void;
+    toJSON(): string;
+    toString(): string;
     [inspect](): string;
 }
 export declare class ProtectedValue {
@@ -44,9 +49,11 @@ export declare class ProtectedValue {
     withRevealedText<T>(operation: (value: string) => T): T;
     clone(): ProtectedValue;
     dispose(): void;
+    [Symbol.dispose](): void;
     [inspect](): string;
-    /** Returns a diagnostic summary; use `revealBytes` for intentional access. */
+    /** Redacted serialization; use `revealBytes` for intentional access. */
     toJSON(): string;
+    toString(): string;
 }
 export { SecretBytes as Secret };
 export { ProtectedValue as SecretValue };

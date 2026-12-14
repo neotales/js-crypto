@@ -1,4 +1,4 @@
-import { Decrypter, Encrypter, generateX25519Identity, generateHybridIdentity, identityToRecipient, armor, Stanza, } from "age-encryption";
+import { Decrypter, Encrypter, generateX25519Identity, generateHybridIdentity, identityToRecipient as identityToRecipientUpstream, armor, Stanza, } from "age-encryption";
 import { p256 } from "@noble/curves/nist.js";
 import { extract } from "@noble/hashes/hkdf.js";
 import { sha256 } from "@noble/hashes/sha2.js";
@@ -6,23 +6,17 @@ import { AEAD_ChaCha20Poly1305, KDF_HKDF_SHA256, KEM_DHKEM_P256_HKDF_SHA256, KEM
 import { bech32, base64nopad } from "@scure/base";
 import { CipherSuite } from "hpke";
 import { SshRecipient } from "./ssh_recipient.js";
+import { asciiBytes, utf8Decode } from "./text.js";
+import { AgeError } from "./errors.js";
+export { AgeError } from "./errors.js";
 import { createAgeSeekReaderInternal, openSeekableAgeInternal, } from "./seek.js";
-/** Stable capability and input errors surfaced by this wrapper. */
-export class AgeError extends Error {
-    code;
-    constructor(code, message, cause) {
-        super(message, { cause });
-        this.name = "AgeError";
-        this.code = code;
-    }
-}
 const MAX_BYTES = 64 * 1024 * 1024;
 const MAX_CIPHERTEXT_BYTES = MAX_BYTES + 32 * 1024;
 const MAX_IDENTITIES = 64;
 const MIN_SCRYPT_LOG_N = 10;
 const MAX_SCRYPT_LOG_N = 20;
-const TAG_LABEL_CLASSIC = new TextEncoder().encode("age-encryption.org/p256tagv2");
-const TAG_LABEL_HYBRID = new TextEncoder().encode("age-encryption.org/mlkem768p256tagv2");
+const TAG_LABEL_CLASSIC = asciiBytes("age-encryption.org/p256tagv2");
+const TAG_LABEL_HYBRID = asciiBytes("age-encryption.org/mlkem768p256tagv2");
 const TAGGED_SUITE_CLASSIC = new CipherSuite(KEM_DHKEM_P256_HKDF_SHA256, KDF_HKDF_SHA256, AEAD_ChaCha20Poly1305);
 const TAGGED_SUITE_HYBRID = new CipherSuite(KEM_MLKEM768_P256, KDF_HKDF_SHA256, AEAD_ChaCha20Poly1305);
 function taggedRecipient(recipient) {
@@ -57,7 +51,7 @@ function ageBase64(bytes) {
  * Accepts `age1tag…` P-256 or `age1tagpq…` ML-KEM-768/P-256 public recipients;
  * no tagged private identity or decryptor is exposed.
  */
-export function createTaggedV2Recipient(recipient) {
+function createTaggedV2Recipient(recipient) {
     const { key, hybrid } = taggedRecipient(recipient);
     const suite = hybrid ? TAGGED_SUITE_HYBRID : TAGGED_SUITE_CLASSIC;
     const label = hybrid ? TAG_LABEL_HYBRID : TAG_LABEL_CLASSIC;
@@ -142,7 +136,7 @@ function validateHeaderWorkFactor(bytes) {
             throw new AgeError("AGE_INVALID_INPUT", "Age header exceeds 1 MiB");
         throw new AgeError("AGE_INVALID_INPUT", "Truncated age header");
     }
-    const headerText = new TextDecoder().decode(bytes.subarray(0, end));
+    const headerText = utf8Decode(bytes.subarray(0, end), false);
     const stanza = headerText.split("\n").find((line) => line.startsWith("-> scrypt "));
     if (stanza === undefined)
         return;
@@ -249,17 +243,65 @@ function checkRecipients(recipients) {
  */
 export async function generateX25519KeyPair() {
     const identity = await generateX25519Identity();
-    return { identity, recipient: await identityToRecipient(identity) };
+    return { identity, recipient: await identityToRecipientUpstream(identity) };
 }
 /** Generate a native ML-KEM-768 + X25519 hybrid age identity (no fallback). */
 export async function generateHybridKeyPair() {
     const identity = await generateHybridIdentity();
-    return { identity, recipient: await identityToRecipient(identity) };
+    return { identity, recipient: await identityToRecipientUpstream(identity) };
 }
 /** Generate a new hybrid age identity by default. Use generateX25519KeyPair for classical compatibility. */
 export async function generateKeyPair() {
     const identity = await generateHybridIdentity();
-    return { identity, recipient: await identityToRecipient(identity) };
+    return { identity, recipient: await identityToRecipientUpstream(identity) };
+}
+/**
+ * Generate an age identity and recipient (vael:age-aligned).
+ * Defaults to post-quantum hybrid `mlkem768x25519`; pass `{ algorithm: "x25519" }` for classical.
+ */
+export async function generateIdentity(options = {}) {
+    const algorithm = options.algorithm ?? "mlkem768x25519";
+    if (algorithm !== "mlkem768x25519" && algorithm !== "x25519") {
+        throw new AgeError("AGE_INVALID_INPUT", "algorithm must be mlkem768x25519 or x25519");
+    }
+    return algorithm === "x25519" ? await generateX25519KeyPair() : await generateHybridKeyPair();
+}
+/** Derive the recipient string for an identity (vael:age-aligned re-export). */
+export async function identityToRecipient(identity) {
+    try {
+        return await identityToRecipientUpstream(identity);
+    }
+    catch (cause) {
+        throw new AgeError("AGE_IDENTITY", "Invalid age identity", cause);
+    }
+}
+/**
+ * Encrypt for one or more recipients (vael:age-aligned recipient-first order).
+ * SSH recipient lines (`ssh-ed25519 …`/`ssh-rsa …`) are routed to the SSH
+ * recipient implementation when a single such line is given.
+ */
+export async function encrypt(recipients, plaintext, options = {}) {
+    const list = typeof recipients === "string" ? [recipients] : [...recipients];
+    if (options.requirePostQuantum && list.some((r) => !r.startsWith("age1pq1") && !r.startsWith("age1tagpq"))) {
+        throw new AgeError("AGE_UNSUPPORTED", "A post-quantum recipient is required");
+    }
+    if (list.length === 1 && (list[0].startsWith("ssh-ed25519 ") || list[0].startsWith("ssh-rsa "))) {
+        return await encryptForSshRecipient(plaintext, list[0]);
+    }
+    return list.length === 1
+        ? await encryptForRecipient(plaintext, list[0])
+        : await encryptForRecipients(plaintext, list, options);
+}
+/** Decrypt with one or more identities (vael:age-aligned identity-first order). */
+export async function decrypt(identities, ciphertext, options = {}) {
+    const list = typeof identities === "string" ? [identities] : [...identities];
+    return list.length === 1
+        ? await decryptWithIdentity(ciphertext, list[0], options)
+        : await decryptWithIdentities(ciphertext, list, options);
+}
+/** Encrypt for an OpenSSH public-key line; alias kept aligned with `vael:age` naming. */
+export async function encryptWithSshRecipient(publicKeyLine, plaintext, _options = {}) {
+    return await encryptForSshRecipient(plaintext, publicKeyLine);
 }
 /** Encrypt binary plaintext for one supported native age recipient; snapshots plaintext before awaiting. */
 export async function encryptForRecipient(plaintext, recipient) {
@@ -321,9 +363,15 @@ export async function decryptWithIdentity(ciphertext, identity, options = {}) {
     const decrypter = new Decrypter();
     decrypter.addIdentity(identity);
     validateHeaderWorkFactor(ciphertext);
-    const plaintext = await decrypter.decrypt(ciphertext);
+    let plaintext;
+    try {
+        plaintext = await decrypter.decrypt(ciphertext);
+    }
+    catch (cause) {
+        throw new AgeError("AGE_AUTH", "Age decryption failed", cause);
+    }
     if (plaintext.byteLength > maxBytes)
-        throw new AgeError("AGE_INVALID_INPUT", "Decrypted plaintext exceeds maxBytes");
+        throw new AgeError("AGE_LIMIT", "Decrypted plaintext exceeds maxBytes");
     return plaintext;
 }
 /**
@@ -342,10 +390,16 @@ export async function decryptWithIdentities(ciphertext, identities, options = {}
     for (const identity of identities)
         decrypter.addIdentity(identity);
     validateHeaderWorkFactor(ciphertext);
-    const plaintext = await decrypter.decrypt(ciphertext);
+    let plaintext;
+    try {
+        plaintext = await decrypter.decrypt(ciphertext);
+    }
+    catch (cause) {
+        throw new AgeError("AGE_AUTH", "Age decryption failed", cause);
+    }
     checkSignal(options.signal);
     if (plaintext.byteLength > maxBytes)
-        throw new AgeError("AGE_INVALID_INPUT", "Decrypted plaintext exceeds maxBytes");
+        throw new AgeError("AGE_LIMIT", "Decrypted plaintext exceeds maxBytes");
     return plaintext;
 }
 /**
@@ -380,10 +434,16 @@ export async function decryptWithPassphrase(ciphertext, passphrase, options = {}
     const decrypter = new Decrypter();
     decrypter.addPassphrase(passphrase);
     validateHeaderWorkFactor(ciphertext);
-    const plaintext = await decrypter.decrypt(ciphertext);
+    let plaintext;
+    try {
+        plaintext = await decrypter.decrypt(ciphertext);
+    }
+    catch (cause) {
+        throw new AgeError("AGE_AUTH", "Age decryption failed", cause);
+    }
     checkSignal(options.signal);
     if (plaintext.byteLength > maxBytes)
-        throw new AgeError("AGE_INVALID_INPUT", "Decrypted plaintext exceeds maxBytes");
+        throw new AgeError("AGE_LIMIT", "Decrypted plaintext exceeds maxBytes");
     return plaintext;
 }
 /** Encode a binary age file as ASCII armor. */
@@ -413,7 +473,8 @@ export async function encryptStream(plaintext, recipient, options = {}) {
     const maxBytes = resolveStreamMaxBytes(options.maxBytes);
     const maxCiphertextBytes = streamCiphertextBudget(maxBytes);
     checkSignal(signal);
-    checkRecipients([recipient]);
+    const recipientList = typeof recipient === "string" ? [recipient] : [...recipient];
+    checkRecipients(recipientList);
     const sourceReader = plaintext.getReader();
     let encryptedReader;
     let cleaned = false;
@@ -484,7 +545,8 @@ export async function encryptStream(plaintext, recipient, options = {}) {
     let outputBytes = 0;
     try {
         const encrypter = new Encrypter();
-        encrypter.addRecipient(upstreamRecipient(recipient));
+        for (const r of recipientList)
+            encrypter.addRecipient(upstreamRecipient(r));
         const encrypted = await encrypter.encrypt(bounded);
         checkSignal(signal);
         encryptedReader = encrypted.getReader();
@@ -549,11 +611,12 @@ export async function decryptStream(ciphertext, identities, options = {}) {
     const maxBytes = resolveStreamMaxBytes(options.maxBytes);
     const maxCiphertextBytes = streamCiphertextBudget(maxBytes);
     checkSignal(signal);
-    if (identities.length === 0 || identities.length > MAX_IDENTITIES) {
+    const identityList = typeof identities === "string" ? [identities] : [...identities];
+    if (identityList.length === 0 || identityList.length > MAX_IDENTITIES) {
         throw new AgeError("AGE_INVALID_INPUT", "Provide between 1 and 64 identities");
     }
     const decrypter = new Decrypter();
-    for (const identity of [...identities])
+    for (const identity of identityList)
         decrypter.addIdentity(identity);
     const cipherReader = ciphertext.getReader();
     let plaintextReader;
@@ -687,32 +750,58 @@ export async function authenticateDetachedHeader(header, identity) {
         fileKey?.fill(0);
     }
 }
-/** Inspect visible header stanza types without authenticating or validating provenance. */
-export async function inspectAgeHeader(ciphertext) {
+const PQ_STANZAS = new Set(["mlkem768x25519", "mlkem768p256tagv2", "mlkem768p256tag"]);
+const CLASSICAL_STANZAS = new Set(["X25519", "p256tagv2", "p256tag", "ssh-ed25519", "ssh-rsa"]);
+/**
+ * Synchronously inspect visible header stanza types without authenticating or
+ * copying the ciphertext (only the first 1 MiB header is scanned, in place).
+ * Correctly classifies `p256tagv2` / `mlkem768p256tagv2` tagged stanzas and
+ * SSH stanzas. Result is unauthenticated metadata.
+ */
+export function inspect(ciphertext) {
     checkCiphertext(ciphertext);
+    if (ciphertext.buffer.detached) {
+        throw new AgeError("AGE_DETACHED", "ciphertext buffer is detached");
+    }
     let end = -1;
-    for (let index = 0; index <= ciphertext.length - 5; index++) {
+    const scanLimit = Math.min(ciphertext.length, 1024 * 1024 + 5);
+    for (let index = 0; index + 4 < scanLimit; index++) {
         if (ciphertext[index] === 10 && ciphertext[index + 1] === 45 &&
             ciphertext[index + 2] === 45 && ciphertext[index + 3] === 45 &&
             ciphertext[index + 4] === 32) {
             end = index;
             break;
         }
+        if (index > 1024 * 1024)
+            break;
     }
     if (end < 0 || end > 1024 * 1024)
-        throw new AgeError("AGE_INVALID_INPUT", "Invalid or oversized age header");
-    const headerText = new TextDecoder().decode(ciphertext.subarray(0, end));
+        throw new AgeError("AGE_FORMAT", "Invalid or oversized age header");
+    const headerText = utf8Decode(ciphertext.subarray(0, end), false);
     const types = headerText.split("\n").filter((line) => line.startsWith("-> ")).map((line) => line.slice(3).split(" ")[0]);
     const scrypt = headerText.split("\n").find((line) => line.startsWith("-> scrypt "));
-    const classes = new Set(types.map((type) => type === "mlkem768x25519" || type === "mlkem768p256tag" ? "hybrid" :
-        type === "X25519" || type === "p256tag" ? "classical" :
+    const classes = new Set(types.map((type) => PQ_STANZAS.has(type) ? "hybrid" :
+        CLASSICAL_STANZAS.has(type) ? "classical" :
             type === "scrypt" ? "passphrase" : "unknown"));
     const classification = classes.size > 1 ? "mixed" : [...classes][0] ?? "unknown";
-    validateHeaderWorkFactor(Uint8Array.from(ciphertext));
+    let postQuantumStatus = "unknown";
+    if (types.length > 0 && !types.some((t) => !PQ_STANZAS.has(t) && t !== "scrypt")) {
+        postQuantumStatus = "yes";
+    }
+    else if (types.some((t) => CLASSICAL_STANZAS.has(t))) {
+        postQuantumStatus = "no";
+    }
     return {
         authenticated: false,
+        postQuantumStatus,
+        isPostQuantum: postQuantumStatus === "yes",
         stanzaTypes: types,
+        stanzaCount: types.length,
         classification,
         scryptLogN: scrypt === undefined ? null : Number(scrypt.split(" ")[3]),
     };
+}
+/** Backwards-compatible alias for {@link inspect} (now synchronous). */
+export function inspectAgeHeader(ciphertext) {
+    return inspect(ciphertext);
 }

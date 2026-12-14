@@ -87,3 +87,12 @@ export const OIDS = Object.freeze({
     macAddress: "1.3.6.1.1.1.1.22",
     userPrincipalName: "1.3.6.1.4.1.311.20.2.3",
 });
+/** Post-quantum OIDs (single source; `PQ_OIDS` in `pq.ts` re-exports this). */
+export const PQ_OIDS = Object.freeze({
+    mldsa44: OIDS.mlDsa44,
+    mldsa65: OIDS.mlDsa65,
+    mldsa87: OIDS.mlDsa87,
+    mlkem512: OIDS.mlKem512,
+    mlkem768: OIDS.mlKem768,
+    mlkem1024: OIDS.mlKem1024,
+});

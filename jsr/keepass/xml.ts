@@ -1,3 +1,4 @@
+import { utf8Encode } from "./text.ts";
 import { cancelled, malformed, unsupported } from "./errors.ts";
 import { DEFAULT_LIMITS } from "./limits.ts";
 import { bytesToBase64, KeePassUuid } from "./primitives.ts";
@@ -552,7 +553,7 @@ function writeSemanticXml(
     output.push("</DeletedObjects>");
   }
   output.push("</Root></KeePassFile>");
-  return new TextEncoder().encode(output.join(""));
+  return utf8Encode(output.join(""));
 }
 
 function isDefaultMetaTimes(times: SemanticTimes): boolean {
@@ -745,7 +746,7 @@ function writeField(
   output.push("<String>");
   element(output, "Key", field.key);
   if (field.protected) {
-    const encrypted = (field.bytes ?? new TextEncoder().encode(field.value))
+    const encrypted = (field.bytes ?? utf8Encode(field.value))
       .slice();
     context!.protectedStream!.transform(encrypted);
     output.push(

@@ -705,6 +705,7 @@ export function parseInnerHeader(
     throw new FramingError("LIMIT", "Invalid inner-header limit.");
   }
   data = copyBytes(data);
+  try {
   if (data.length > maximum) {
     throw new FramingError("LIMIT", "Inner header exceeds limit.");
   }
@@ -763,6 +764,11 @@ export function parseInnerHeader(
     }
   }
   throw new FramingError("TRUNCATED", "Missing inner header terminator.");
+  } finally {
+    // The owned copy (decrypted XML + stream key + attachments) is wiped on
+    // every path; returned key/binaries are independent copies.
+    wipe(data);
+  }
 }
 function byteStream(data: Uint8Array): ReadableStream<Uint8Array> {
   return new ReadableStream({

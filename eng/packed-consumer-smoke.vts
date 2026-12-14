@@ -30,7 +30,7 @@ const fixtures: Record<string, { runtime: string; types: string }> = {
   crypto: {
     runtime: `import assert from "node:assert/strict";
 import { shamirCombine, shamirSplit } from "@neotales/crypto/shamir";
-import { chacha20 } from "@neotales/crypto/stream_ciphers";
+import { chacha20 } from "@neotales/crypto/stream-ciphers";
 
 const secret = Uint8Array.of(7, 8, 9);
 const shares = shamirSplit(secret, 2, 2, (length) => new Uint8Array(length).fill(3));
@@ -41,7 +41,7 @@ const ciphertext = chacha20(key, nonce, secret);
 assert.deepEqual([...chacha20(key, nonce, ciphertext)], [...secret]);
 `,
     types: `import { shamirCombine, shamirSplit, type ShamirShare } from "@neotales/crypto/shamir";
-import { chacha20 } from "@neotales/crypto/stream_ciphers";
+import { chacha20 } from "@neotales/crypto/stream-ciphers";
 
 const secret = new Uint8Array(new ArrayBuffer(3));
 secret.set([7, 8, 9]);
@@ -80,7 +80,7 @@ assert.throws(() => readKdbx4Header(new Uint8Array()), { code: "TRUNCATED_HEADER
 `,
     types: `import { hotp, readKdbx4Header, openDatabase, saveDatabase, readLegacyDatabase, writeLegacyDatabase, type Kdbx4Header } from "@neotales/keepass";
 
-const code: Promise<string> = hotp(new Uint8Array([1]), 0n);
+const code: string = hotp(new Uint8Array([1]), 0n);
 declare const bytes: Uint8Array;
 async function roundTrip(key: Uint8Array) {
   const opened = await openDatabase(bytes, key);
@@ -367,6 +367,7 @@ assert.deepEqual([...validateDer(der)], [...der]);
           strict: true,
           noEmit: true,
           target: "ES2022",
+          lib: ["ES2022", "ESNext.Disposable", "DOM"],
           module: "NodeNext",
           moduleResolution: "NodeNext",
           skipLibCheck: false,

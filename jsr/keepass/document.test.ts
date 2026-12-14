@@ -641,3 +641,24 @@ Deno.test("Database supports path queries and explicit merge strategy", () => {
   assert(database.canSaveLosslessly, "new database is safe to serialize");
   database.dispose();
 });
+
+Deno.test("compressed legacy binaries enforce cumulative budget during decompression (bomb regression)", async () => {
+  const zeros = new Uint8Array(256 * 1024);
+  const gzipped = new Uint8Array(await new Response(
+    new Blob([zeros]).stream().pipeThrough(new CompressionStream("gzip")),
+  ).arrayBuffer());
+  const encoded = bytesToBase64(gzipped);
+  const binaries = [0, 1, 2, 3].map((id) =>
+    `<Binary ID="${id}" Compressed="True">${encoded}</Binary>`
+  ).join("");
+  const xml = `<?xml version="1.0"?><KeePassFile><Meta><Binaries>${binaries}</Binaries></Meta><Root><Group><UUID>AAAAAAAAAAAAAAAAAAAAAA==</UUID><Name>Root</Name></Group></Root></KeePassFile>`;
+  let caught: unknown;
+  try {
+    await importXml(xml, { limits: { maxBinaryBytes: 300 * 1024 } });
+  } catch (error) {
+    caught = error;
+  }
+  assert(caught instanceof KeePassError, "cumulative compressed-binary budget must reject");
+  assert((caught as KeePassError).kind === "resource_limit", "bomb must fail as resource_limit during decompression");
+  assert((caught as KeePassError).code === "KEEPASS_LIMIT", "bomb must carry KEEPASS_LIMIT code");
+});

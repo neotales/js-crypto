@@ -1,3 +1,4 @@
+import { utf8Decode } from "./text.ts";
 /** Supported KDBX4 outer ciphers. */
 export type OuterCipher = "aes-256-cbc" | "chacha20";
 
@@ -256,10 +257,11 @@ export { entriesByPath, findEntryByPath, findGroupByPath } from "./path.ts";
 export { KeePassColor, KeePassTimestamp, KeePassUuid } from "./primitives.ts";
 export { VariantDictionary } from "./variant_dictionary.ts";
 export { KeePassError } from "./errors.ts";
+export type { KeePassErrorCode, KeePassFailureKind as KeePassErrorKind, KeePassLimitDetail } from "./errors.ts";
 export type { KeePassFailureKind } from "./errors.ts";
 export { DEFAULT_LIMITS, resolveLimits } from "./limits.ts";
 export type { KeePassLimits } from "./limits.ts";
-export { ProtectedValue } from "./secrets.ts";
+export { ProtectedValue, SecretBytes, SecretString } from "./secrets.ts";
 export {
   decodeOtpSecret,
   encodeOtpSecret,
@@ -268,8 +270,10 @@ export {
   OtpError,
   parseOtpUri,
   totp,
+  verifyHotp,
+  verifyTotp,
 } from "./otp.ts";
-export type { OtpAlgorithm, OtpOptions, OtpUri, TotpOptions } from "./otp.ts";
+export type { HotpParams, OtpAlgorithm, OtpOptions, OtpUri, TotpOptions, TotpParams } from "./otp.ts";
 export {
   exportSemanticXml,
   exportXml,
@@ -289,6 +293,7 @@ export {
   saveDatabase,
   type Kdbx4Options,
   type Kdbx4Profile,
+  type KeePassSaveOptions,
 } from "./file/kdbx4.ts";
 export {
   readLegacyDatabase,
@@ -333,7 +338,7 @@ function readKdf(bytes: Uint8Array): KdfKind {
     offset = key.offset;
     let keyName: string;
     try {
-      keyName = new TextDecoder("utf-8", { fatal: true }).decode(key.value);
+      keyName = utf8Decode(key.value, true);
     } catch {
       throw new KdbxHeaderError(
         "INVALID_UTF8",

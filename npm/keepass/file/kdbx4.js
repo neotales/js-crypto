@@ -1,8 +1,18 @@
-import { semanticToDatabase } from "../xml/model_codec.js";
+import { semanticToDatabase, wipeSemanticDatabase } from "../xml/model_codec.js";
+import { resolveLimits } from "../limits.js";
+import { resourceLimit } from "../errors.js";
 import { importXml } from "../xml.js";
 import { writeEncryptedDatabaseXml } from "../xml/encrypted_writer.js";
 import { openKdbx4, sealKdbx4, createInnerStreamContext, disposeInnerStreamContext, withInnerStream, } from "../transport/mod.js";
 import { cancelled, invalidArgument } from "../errors.js";
+const RECOMMENDED_SAVE_SETTINGS = {
+    version: 1,
+    formatVersion: "4.1",
+    kdf: { kind: "aes-kdf", rounds: 1 },
+    cipher: "aes-256-cbc",
+    compression: "none",
+    streamId: 2,
+};
 function check(signal) {
     if (signal?.aborted)
         throw cancelled();
@@ -26,6 +36,10 @@ export async function openDatabase(bytes, compositeKey, options = {}) {
         throw invalidArgument("KDBX composite key must contain 32 bytes");
     }
     check(options.signal);
+    const limits = resolveLimits(options.limits);
+    if (options.profile === "trusted") {
+        limits.maxArgon2WorkKibPasses = Math.max(limits.maxArgon2WorkKibPasses, limits.maxArgon2MemoryKiB * limits.maxArgon2Iterations);
+    }
     const opened = await openKdbx4(bytes, {
         compositeKey,
         maxBytes: options.maxBytes,
@@ -39,9 +53,16 @@ export async function openDatabase(bytes, compositeKey, options = {}) {
             legacyBinaryReferences: false,
             innerBinaries: opened.binaries,
             signal: options.signal,
+            limits,
         }));
         check(options.signal);
         const database = semanticToDatabase(semantic);
+        wipeSemanticDatabase(semantic);
+        const entryCount = countEntries(database.root);
+        if (entryCount > limits.maxEntries) {
+            database.dispose();
+            throw resourceLimit("KDBX entry count exceeds the configured limit", { limit: "maxEntries", requested: entryCount, maximum: limits.maxEntries });
+        }
         try {
             check(options.signal);
             return { database, settings: opened.settings };
@@ -69,6 +90,31 @@ export async function openDatabase(bytes, compositeKey, options = {}) {
  * cannot be interrupted.
  */
 export async function saveDatabase(database, compositeKey, profile, options = {}) {
+    // Third argument may be legacy raw settings, a KeePassSaveOptions object,
+    // or omitted (recommended defaults).
+    let resolvedProfile;
+    let resolvedSignal = options.signal;
+    if (profile === undefined) {
+        resolvedProfile = { ...RECOMMENDED_SAVE_SETTINGS, kdf: { ...RECOMMENDED_SAVE_SETTINGS.kdf } };
+    }
+    else if (profile === null || typeof profile !== "object" || "version" in profile || "kdf" in profile) {
+        resolvedProfile = profile;
+    }
+    else {
+        const saveOptions = profile;
+        resolvedSignal = saveOptions.signal ?? resolvedSignal;
+        if (saveOptions.settings !== undefined) {
+            resolvedProfile = saveOptions.settings;
+        }
+        else if (saveOptions.preset === "preserve") {
+            throw invalidArgument("preset \"preserve\" requires settings from openDatabase");
+        }
+        else {
+            resolvedProfile = { ...RECOMMENDED_SAVE_SETTINGS, kdf: { ...RECOMMENDED_SAVE_SETTINGS.kdf }, ...(saveOptions.preset === "compatible" ? { formatVersion: "4.0" } : {}) };
+        }
+        options = { ...options, signal: resolvedSignal };
+    }
+    profile = resolvedProfile;
     check(options.signal);
     if (!(compositeKey instanceof Uint8Array) || compositeKey.length !== 32) {
         throw invalidArgument("KDBX composite key must contain 32 bytes");
@@ -143,4 +189,23 @@ function validateSettings(profile) {
     }
     else
         throw invalidArgument("Invalid KDBX save settings");
+}
+function countEntries(root) {
+    let count = 0;
+    const stack = [root];
+    const seen = new Set();
+    while (stack.length > 0) {
+        const group = stack.pop();
+        if (seen.has(group))
+            break;
+        seen.add(group);
+        count += group.entries.length;
+        for (const history of group.entries) {
+            for (const h of history.history)
+                count += 1;
+        }
+        for (const child of group.groups)
+            stack.push(child);
+    }
+    return count;
 }

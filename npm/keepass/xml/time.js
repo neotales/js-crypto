@@ -1,3 +1,4 @@
+import { base64Decode } from "../text.js";
 import { malformed } from "../errors.js";
 import { bytesToBase64 } from "../primitives.js";
 const YEAR_ONE_UNIX_SECONDS = 62_135_596_800;
@@ -103,8 +104,7 @@ function decodeBase64(value) {
         return undefined;
     }
     try {
-        const binary = atob(value);
-        return Uint8Array.from(binary, (character) => character.charCodeAt(0));
+        return base64Decode(value);
     }
     catch {
         return undefined;

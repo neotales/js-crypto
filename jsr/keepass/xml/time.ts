@@ -1,3 +1,4 @@
+import { base64Decode } from "../text.ts";
 import { malformed } from "../errors.ts";
 import { bytesToBase64 } from "../primitives.ts";
 
@@ -133,8 +134,7 @@ function decodeBase64(value: string): Uint8Array | undefined {
     return undefined;
   }
   try {
-    const binary = atob(value);
-    return Uint8Array.from(binary, (character) => character.charCodeAt(0));
+    return base64Decode(value);
   } catch {
     return undefined;
   }

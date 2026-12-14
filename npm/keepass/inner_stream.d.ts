@@ -6,5 +6,6 @@ export declare class InnerRandomStream {
     constructor(id: number, protectedStreamKey: Uint8Array);
     transform(data: Uint8Array): Uint8Array;
     dispose(): void;
+    [Symbol.dispose](): void;
 }
 export declare function createInnerStream(id: number, key: Uint8Array): InnerRandomStream;

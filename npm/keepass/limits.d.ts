@@ -12,6 +12,8 @@ export interface KeePassLimits {
     maxXmlDepth: number;
     maxBinaryBytes: number;
     maxBinaryRecords: number;
+    maxArgon2WorkKibPasses: number;
+    maxEntries: number;
 }
 export declare const DEFAULT_LIMITS: Readonly<KeePassLimits>;
 export declare function validateLimits(limits?: KeePassLimits): void;

@@ -15,7 +15,13 @@
     "rootDir": "jsr",
     "skipLibCheck": true,
     "strict": true,
-    "target": "ES2022"
+    "target": "ES2022",
+    "lib": [
+      "ES2022",
+      "ESNext.Disposable",
+      "DOM",
+      "DOM.Iterable"
+    ]
   },
   "files": [
     "jsr/crypto/mod.ts",

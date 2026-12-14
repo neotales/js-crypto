@@ -53,6 +53,9 @@ export class Field {
     dispose() {
         this.value.dispose();
     }
+    [Symbol.dispose]() { this.dispose(); }
+    toJSON() { return "[REDACTED]"; }
+    toString() { return "[REDACTED]"; }
     [inspect]() {
         return `Field { key: ${this.key}, length: ${this.value.length}, protected: ${this.protectedValue} }`;
     }
@@ -73,6 +76,9 @@ export class BinaryRecord {
     dispose() {
         this.value.dispose();
     }
+    [Symbol.dispose]() { this.dispose(); }
+    toJSON() { return "[REDACTED]"; }
+    toString() { return "[REDACTED]"; }
     [inspect]() {
         return `BinaryRecord { length: ${this.value.length}, protected: ${this.protectedValue} }`;
     }
@@ -103,9 +109,16 @@ export class BinaryPool {
         return this.recordsValue[reference];
     }
     find(data, protectedValue) {
-        const index = this.recordsValue.findIndex((record) => record.protectedValue === protectedValue &&
-            equal(record.revealBytes(), data));
-        return index < 0 ? undefined : index;
+        for (let index = 0; index < this.recordsValue.length; index++) {
+            const record = this.recordsValue[index];
+            if (record.protectedValue !== protectedValue)
+                continue;
+            // Compare inside withRevealedBytes so the revealed copy is wiped immediately.
+            const matches = record.value.withRevealedBytes((bytes) => equal(bytes, data));
+            if (matches)
+                return index;
+        }
+        return undefined;
     }
     clone() {
         const result = new BinaryPool();
@@ -124,6 +137,9 @@ export class BinaryPool {
         }
         this.recordsValue.length = 0;
     }
+    [Symbol.dispose]() { this.dispose(); }
+    toJSON() { return "[REDACTED]"; }
+    toString() { return "[REDACTED]"; }
     [inspect]() {
         return `BinaryPool { records: ${this.recordsValue.length}, disposed: ${this.disposed} }`;
     }
@@ -343,6 +359,9 @@ export class Entry {
     dispose() {
         disposeEntries([this]);
     }
+    [Symbol.dispose]() { this.dispose(); }
+    toJSON() { return "[REDACTED]"; }
+    toString() { return "[REDACTED]"; }
     [inspect]() {
         return `Entry { id: ${this.id.toBase64()}, titleLength: ${this.title.length}, fields: ${this.fields.length}, history: ${this.history.length} }`;
     }
@@ -394,6 +413,9 @@ export class Group {
     dispose() {
         disposeGroups([this]);
     }
+    [Symbol.dispose]() { this.dispose(); }
+    toJSON() { return "[REDACTED]"; }
+    toString() { return "[REDACTED]"; }
     [inspect]() {
         return `Group { id: ${this.id.toBase64()}, name: ${this.name}, entries: ${this.entries.length}, groups: ${this.groups.length} }`;
     }

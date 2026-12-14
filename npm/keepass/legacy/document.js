@@ -1,3 +1,4 @@
+import { asciiBytes } from "../text.js";
 import { aesCbcDecrypt, aesCbcEncrypt, aesKdf } from "@neotales/crypto";
 import { DEFAULT_LEGACY_LIMITS, LegacyCodecError, readHashedBlocks, readKdbx3Header, readStreamStart, writeHashedBlocks, writeKdbx3Header, } from "./codec.js";
 export const DEFAULT_LEGACY_DOCUMENT_LIMITS = Object.freeze({
@@ -211,8 +212,8 @@ export async function writeLegacyDocument(xml, options, overrides = {}, signal) 
     }
 }
 const AES_CIPHER = Uint8Array.of(0x31, 0xc1, 0xf2, 0xe6, 0xbf, 0x71, 0x43, 0x50, 0xbe, 0x58, 0x05, 0x21, 0x6a, 0xfc, 0x5a, 0xff);
-const HEADER_HASH_OPEN = new TextEncoder().encode("<HeaderHash>");
-const HEADER_HASH_CLOSE = new TextEncoder().encode("</HeaderHash>");
+const HEADER_HASH_OPEN = asciiBytes("<HeaderHash>");
+const HEADER_HASH_CLOSE = asciiBytes("</HeaderHash>");
 const BASE64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 function documentLimits(overrides) {
     const result = { ...DEFAULT_LEGACY_DOCUMENT_LIMITS, ...overrides };
@@ -230,7 +231,7 @@ function bindXmlHeaderHash(xml, hash) {
     if (end < 0 || findBytes(xml, HEADER_HASH_OPEN, start) >= 0) {
         malformed("XML must contain exactly one complete HeaderHash element.");
     }
-    const encoded = new TextEncoder().encode(base64(hash));
+    const encoded = asciiBytes(base64(hash));
     return concat(xml.subarray(0, start), encoded, xml.subarray(end));
 }
 function verifyXmlHeaderHash(xml, hash) {
@@ -242,7 +243,7 @@ function verifyXmlHeaderHash(xml, hash) {
     if (end < 0 || findBytes(xml, HEADER_HASH_OPEN, start) >= 0) {
         malformed("XML must contain exactly one complete HeaderHash element.");
     }
-    const expected = new TextEncoder().encode(base64(hash));
+    const expected = asciiBytes(base64(hash));
     if (!equal(xml.subarray(start, end), expected)) {
         throw new LegacyCodecError("CHECKSUM", "KDBX XML header hash does not match its outer header.");
     }

@@ -1,3 +1,4 @@
+import { asciiBytes } from "../text.ts";
 import { aesCbcDecrypt, aesCbcEncrypt, aesKdf } from "@neotales/crypto";
 import {
   DEFAULT_LEGACY_LIMITS,
@@ -339,8 +340,8 @@ const AES_CIPHER = Uint8Array.of(
   0x5a,
   0xff,
 );
-const HEADER_HASH_OPEN = new TextEncoder().encode("<HeaderHash>");
-const HEADER_HASH_CLOSE = new TextEncoder().encode("</HeaderHash>");
+const HEADER_HASH_OPEN = asciiBytes("<HeaderHash>");
+const HEADER_HASH_CLOSE = asciiBytes("</HeaderHash>");
 const BASE64 =
   "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 
@@ -362,7 +363,7 @@ function bindXmlHeaderHash(xml: Uint8Array, hash: Uint8Array): Uint8Array {
   if (end < 0 || findBytes(xml, HEADER_HASH_OPEN, start) >= 0) {
     malformed("XML must contain exactly one complete HeaderHash element.");
   }
-  const encoded = new TextEncoder().encode(base64(hash));
+  const encoded = asciiBytes(base64(hash));
   return concat(xml.subarray(0, start), encoded, xml.subarray(end));
 }
 
@@ -374,7 +375,7 @@ function verifyXmlHeaderHash(xml: Uint8Array, hash: Uint8Array): void {
   if (end < 0 || findBytes(xml, HEADER_HASH_OPEN, start) >= 0) {
     malformed("XML must contain exactly one complete HeaderHash element.");
   }
-  const expected = new TextEncoder().encode(base64(hash));
+  const expected = asciiBytes(base64(hash));
   if (!equal(xml.subarray(start, end), expected)) {
     throw new LegacyCodecError(
       "CHECKSUM",

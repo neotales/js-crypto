@@ -18,7 +18,10 @@
   "exports": {
     ".": "./mod.ts",
     "./shamir": "./shamir.ts",
-    "./stream_ciphers": "./stream_ciphers.ts"
+    "./stream_ciphers": "./stream_ciphers.ts",
+    "./stream-ciphers": "./stream_ciphers.ts",
+    "./dotnet-envelope": "./dotnet_envelope.ts",
+    "./kdbx-primitives": "./kdbx_primitives.ts"
   },
   "publish": {
     "exclude": [

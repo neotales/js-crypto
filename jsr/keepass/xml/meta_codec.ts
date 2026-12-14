@@ -16,6 +16,8 @@ export interface LegacyBinaryContext {
   stream: InnerRandomStream;
   streamOffset: number;
   binaries: Array<{ data: Uint8Array; protected: boolean }>;
+  /** Cumulative decoded binary bytes tracked incrementally (O(1) per add). */
+  totalBinaryBytes?: number;
   legacyReferences: Map<number, number>;
   legacyBinaryReferences: boolean;
   limits: KeePassLimits;
@@ -135,6 +137,7 @@ async function parseLegacyBinaries(
   const records: Array<{ id: number; data: Uint8Array; protected: boolean }> =
     [];
   const ids = new Set<number>();
+  let recordsBytes = 0;
   for (const binary of node.childrenNamed("Binary")) {
     checkpoint(context.signal);
     if (
@@ -154,14 +157,30 @@ async function parseLegacyBinaries(
     ids.add(id);
     const protectedValue = attributeBoolean(binary, "Protected");
     const data = decodeBinary(binary, context);
-    const expanded = attributeBoolean(binary, "Compressed")
-      ? await decompressGzipBounded(
-        data,
-        context.limits.maxBinaryBytes,
-        context.signal,
-      )
-      : data;
-    checkBinarySize(expanded.length, context.limits);
+    // Enforce the cumulative budget BEFORE/DURING decompression: pass only the
+    // remaining aggregate allowance, never the full per-record limit, so many
+    // small compressed bombs cannot expand past maxBinaryBytes in aggregate.
+    const remaining = context.limits.maxBinaryBytes -
+      currentTotalBinaryBytes(context) - recordsBytes;
+    if (remaining < 0) {
+      data.fill(0);
+      throw resourceLimit("KDBX binary bytes exceed the configured limit", { limit: "maxBinaryBytes", maximum: context.limits.maxBinaryBytes });
+    }
+    let expanded: Uint8Array;
+    if (attributeBoolean(binary, "Compressed")) {
+      try {
+        expanded = await decompressGzipBounded(data, remaining, context.signal);
+      } finally {
+        data.fill(0);
+      }
+    } else {
+      if (data.length > remaining) {
+        data.fill(0);
+        throw resourceLimit("KDBX binary bytes exceed the configured limit", { limit: "maxBinaryBytes", maximum: context.limits.maxBinaryBytes });
+      }
+      expanded = data;
+    }
+    recordsBytes += expanded.length;
     records.push({ id, data: expanded, protected: protectedValue });
     meta.legacyBinaries.push(expanded);
   }
@@ -251,6 +270,15 @@ export function decodeBinary(
   return data;
 }
 
+function currentTotalBinaryBytes(context: LegacyBinaryContext): number {
+  if (context.totalBinaryBytes === undefined) {
+    let total = 0;
+    for (const binary of context.binaries) total += binary.data.length;
+    context.totalBinaryBytes = total;
+  }
+  return context.totalBinaryBytes;
+}
+
 export function addBinary(
   context: LegacyBinaryContext,
   data: Uint8Array,
@@ -259,14 +287,12 @@ export function addBinary(
   if (context.binaries.length >= context.limits.maxBinaryRecords) {
     throw resourceLimit("binary count exceeds the configured limit");
   }
-  let total = 0;
-  for (const binary of context.binaries) {
-    total += binary.data.length;
-  }
+  const total = currentTotalBinaryBytes(context);
   if (total > context.limits.maxBinaryBytes - data.length) {
-    throw resourceLimit("binary bytes exceed the configured limit");
+    throw resourceLimit("binary bytes exceed the configured limit", { limit: "maxBinaryBytes", maximum: context.limits.maxBinaryBytes });
   }
   context.binaries.push({ data, protected: protectedValue });
+  context.totalBinaryBytes = total + data.length;
   return context.binaries.length - 1;
 }
 

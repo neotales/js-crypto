@@ -1,3 +1,4 @@
+import { utf8Decode, utf8Encode } from "../text.ts";
 import { cancelled, malformed } from "../errors.ts";
 import { KeePassUuid } from "../primitives.ts";
 import type { XmlNode } from "./ast.ts";
@@ -156,7 +157,7 @@ function parseField(
     const bytes = decodeBinary(value, context);
     let decoded: string;
     try {
-      decoded = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+      decoded = utf8Decode(bytes, true);
     } catch {
       throw malformed("protected field is not UTF-8");
     }
@@ -165,7 +166,7 @@ function parseField(
   return {
     key,
     value: value.text,
-    bytes: new TextEncoder().encode(value.text),
+    bytes: utf8Encode(value.text),
     protected: false,
     protectInMemory,
   };

@@ -1,4 +1,4 @@
-import { invalidArgument } from "./errors.js";
+import { closed, invalidArgument } from "./errors.js";
 import { VariantDictionary } from "./variant_dictionary.js";
 import { BinaryPool, CustomData, Group, MergeStrategy, Metadata, } from "./metadata.js";
 import { entriesByPath, findEntryByPath, findGroupByPath, PathOptions, } from "./path.js";
@@ -18,26 +18,41 @@ export class Database {
     get isDisposed() {
         return this.disposed;
     }
+    /** Alias for `isDisposed` (vael:keepass-aligned). */
+    get closed() {
+        return this.disposed;
+    }
+    assertOpen() {
+        if (this.disposed)
+            throw closed();
+    }
     findEntry(id) {
+        this.assertOpen();
         return findEntry(this.root, id);
     }
     findGroup(id) {
+        this.assertOpen();
         return findGroup(this.root, id);
     }
     walk(onGroup, onEntry) {
+        this.assertOpen();
         validateTree(this.root);
         walkGroup(this.root, onGroup, onEntry);
     }
     findGroupByPath(path, options = PathOptions.default()) {
+        this.assertOpen();
         return findGroupByPath(this, path, options);
     }
     findEntryByPath(path, options = PathOptions.default()) {
+        this.assertOpen();
         return findEntryByPath(this, path, options);
     }
     entriesByPathPrefix(path, options = PathOptions.default()) {
+        this.assertOpen();
         return entriesByPath(this, path, options);
     }
     removeEntry(group, id) {
+        this.assertOpen();
         const index = group.entries.findIndex((entry) => uuidEqual(entry.id, id));
         if (index < 0) {
             return false;
@@ -46,6 +61,7 @@ export class Database {
         return true;
     }
     removeGroup(parent, id) {
+        this.assertOpen();
         const index = parent.groups.findIndex((group) => uuidEqual(group.id, id));
         if (index < 0) {
             return false;
@@ -54,6 +70,7 @@ export class Database {
         return true;
     }
     clearHistory(entry) {
+        this.assertOpen();
         entry.clearHistory();
     }
     /**
@@ -65,7 +82,7 @@ export class Database {
      */
     mergeFrom(source, strategy = MergeStrategy.KeepTarget) {
         if (this.disposed || source.disposed) {
-            throw invalidArgument("database is disposed");
+            throw closed();
         }
         validateTree(this.root);
         validateTree(source.root);
@@ -76,6 +93,7 @@ export class Database {
         mergeGroup(this.root, source.root, strategy, this.binaryPool, source.binaryPool, references);
     }
     copy() {
+        this.assertOpen();
         validateTree(this.root);
         const result = new Database(this.binaryPool.clone());
         result.meta = copyMetadata(this.meta);
@@ -97,6 +115,10 @@ export class Database {
         disposeGroupTree(this.root);
         this.binaryPool.dispose();
     }
+    [Symbol.dispose]() { this.dispose(); }
+    /** Redacted serialization: never emits titles, fields, or binary contents. */
+    toJSON() { return "[REDACTED]"; }
+    toString() { return "Database { [REDACTED] }"; }
     [inspect]() {
         return `Database { root: ${this.root.id.toBase64()}, entries: ${countEntries(this.root)}, binaries: ${this.binaryPool.length}, disposed: ${this.disposed} }`;
     }

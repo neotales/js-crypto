@@ -1,4 +1,9 @@
 import "reflect-metadata";
+import { asciiBytes } from "./text.ts";
+import { X509Error } from "./errors.ts";
+export { X509Error, PemError } from "./errors.ts";
+export type { X509ErrorCode } from "./errors.ts";
+export { OIDS } from "./oids.ts";
 import {
   BasicConstraintsExtension,
   ExtendedKeyUsageExtension,
@@ -147,10 +152,10 @@ function oidDer(oid: string): Uint8Array {
   const parts = oid.split(".");
   if (parts.length < 2 || parts.some((part) =>
     !/^(?:0|[1-9]\d*)$/u.test(part) || !Number.isSafeInteger(Number(part))
-  )) throw new TypeError("Extension OID must be a dotted-decimal object identifier");
+  )) throw new X509Error("X509_FORMAT", "Extension OID must be a dotted-decimal object identifier");
   const arcs = parts.map(Number);
   if (arcs[0] > 2 || (arcs[0] < 2 && arcs[1] >= 40)) {
-    throw new TypeError("Extension OID has invalid leading arcs");
+    throw new X509Error("X509_FORMAT", "Extension OID has invalid leading arcs");
   }
   const bytes: number[] = [];
   const encodeArc = (value: number) => {
@@ -178,29 +183,29 @@ function extensionValue(options: CertificateRequestOptions): Extension[] {
   if ([...ocsp, ...issuers].some((url) =>
     url.length > MAX_AIA_URI_LENGTH || !ABSOLUTE_ASCII_URI.test(url)
   )) {
-    throw new TypeError(`AIA values must be absolute ASCII URIs of at most ${MAX_AIA_URI_LENGTH} characters with no whitespace or controls`);
+    throw new X509Error("X509_FORMAT", `AIA values must be absolute ASCII URIs of at most ${MAX_AIA_URI_LENGTH} characters with no whitespace or controls`);
   }
   if (ocsp.length || issuers.length) {
     const descriptions = [
       ...ocsp.map((url) => ["1.3.6.1.5.5.7.48.1", url] as const),
       ...issuers.map((url) => ["1.3.6.1.5.5.7.48.2", url] as const),
-    ].map(([method, url]) => derSequence([oidDer(method), derTlv(0x86, new TextEncoder().encode(url))]));
+    ].map(([method, url]) => derSequence([oidDer(method), derTlv(0x86, asciiBytes(url))]));
     result.push(new Extension("1.3.6.1.5.5.7.1.1", false, ownedArrayBuffer(derSequence(descriptions))));
   }
   if (policies.length) {
     if (policies.some((oid) => !isValidOid(oid))) {
-      throw new TypeError("Each certificate policy must be a dotted-decimal object identifier of at most 128 characters");
+      throw new X509Error("X509_FORMAT", "Each certificate policy must be a dotted-decimal object identifier of at most 128 characters");
     }
     if (new Set(policies).size !== policies.length) {
-      throw new TypeError("Certificate policy OIDs must be unique");
+      throw new X509Error("X509_FORMAT", "Certificate policy OIDs must be unique");
     }
     result.push(new Extension("2.5.29.32", false, ownedArrayBuffer(derSequence(policies.map((oid) => derSequence([oidDer(oid)]))))));
   }
   const customOids = new Set<string>();
   for (const item of custom) {
     oidDer(item.oid);
-    if (RESERVED_EXTENSION_OIDS.has(item.oid)) throw new TypeError("Custom extension OID is reserved by the certificate builder");
-    if (customOids.has(item.oid)) throw new TypeError("Custom extension OIDs must be unique");
+    if (RESERVED_EXTENSION_OIDS.has(item.oid)) throw new X509Error("X509_FORMAT", "Custom extension OID is reserved by the certificate builder");
+    if (customOids.has(item.oid)) throw new X509Error("X509_FORMAT", "Custom extension OIDs must be unique");
     customOids.add(item.oid);
     if (item.value.length === 0 || item.value.length > MAX_CUSTOM_EXTENSION_BYTES) {
       throw new RangeError(`Custom extension DER values must contain 1 to ${MAX_CUSTOM_EXTENSION_BYTES} bytes`);
@@ -210,7 +215,7 @@ function extensionValue(options: CertificateRequestOptions): Extension[] {
   }
   const known = new Set<string>();
   for (const extension of result) {
-    if (known.has(extension.type)) throw new TypeError("Duplicate extension OID");
+    if (known.has(extension.type)) throw new X509Error("X509_FORMAT", "Duplicate extension OID");
     known.add(extension.type);
   }
   assertAggregateExtensionSize(result);
@@ -245,7 +250,7 @@ function snapshotRequestOptions<T extends CertificateRequestOptions>(options: T)
   if (aiaUris.some((url) =>
     url.length > MAX_AIA_URI_LENGTH || !ABSOLUTE_ASCII_URI.test(url)
   )) {
-    throw new TypeError(`AIA values must be absolute ASCII URIs of at most ${MAX_AIA_URI_LENGTH} characters with no whitespace or controls`);
+    throw new X509Error("X509_FORMAT", `AIA values must be absolute ASCII URIs of at most ${MAX_AIA_URI_LENGTH} characters with no whitespace or controls`);
   }
   const custom = options.extraExtensions ?? [];
   if (custom.length > MAX_EXTENSION_ITEMS) {
@@ -287,22 +292,22 @@ function isValidOid(oid: string): boolean {
 }
 
 function validateSingleDerValue(value: Uint8Array): void {
-  if (value.length < 2) throw new TypeError("Custom extension value must contain one complete DER value");
+  if (value.length < 2) throw new X509Error("X509_FORMAT", "Custom extension value must contain one complete DER value");
   const firstLength = value[1];
   let headerLength = 2;
   let contentLength = firstLength;
   if (firstLength & 0x80) {
     const lengthBytes = firstLength & 0x7f;
     if (!lengthBytes || lengthBytes > 4 || value.length < 2 + lengthBytes || value[2] === 0) {
-      throw new TypeError("Custom extension value must contain one complete DER value");
+      throw new X509Error("X509_FORMAT", "Custom extension value must contain one complete DER value");
     }
     headerLength += lengthBytes;
     contentLength = 0;
     for (let index = 2; index < headerLength; index++) contentLength = contentLength * 256 + value[index];
-    if (contentLength < 128) throw new TypeError("Custom extension value is not canonical DER");
+    if (contentLength < 128) throw new X509Error("X509_FORMAT", "Custom extension value is not canonical DER");
   }
   if (headerLength + contentLength !== value.length) {
-    throw new TypeError("Custom extension value must contain exactly one complete DER value");
+    throw new X509Error("X509_FORMAT", "Custom extension value must contain exactly one complete DER value");
   }
 }
 
@@ -318,13 +323,12 @@ export interface CertificateOptions extends CertificateRequestOptions {
   isCertificateAuthority?: boolean;
   /** Maximum subordinate CAs, only for an intermediate CA. */
   pathLength?: number;
+  /** Issuance time; defaults to the current time and must lie within issuer validity. */
+  now?: Date;
 }
 
 /** Options for a certificate authority certificate. */
-export interface CertificateAuthorityOptions extends CertificateOptions {
-  /** Maximum number of subordinate CA certificates. */
-  pathLength?: number;
-}
+export type CertificateAuthorityOptions = Omit<CertificateOptions, "isCertificateAuthority" | "publicKey">;
 
 const MAX_VALIDITY_MS = 398 * 24 * 60 * 60 * 1000;
 const DEFAULT_VALIDITY_MS = 90 * 24 * 60 * 60 * 1000;
@@ -335,12 +339,12 @@ function validateCertificateOptions(options: CertificateOptions): number {
   if (!Number.isFinite(validityMs) || validityMs <= 0 || validityMs > MAX_VALIDITY_MS) {
     throw new RangeError("Certificate validity must be greater than zero and no more than 398 days");
   }
-  if (!options.subject.trim()) throw new TypeError("Certificate subject must not be empty");
+  if (!options.subject.trim()) throw new X509Error("X509_FORMAT", "Certificate subject must not be empty");
   if (options.subject.length > MAX_SUBJECT_LENGTH) {
     throw new RangeError(`Certificate subject must not exceed ${MAX_SUBJECT_LENGTH} characters`);
   }
   if (options.serialNumber !== undefined && !/^[0-9a-f]+$/i.test(options.serialNumber.replace(/^0+/, "") || "")) {
-    throw new TypeError("Serial number must be a positive hexadecimal integer");
+    throw new X509Error("X509_FORMAT", "Serial number must be a positive hexadecimal integer");
   }
   const normalizedSerial = options.serialNumber?.replace(/^0+/, "") ?? "";
   if (normalizedSerial.length > 40 || (normalizedSerial.length === 40 && parseInt(normalizedSerial[0], 16) > 7)) {
@@ -374,7 +378,7 @@ function validateRequestExtensions(options: CertificateRequestOptions): void {
   if (extendedKeyUsages.some((oid) =>
     oid.length > MAX_OID_LENGTH || !/^(?:0|[1-9]\d*)(?:\.(?:0|[1-9]\d*))+$/u.test(oid)
   )) {
-    throw new TypeError("Each EKU must be a dotted-decimal object identifier of at most 128 characters");
+    throw new X509Error("X509_FORMAT", "Each EKU must be a dotted-decimal object identifier of at most 128 characters");
   }
 }
 
@@ -384,7 +388,7 @@ function algorithmParams(algorithm: CertificateAlgorithm): EcKeyGenParams | RsaH
   if (algorithm === "ECDSA-P521") return { name: "ECDSA", namedCurve: "P-521" };
   if (algorithm === "Ed25519") return { name: "Ed25519" };
   if (algorithm === "RSA") return { name: "RSASSA-PKCS1-v1_5", modulusLength: 2048, publicExponent: new Uint8Array([1, 0, 1]), hash: "SHA-256" };
-  throw new TypeError("Unsupported certificate algorithm");
+  throw new X509Error("X509_FORMAT", "Unsupported certificate algorithm");
 }
 
 function signingAlgorithm(algorithm: CertificateAlgorithm): Algorithm | EcdsaParams {
@@ -403,7 +407,7 @@ function signingAlgorithmForKey(key: CryptoKey): Algorithm | EcdsaParams {
   }
   if (key.algorithm.name === "Ed25519") return { name: "Ed25519" };
   if (key.algorithm.name === "RSASSA-PKCS1-v1_5") return { name: key.algorithm.name };
-  throw new TypeError("Unsupported issuer signing key algorithm");
+  throw new X509Error("X509_FORMAT", "Unsupported issuer signing key algorithm");
 }
 
 function certificateAlgorithmForKey(key: CryptoKey): CertificateAlgorithm {
@@ -415,7 +419,7 @@ function certificateAlgorithmForKey(key: CryptoKey): CertificateAlgorithm {
   }
   if (key.algorithm.name === "Ed25519") return "Ed25519";
   if (key.algorithm.name === "RSASSA-PKCS1-v1_5") return "RSA";
-  throw new TypeError("Unsupported issuer key algorithm for default subject-key generation");
+  throw new X509Error("X509_FORMAT", "Unsupported issuer key algorithm for default subject-key generation");
 }
 
 async function createKeyPair(algorithm: CertificateAlgorithm): Promise<CryptoKeyPair> {
@@ -476,7 +480,7 @@ export async function createCertificateAuthority(options: CertificateAuthorityOp
     throw new RangeError("CA path length must be a non-negative integer");
   }
   if (((options.keyUsages ?? 32) & 32) === 0) {
-    throw new TypeError("CA key usage must include keyCertSign");
+    throw new X509Error("X509_FORMAT", "CA key usage must include keyCertSign");
   }
   const extensions = [
     new BasicConstraintsExtension(true, options.pathLength, true),
@@ -486,7 +490,8 @@ export async function createCertificateAuthority(options: CertificateAuthorityOp
   assertAggregateExtensionSize(extensions);
   const algorithm = options.algorithm ?? "ECDSA";
   const keys = await createKeyPair(algorithm);
-  const now = new Date();
+  const now = options.now instanceof Date ? new Date(options.now.getTime()) : new Date();
+  if (!Number.isFinite(now.getTime())) throw new X509Error("X509_INVALID", "now must be a valid Date");
   const certificate = await X509CertificateGenerator.createSelfSigned({
     name: options.subject,
     keys,
@@ -517,18 +522,18 @@ function prepareIssueOptions(input: CertificateOptions): {
   const options = snapshotRequestOptions(input);
   const validityMs = validateCertificateOptions(options);
   if (!options.isCertificateAuthority && options.pathLength !== undefined) {
-    throw new TypeError("pathLength is only valid when issuing a CA certificate");
+    throw new X509Error("X509_FORMAT", "pathLength is only valid when issuing a CA certificate");
   }
   if (!options.isCertificateAuthority &&
     ((options.keyUsages ?? 1) & KeyUsageFlags.keyCertSign) !== 0) {
-    throw new TypeError("keyCertSign usage is only valid when issuing a CA certificate");
+    throw new X509Error("X509_FORMAT", "keyCertSign usage is only valid when issuing a CA certificate");
   }
   if (options.isCertificateAuthority) {
-    if (!Number.isInteger(options.pathLength) || options.pathLength! < 0) {
-      throw new RangeError("Intermediate CA issuance requires a non-negative path length");
+    if (options.pathLength !== undefined && (!Number.isSafeInteger(options.pathLength) || options.pathLength < 0)) {
+      throw new RangeError("Intermediate CA path length must be a non-negative integer when specified");
     }
     if (((options.keyUsages ?? KeyUsageFlags.keyCertSign) & KeyUsageFlags.keyCertSign) === 0) {
-      throw new TypeError("CA key usage must include keyCertSign");
+      throw new X509Error("X509_FORMAT", "CA key usage must include keyCertSign");
     }
   }
   const identityExtensions = options.isCertificateAuthority
@@ -559,18 +564,23 @@ async function issueCertificatePrepared(
   const constraints = issuer.getExtension(BasicConstraintsExtension);
   const issuerUsage = issuer.getExtension(KeyUsagesExtension);
   if (!constraints?.ca || !issuerUsage || !(issuerUsage.usages & KeyUsageFlags.keyCertSign)) {
-    throw new TypeError("Issuer must have CA basic constraints and keyCertSign usage");
+    throw new X509Error("X509_FORMAT", "Issuer must have CA basic constraints and keyCertSign usage");
   }
-  if (options.isCertificateAuthority) {
-    if (constraints.pathLength !== undefined && options.pathLength! >= constraints.pathLength) {
+  if (options.isCertificateAuthority && constraints.pathLength !== undefined) {
+    if (options.pathLength === undefined) {
+      if (constraints.pathLength === 0) {
+        throw new RangeError("Issuer path length does not permit a subordinate CA");
+      }
+    } else if (options.pathLength >= constraints.pathLength) {
       throw new RangeError("Intermediate CA path length must be less than the issuer path length");
     }
   }
   if (issuerPrivateKey.type !== "private" || issuerPrivateKey.extractable) {
-    throw new TypeError("Issuer signing key must be a nonextractable private key");
+    throw new X509Error("X509_FORMAT", "Issuer signing key must be a nonextractable private key");
   }
   const algorithm = options.algorithm ?? certificateAlgorithmForKey(issuerPrivateKey);
-  const now = new Date();
+  const now = options.now instanceof Date ? new Date(options.now.getTime()) : new Date();
+  if (!Number.isFinite(now.getTime())) throw new X509Error("X509_INVALID", "now must be a valid Date");
   const requestedEnd = options.validityMs === undefined
     ? Math.min(now.getTime() + DEFAULT_VALIDITY_MS, issuer.notAfter.getTime())
     : now.getTime() + validityMs;
@@ -590,7 +600,7 @@ async function issueCertificatePrepared(
     extensions,
   });
   if (!await verifyCertificateSignature(certificate, issuer)) {
-    throw new TypeError("Issuer private key does not match issuer certificate public key");
+    throw new X509Error("X509_FORMAT", "Issuer private key does not match issuer certificate public key");
   }
   return { certificate, keys };
 }
@@ -598,7 +608,7 @@ async function issueCertificatePrepared(
 /** Creates a self-signed PKCS#10 CSR using a fresh nonextractable private key. */
 export async function createCertificateRequest(options: CertificateRequestOptions): Promise<{ request: Pkcs10CertificateRequest; keys: CryptoKeyPair }> {
   options = snapshotRequestOptions(options);
-  if (!options.subject.trim()) throw new TypeError("Certificate subject must not be empty");
+  if (!options.subject.trim()) throw new X509Error("X509_FORMAT", "Certificate subject must not be empty");
   if (options.subject.length > MAX_SUBJECT_LENGTH) {
     throw new RangeError(`Certificate subject must not exceed ${MAX_SUBJECT_LENGTH} characters`);
   }
@@ -625,11 +635,11 @@ export async function issueCertificateFromRequest(
   issuer: X509Certificate,
   issuerPrivateKey: CryptoKey,
   request: Pkcs10CertificateRequest,
-  options: Omit<CertificateOptions, "publicKey">,
+  options: Omit<CertificateOptions, "publicKey" | "algorithm">,
 ): Promise<{ certificate: X509Certificate }> {
   const prepared = prepareIssueOptions(options);
   if (!await verifyCertificateRequest(request)) {
-    throw new TypeError("Certificate request proof-of-possession signature is invalid");
+    throw new X509Error("X509_FORMAT", "Certificate request proof-of-possession signature is invalid");
   }
   const publicKey = await request.publicKey.export();
   const result = await issueCertificatePrepared(
@@ -706,7 +716,7 @@ function certificate(input: Uint8Array | string): X509Certificate {
   const parsed = new X509Certificate(copy.buffer);
   const der = new Uint8Array(parsed.rawData);
   if (der.length !== copy.length || der.some((byte, index) => byte !== copy[index])) {
-    throw new TypeError("Certificate DER input contains trailing or non-canonical data");
+    throw new X509Error("X509_FORMAT", "Certificate DER input contains trailing or non-canonical data");
   }
   return parsed;
 }

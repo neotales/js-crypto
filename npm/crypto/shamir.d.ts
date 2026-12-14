@@ -20,11 +20,13 @@ export interface ShamirShare {
  * `secret` or an output share is rejected before wiping to avoid clobbering
  * caller-owned views.
  */
-export declare function shamirSplit(secret: Bytes, threshold: number, shareCount: number, randomProvider?: (length: number) => Bytes): ShamirShare[];
+export declare const MAX_SHAMIR_SECRET_BYTES: number;
+export declare const MAX_SHAMIR_TOTAL_BYTES: number;
+export declare function shamirSplit(secret: Uint8Array, threshold: number, shareCount: number, randomProvider?: (length: number) => Uint8Array): ShamirShare[];
 /**
  * Reconstructs using Lagrange interpolation; duplicate indexes are rejected.
  * Shares must come from one split and meet its original threshold. This function
  * cannot establish that shares belong together or detect tampering.
  * GF(256) table lookups and JavaScript execution are not guaranteed constant-time.
  */
-export declare function shamirCombine(shares: readonly ShamirShare[]): Bytes;
+export declare function shamirCombine(shares: readonly ShamirShare[], threshold?: number): Bytes;

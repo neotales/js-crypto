@@ -1,3 +1,4 @@
+import { utf8Encode } from "./text.js";
 import { cancelled, malformed, unsupported } from "./errors.js";
 import { DEFAULT_LIMITS } from "./limits.js";
 import { bytesToBase64, KeePassUuid } from "./primitives.js";
@@ -301,7 +302,7 @@ function writeSemanticXml(database, context) {
         output.push("</DeletedObjects>");
     }
     output.push("</Root></KeePassFile>");
-    return new TextEncoder().encode(output.join(""));
+    return utf8Encode(output.join(""));
 }
 function isDefaultMetaTimes(times) {
     return (times.created === undefined || times.created === 0) &&
@@ -451,7 +452,7 @@ function writeField(output, field, context) {
     output.push("<String>");
     element(output, "Key", field.key);
     if (field.protected) {
-        const encrypted = (field.bytes ?? new TextEncoder().encode(field.value))
+        const encrypted = (field.bytes ?? utf8Encode(field.value))
             .slice();
         context.protectedStream.transform(encrypted);
         output.push(`<Value Protected="True" ProtectInMemory="${field.protectInMemory}">${bytesToBase64(encrypted)}</Value></String>`);
