@@ -15,7 +15,10 @@ import { get } from "vael:env";
 //      throwing body with `@throws`, and carry at least one `@example`.
 //   4. Every `@neotales/...` import inside every `@example` must name a real
 //      package, a real export subpath of that package, and real symbols that
-//      the entrypoint actually exports.
+//      the entrypoint actually exports. Example imports of `@neotales/*` must
+//      be named imports (`import { x } from ...`): no package exports a
+//      default or namespace binding, so braceless (default/`* as ns`) and
+//      default-plus-named forms are rejected.
 
 const PUBLIC_PACKAGES = ["age", "crypto", "keepass", "x509"] as const;
 const SCOPE = "@neotales/";
@@ -47,6 +50,10 @@ export interface DocParam {
   readonly kind: string;
   readonly name?: string;
   readonly optional?: boolean;
+  /** `assign` params (defaulted) wrap the bound param here. */
+  readonly left?: DocParam;
+  /** `rest` params (`...args`) wrap the bound param here. */
+  readonly arg?: DocParam;
   readonly tsType?: { readonly repr?: string; readonly kind?: string };
 }
 
@@ -84,6 +91,13 @@ export interface DocFile {
 export interface ExampleImport {
   readonly specifier: string;
   readonly names: readonly string[];
+  /**
+   * Non-named binding text (`"Foo"` for a default import, `"* as ns"` for a
+   * namespace import), or `undefined` for a purely named import. No
+   * `@neotales/*` package exports a default, so `exampleImportIssue` rejects
+   * any `@neotales/*` import carrying this.
+   */
+  readonly unnamedBinding?: string;
 }
 
 export interface PackageRegistry {
@@ -139,7 +153,13 @@ export function exampleImports(text: string): ExampleImport[] {
         if (imported && imported !== "type") names.push(imported);
       }
     }
-    found.push({ specifier, names });
+    // Anything outside the braces is a default and/or namespace binding
+    // (`Foo`, `* as ns`, `Foo, { ... }`); a braceless clause is all default/
+    // namespace. Record it so `@neotales/*` examples can reject it.
+    const outside = (braces
+      ? clause.slice(0, braces.index) + clause.slice(braces.index + braces[0].length)
+      : clause).replace(/,/g, " ").replace(/\s+/g, " ").trim();
+    found.push({ specifier, names, ...(outside ? { unnamedBinding: outside } : {}) });
   }
   return found;
 }
@@ -164,6 +184,13 @@ export function exampleImportIssue(
 ): string | null {
   const parsed = parseNeotalesSpecifier(entry.specifier);
   if (!parsed) return null;
+  // No `@neotales/*` package has a default export, and examples must name
+  // real exported symbols; reject default/namespace (braceless) bindings —
+  // including a default alongside named imports — and empty named imports.
+  if (entry.unnamedBinding) {
+    return `must use named imports, not '${entry.unnamedBinding}' (no default or namespace export)`;
+  }
+  if (entry.names.length === 0) return "must use named imports (no symbols named)";
   const pkg = registry.get(parsed.name);
   if (!pkg) return `unknown package '${parsed.name}'`;
   const symbols = pkg.entrypoints.get(parsed.subpath);
@@ -194,10 +221,21 @@ export function exampleIssues(
   return issues;
 }
 
-function paramNames(params: readonly DocParam[] | undefined): string[] {
-  return (params ?? []).filter((param) => param.kind === "identifier").map((param) =>
-    param.name ?? ""
-  ).filter((name) => name.length > 0);
+function paramName(param: DocParam): string {
+  // `deno doc --json` shapes: plain params are `identifier`, defaulted
+  // params are `assign` wrapping the bound param in `left`, and variadic
+  // params are `rest` wrapping it in `arg`. Unwrap recursively so nested
+  // combinations (e.g. `rest` of `assign`) still resolve to the bound name;
+  // destructuring (`array`/`object`) has no single name and yields "".
+  if (param.kind === "identifier") return param.name ?? "";
+  if (param.kind === "assign" && param.left) return paramName(param.left);
+  if (param.kind === "rest" && param.arg) return paramName(param.arg);
+  return "";
+}
+
+/** Bound parameter names from `deno doc --json` params, unwrapping `assign`/`rest`. */
+export function paramNames(params: readonly DocParam[] | undefined): string[] {
+  return (params ?? []).map(paramName).filter((name) => name.length > 0);
 }
 
 function tagParamNames(jsDoc: JsDoc | undefined): Set<string> {

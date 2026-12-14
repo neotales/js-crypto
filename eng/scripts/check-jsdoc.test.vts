@@ -6,6 +6,7 @@ import {
   exportEntries,
   functionIssues,
   mayThrow,
+  paramNames,
   parseNeotalesSpecifier,
   stripNonCode,
   type JsDoc,
@@ -51,6 +52,80 @@ test("reports a missing @param", () => {
     { registry },
   );
   assert.strictEquals(issues.some((issue) => issue.includes("missing @param input")), true);
+});
+
+test("unwraps assign (defaulted) and rest params like deno doc --json", () => {
+  // Real shapes from `deno doc --json`: defaulted `assign` -> `left`,
+  // variadic `rest` -> `arg`, nested combinations unwrap recursively, and
+  // destructuring params have no single bound name.
+  const params = [
+    { kind: "identifier", name: "input" },
+    { kind: "assign", left: { kind: "identifier", name: "options" } },
+    { kind: "rest", arg: { kind: "identifier", name: "values" } },
+    { kind: "rest", arg: { kind: "assign", left: { kind: "identifier", name: "nested" } } },
+    { kind: "assign", left: { kind: "object" } },
+  ] as Parameters<typeof paramNames>[0];
+  assert.strictEquals(paramNames(params).join(","), "input,options,values,nested");
+});
+
+test("reports a missing @param on an assign (defaulted) param", () => {
+  const issues = functionIssues(
+    "run()",
+    doc([{ kind: "return", doc: "Result." }, example]),
+    {
+      params: [{ kind: "assign", left: { kind: "identifier", name: "options" } }],
+      returnType: { repr: "string" },
+    },
+    { registry },
+  );
+  assert.strictEquals(issues.some((issue) => issue.includes("missing @param options")), true);
+});
+
+test("accepts a documented assign (defaulted) param", () => {
+  const issues = functionIssues(
+    "run()",
+    doc([
+      { kind: "param", name: "options", doc: "Options." },
+      { kind: "return", doc: "Result." },
+      example,
+    ]),
+    {
+      params: [{ kind: "assign", left: { kind: "identifier", name: "options" } }],
+      returnType: { repr: "string" },
+    },
+    { registry },
+  );
+  assert.strictEquals(issues.length, 0);
+});
+
+test("reports a missing @param on a rest (...args) param", () => {
+  const issues = functionIssues(
+    "run()",
+    doc([{ kind: "return", doc: "Result." }, example]),
+    {
+      params: [{ kind: "rest", arg: { kind: "identifier", name: "values" } }],
+      returnType: { repr: "string" },
+    },
+    { registry },
+  );
+  assert.strictEquals(issues.some((issue) => issue.includes("missing @param values")), true);
+});
+
+test("accepts a documented rest (...args) param", () => {
+  const issues = functionIssues(
+    "run()",
+    doc([
+      { kind: "param", name: "values", doc: "Values." },
+      { kind: "return", doc: "Result." },
+      example,
+    ]),
+    {
+      params: [{ kind: "rest", arg: { kind: "identifier", name: "values" } }],
+      returnType: { repr: "string" },
+    },
+    { registry },
+  );
+  assert.strictEquals(issues.length, 0);
 });
 
 test("reports a missing @returns for a non-void return", () => {
@@ -101,6 +176,41 @@ test("parses named imports from an example", () => {
   assert.strictEquals(found[0]?.specifier, "@neotales/sample");
   assert.strictEquals(found[0]?.names.join(","), "run,Sample");
   assert.strictEquals(found[1]?.names.length, 0);
+});
+
+test("records default and namespace bindings on example imports", () => {
+  const found = exampleImports(
+    "```ts\nimport Foo from \"@neotales/sample\";\nimport * as ns from \"@neotales/sample\";\nimport Bar, { run } from \"@neotales/sample\";\n```",
+  );
+  assert.strictEquals(found.length, 3);
+  assert.strictEquals(found[0]?.unnamedBinding, "Foo");
+  assert.strictEquals(found[0]?.names.length, 0);
+  assert.strictEquals(found[1]?.unnamedBinding, "* as ns");
+  assert.strictEquals(found[1]?.names.length, 0);
+  assert.strictEquals(found[2]?.unnamedBinding, "Bar");
+  assert.strictEquals(found[2]?.names.join(","), "run");
+});
+
+test("rejects default, namespace, and empty @neotales example imports", () => {
+  for (
+    const [text, needle] of [
+      ["import Foo from \"@neotales/sample\";", "must use named imports"],
+      ["import * as ns from \"@neotales/sample\";", "'* as ns'"],
+      ["import Foo, { run } from \"@neotales/sample\";", "'Foo'"],
+      ["import {} from \"@neotales/sample\";", "no symbols named"],
+    ] as const
+  ) {
+    const issues = exampleIssues(doc([{ kind: "example", doc: "```ts\n" + text + "\n```" }]), registry);
+    assert.strictEquals(issues.some((issue) => issue.includes(needle)), true, text);
+  }
+});
+
+test("still allows namespace imports from non-@neotales specifiers in examples", () => {
+  const issues = exampleIssues(doc([{
+    kind: "example",
+    doc: "```ts\nimport * as ns from \"./local.ts\";\nvoid ns;\n```",
+  }]), registry);
+  assert.strictEquals(issues.length, 0);
 });
 
 test("splits package names and subpaths", () => {

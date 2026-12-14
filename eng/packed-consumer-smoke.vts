@@ -254,6 +254,196 @@ function assertPackedFiles(
   }
 }
 
+/**
+ * Blank out `//` and `/* ... *\/` comments (every removed char becomes a
+ * space, newlines preserved) while preserving string/template literals
+ * verbatim — so a `//` inside a string such as `"https://..."` does not
+ * start a comment, and a quoted specifier inside a string still counts.
+ * Template `${...}` interpolations are code again, so comments/`@neotales`
+ * specifiers there are handled as code. Regex literals are preserved too
+ * (detected where a regex can start, i.e. after an operator/keyword rather
+ * than a value), so a quote or `//` inside a character class — e.g.
+ * `/[...'()*]/` — does not desync the scan into following comments.
+ */
+const REGEX_PREFIX_KEYWORDS = new Set([
+  "await",
+  "case",
+  "delete",
+  "do",
+  "else",
+  "in",
+  "instanceof",
+  "new",
+  "return",
+  "throw",
+  "typeof",
+  "void",
+  "yield",
+]);
+
+function stripComments(source: string): string {
+  const out = source.split("");
+  let index = 0;
+  let mode: "code" | "line" | "block" | "string" | "template" = "code";
+  let quote = "";
+  // Whether the previous significant token was a value (identifier, number,
+  // string, template, regex, `)`, `]`, `}`, postfix `++`/`--`): then `/` is
+  // division, otherwise it may start a regex literal.
+  let prevIsValue = false;
+  // Brace depth inside each nested template `${...}` interpolation.
+  const interpolations: number[] = [];
+  while (index < source.length) {
+    const char = source[index] ?? "";
+    const next = source[index + 1] ?? "";
+    if (mode === "line") {
+      if (char === "\n") mode = "code";
+      else out[index] = " ";
+      index++;
+      continue;
+    }
+    if (mode === "block") {
+      if (char === "*" && next === "/") {
+        out[index] = " ";
+        out[index + 1] = " ";
+        index += 2;
+        mode = "code";
+        continue;
+      }
+      if (char !== "\n") out[index] = " ";
+      index++;
+      continue;
+    }
+    if (mode === "string") {
+      if (char === "\\") {
+        index += 2;
+        continue;
+      }
+      if (char === quote) {
+        mode = "code";
+        prevIsValue = true;
+      }
+      index++;
+      continue;
+    }
+    if (mode === "template") {
+      if (char === "\\") {
+        index += 2;
+        continue;
+      }
+      if (char === "`") {
+        mode = "code";
+        prevIsValue = true;
+        index++;
+        continue;
+      }
+      if (char === "$" && next === "{") {
+        interpolations.push(0);
+        mode = "code";
+        prevIsValue = false;
+        index += 2;
+        continue;
+      }
+      index++;
+      continue;
+    }
+    // code
+    if (char === "/" && next === "/") {
+      out[index] = " ";
+      out[index + 1] = " ";
+      index += 2;
+      mode = "line";
+      continue;
+    }
+    if (char === "/" && next === "*") {
+      out[index] = " ";
+      out[index + 1] = " ";
+      index += 2;
+      mode = "block";
+      continue;
+    }
+    if (char === "/" && !prevIsValue) {
+      // Regex literal: preserve verbatim up to the closing unescaped `/`
+      // outside a character class, so quotes/`//` inside it stay inert.
+      let inClass = false;
+      index++;
+      while (index < source.length) {
+        const inner = source[index] ?? "";
+        if (inner === "\\") {
+          index += 2;
+          continue;
+        }
+        if (inner === "\n") break;
+        if (inClass) {
+          if (inner === "]") inClass = false;
+          index++;
+          continue;
+        }
+        if (inner === "[") {
+          inClass = true;
+          index++;
+          continue;
+        }
+        index++;
+        if (inner === "/") break;
+      }
+      prevIsValue = true;
+      continue;
+    }
+    if (char === '"' || char === "'") {
+      quote = char;
+      mode = "string";
+      index++;
+      continue;
+    }
+    if (char === "`") {
+      mode = "template";
+      index++;
+      continue;
+    }
+    if (interpolations.length > 0 && char === "{") {
+      interpolations[interpolations.length - 1] =
+        (interpolations[interpolations.length - 1] ?? 0) + 1;
+      prevIsValue = false;
+      index++;
+      continue;
+    }
+    if (interpolations.length > 0 && char === "}") {
+      const depth = interpolations[interpolations.length - 1] ?? 0;
+      if (depth === 0) {
+        interpolations.pop();
+        mode = "template";
+      } else {
+        interpolations[interpolations.length - 1] = depth - 1;
+        prevIsValue = true;
+      }
+      index++;
+      continue;
+    }
+    if (/[A-Za-z_$]/.test(char)) {
+      const start = index;
+      while (index < source.length && /[A-Za-z0-9_$]/.test(source[index] ?? "")) index++;
+      prevIsValue = !REGEX_PREFIX_KEYWORDS.has(source.slice(start, index));
+      continue;
+    }
+    if (/[0-9]/.test(char)) {
+      while (index < source.length && /[A-Za-z0-9_$]/.test(source[index] ?? "")) index++;
+      prevIsValue = true;
+      continue;
+    }
+    if ((char === "+" && next === "+") || (char === "-" && next === "-")) {
+      prevIsValue = true;
+      index += 2;
+      continue;
+    }
+    if (char === ")" || char === "]" || char === "}") prevIsValue = true;
+    else if (char !== " " && char !== "\t" && char !== "\n" && char !== "\r") {
+      prevIsValue = false;
+    }
+    index++;
+  }
+  return out.join("");
+}
+
 function expectedPackageDependencies(
   area: string,
   imports: Record<string, string> | undefined,
@@ -277,12 +467,16 @@ function expectedPackageDependencies(
       /(?:\.test|_test|\.spec)\.ts$/i.test(entry.path)
     ) continue;
     const source = readTextFileSync(entry.path);
-    for (const match of source.matchAll(/["'](@neotales\/[^/"']+)["']/g)) {
+    // Strip comments first so JSDoc `@example` imports of the package's own
+    // public specifier are ignored, while real code specifiers (imports and
+    // string literals in code) still count — including a self-import, which
+    // then fails the explicit/pinned manifest comparison in the caller.
+    // String literals are preserved by `stripComments`, so URLs inside
+    // strings are not mistaken for comment starts.
+    const code = stripComments(source);
+    for (const match of code.matchAll(/["'](@neotales\/[^/"']+)["']/g)) {
       const dependency = match[1];
       if (!Object.hasOwn(sourcePackages, dependency)) continue;
-      // A package's own JSDoc examples import its public specifier; that is
-      // not a dependency on itself.
-      if (dependency === `@neotales/${area}`) continue;
       dependencies[dependency] = sourcePackages[dependency];
     }
   }
