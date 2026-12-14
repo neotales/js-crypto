@@ -53,6 +53,14 @@
       "command": "vjs eng/scripts/test-matrix.vts",
       "description": "Run cross-runtime crypto matrix"
     },
+    "bench": {
+      "command": "BENCH_TIER=slow vjs eng/bench.vts",
+      "description": "Run slow multi-runtime benchmarks; writes .build/bench.json and docs/benchmarks.md"
+    },
+    "bench:fast": {
+      "command": "BENCH_TIER=fast vjs eng/bench.vts",
+      "description": "Run fast multi-runtime benchmarks (<30s hot cases per runtime); writes .build/bench.json and docs/benchmarks.md"
+    },
     "release:preflight": {
       "command": "vjs --node-globals eng/release-preflight.vts --preflight --skip-registry",
       "description": "Offline dry-run: packaging, version alignment, export graph, deno/npm pack guards (registry skipped)"
