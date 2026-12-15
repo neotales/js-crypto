@@ -11,7 +11,7 @@ import {
   walkSync,
   writeTextFileSync,
 } from "vael:fs";
-import { dirname, join, relative } from "vael:path";
+import { basename, dirname, join, relative } from "vael:path";
 
 function fileExists(path: string): boolean {
   try {
@@ -561,83 +561,96 @@ function extractTarballSync(tarball: string, destDir: string): void {
   run(["tar", "-xzf", tarball, "-C", destDir, "--strip-components=1"], destDir);
 }
 
+function safeRealpathSync(path: string): string {
+  try {
+    return realpathSync(path);
+  } catch {
+    return path;
+  }
+}
+
 /**
  * Recursively copy ONLY the declared runtime requirements of a package
  * (`package.json.dependencies` plus non-optional `peerDependencies`, never
  * `devDependencies`) from the repo's installed `node_modules` into the
  * consumer's `node_modules` — no registry, no npm cache. Resolution mirrors
- * Node: a dependency nested under its dependent in the source tree stays
- * nested in the consumer (`<dependent>/node_modules/<dep>`), otherwise the
- * hoisted copy at the consumer root is used. Scoped names (`@scope/pkg`)
- * keep their scope directory via ordinary path joins.
+ * real Node.js ESM symlink resolution. Scoped names (`@scope/pkg`) keep
+ * their scope directory via ordinary path joins.
+ *
+ * `parentDest` is the consumer-side directory of the current package, so a
+ * version-specific nested pin lands at `<parentDest>/node_modules/<dep>`
+ * while a copy identical (by realpath) to the hoisted
+ * `root/node_modules/<dep>` lands hoisted at the consumer root. The
+ * realpath comparison makes this work identically for the flat/nested
+ * `npm ci` layout and for Deno's `.deno/` symlink layout (where
+ * `root/node_modules/age-encryption` symlinks into
+ * `.deno/age-encryption@0.3.1/node_modules/age-encryption` and its nested
+ * `@noble/post-quantum@0.5.4` pin is a sibling under that `node_modules`,
+ * not under the un-dereferenced link path).
  *
  * Guard: packages outside `root/node_modules` (extracted `@neotales/*`
- * workspace tarballs in scratch, the broken-control copy, or a legacy
- * `root/npm/<name>` caller) resolve their top-level dependencies ONLY from
- * `root/node_modules` — they never climb through a stray
- * `npm/<pkg>/node_modules` left by earlier `test:types`/`test:deno` runs,
- * which may lack the nested pins recorded in `package-lock.json` (e.g.
- * `age-encryption`'s nested `@noble/post-quantum@0.5.4`; the hoisted
- * `@noble/post-quantum` must never shadow it). Packages inside
- * `root/node_modules/...` keep ordinary Node climbing from their own
- * directory up to `root`, so nested pins stay nested in the consumer.
+ * workspace tarballs in scratch, the broken-control copy) resolve their
+ * top-level dependencies ONLY from `root/node_modules` — they never climb
+ * through a stray `npm/<pkg>/node_modules`. Packages inside
+ * `root/node_modules/...` climb from `realpathSync(sourcePackageDir)`
+ * upward to `root`, checking both `join(cursor, "node_modules", dep)` and,
+ * when `cursor` itself is a `node_modules` directory,
+ * `join(cursor, dep)` (e.g. `dirname(realAgeEncryption)` is
+ * `.../.deno/age-encryption@0.3.1/node_modules`), so nested pins such as
+ * `age-encryption`'s `@noble/post-quantum@0.5.4` are never shadowed by the
+ * hoisted `@noble/post-quantum@0.8.0`.
  */
 function copyRuntimeDependenciesSync(
   sourcePackageDir: string,
+  parentDest: string,
   consumerNodeModules: string,
-  mappings: Array<{ source: string; dest: string }>,
   visited: Set<string>,
 ): void {
   const rootNodeModules = join(root, "node_modules");
+  const realRoot = safeRealpathSync(root);
+  const realRootNodeModules = safeRealpathSync(rootNodeModules);
+  const realSource = safeRealpathSync(sourcePackageDir);
   const insideRootNodeModules =
     sourcePackageDir === rootNodeModules ||
-    sourcePackageDir.startsWith(`${rootNodeModules}/`);
+    sourcePackageDir.startsWith(`${rootNodeModules}/`) ||
+    realSource === realRootNodeModules ||
+    realSource.startsWith(`${realRootNodeModules}/`) ||
+    realSource.startsWith(`${realRoot}/node_modules/`);
   for (const dependencyName of Object.keys(runtimeDependenciesAt(sourcePackageDir))) {
     let resolvedSource: string | undefined;
-    let cursor = insideRootNodeModules ? sourcePackageDir : root;
+    let cursor = insideRootNodeModules ? realSource : root;
     while (true) {
-      const candidate = join(cursor, "node_modules", dependencyName);
-      if (isDirectoryPath(candidate)) {
-        resolvedSource = candidate;
-        break;
+      const candidates = basename(cursor) === "node_modules"
+        ? [join(cursor, dependencyName), join(cursor, "node_modules", dependencyName)]
+        : [join(cursor, "node_modules", dependencyName)];
+      for (const candidate of candidates) {
+        if (isDirectoryPath(candidate)) {
+          resolvedSource = candidate;
+          break;
+        }
       }
-      if (cursor === root) break;
+      if (resolvedSource) break;
+      if (cursor === root || cursor === realRoot) break;
       const parent = dirname(cursor);
       if (parent === cursor) break;
       cursor = parent;
-    }
-    // Packages outside the repo tree (the broken-control copy in scratch)
-    // never climb to the repo root; fall back to its installed tree.
-    if (!resolvedSource && isDirectoryPath(join(rootNodeModules, dependencyName))) {
-      resolvedSource = join(rootNodeModules, dependencyName);
     }
     if (!resolvedSource) {
       throw new Error(
         `cannot resolve runtime dependency ${dependencyName} of ${sourcePackageDir} from ${rootNodeModules}`,
       );
     }
-    // Destination: longest known source->consumer mapping prefixing the
-    // resolved source (root node_modules -> consumer node_modules, or a
-    // dependent package dir -> its extracted/copied dir).
-    let dest: string | undefined;
-    let bestLength = -1;
-    for (const mapping of mappings) {
-      const relToMapping = relative(mapping.source, resolvedSource);
-      if (
-        relToMapping === "" || relToMapping === ".." ||
-        relToMapping.startsWith(`..${"/"}`) || relToMapping.startsWith("/")
-      ) continue;
-      if (mapping.source.length > bestLength) {
-        bestLength = mapping.source.length;
-        dest = join(mapping.dest, relToMapping);
-      }
-    }
-    dest ??= join(consumerNodeModules, dependencyName);
+    const resolvedReal = safeRealpathSync(resolvedSource);
+    const hoisted = join(rootNodeModules, dependencyName);
+    const isHoisted =
+      isDirectoryPath(hoisted) && safeRealpathSync(hoisted) === resolvedReal;
+    const dest = isHoisted
+      ? join(consumerNodeModules, dependencyName)
+      : join(parentDest, "node_modules", dependencyName);
     if (visited.has(dest)) continue;
     visited.add(dest);
     copyPackageTreeSync(resolvedSource, dest);
-    mappings.push({ source: resolvedSource, dest });
-    copyRuntimeDependenciesSync(resolvedSource, consumerNodeModules, mappings, visited);
+    copyRuntimeDependenciesSync(resolvedSource, dest, consumerNodeModules, visited);
   }
 }
 
@@ -730,15 +743,11 @@ assert.deepEqual([...validateDer(der)], [...der]);
     const consumerNodeModules = join(consumer, "node_modules");
     ensureDirSync(consumerNodeModules);
     const extractedNames = name === "keepass" ? [name, "crypto"] : [name];
-    const mappings: Array<{ source: string; dest: string }> = [
-      { source: join(root, "node_modules"), dest: consumerNodeModules },
-    ];
     const visited = new Set<string>();
     for (const extractedName of extractedNames) {
       const dest = join(consumerNodeModules, "@neotales", extractedName);
       extractTarballSync(tarballs[extractedName], dest);
       visited.add(dest);
-      mappings.push({ source: dest, dest });
     }
     for (const extractedName of extractedNames) {
       // Resolve from the ACTUAL extracted tarball's `package.json` (dest),
@@ -752,8 +761,8 @@ assert.deepEqual([...validateDer(der)], [...der]);
       );
       copyRuntimeDependenciesSync(
         extractedDest,
+        extractedDest,
         consumerNodeModules,
-        mappings,
         visited,
       );
     }
@@ -834,8 +843,8 @@ if (decodePem("-----BEGIN PUBLIC DATA-----\\nMAMCAQE=\\n-----END PUBLIC DATA----
   extractTarballSync(join(brokenPacks, brokenTarball), brokenDest);
   copyRuntimeDependenciesSync(
     brokenDest,
+    brokenDest,
     brokenNodeModules,
-    [{ source: join(root, "node_modules"), dest: brokenNodeModules }],
     new Set([brokenDest]),
   );
   const missingDependency = runStatus([
