@@ -1,5 +1,19 @@
 {
   "name": "@neotales/js-crypto",
+  "imports": {
+    "@neotales/crypto": "./jsr/crypto/mod.ts",
+    "@neotales/age": "./jsr/age/mod.ts",
+    "@neotales/keepass": "./jsr/keepass/mod.ts",
+    "@neotales/x509": "./jsr/x509/mod.ts",
+    "@neotales/x509/pem": "./jsr/x509/pem.ts",
+    "@neotales/x509/oids": "./jsr/x509/oids.ts",
+    "@noble/ciphers/aes.js": "./node_modules/@noble/ciphers/aes.js",
+    "@noble/ciphers/chacha.js": "./node_modules/@noble/ciphers/chacha.js",
+    "@noble/hashes/argon2.js": "./node_modules/@noble/hashes/argon2.js",
+    "@noble/hashes/hmac.js": "./node_modules/@noble/hashes/hmac.js",
+    "@noble/hashes/legacy.js": "./node_modules/@noble/hashes/legacy.js",
+    "@noble/hashes/sha2.js": "./node_modules/@noble/hashes/sha2.js"
+  },
   "tasks": {
     "build": {
       "command": "vjs eng/build.vts && npx tsc -p tsconfig.build.json",

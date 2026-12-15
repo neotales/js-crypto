@@ -5,12 +5,13 @@ import {
   ensureDirSync,
   mkdtempSync,
   readTextFileSync,
+  realpathSync,
   rmSync,
   statSync,
   walkSync,
   writeTextFileSync,
 } from "vael:fs";
-import { join, relative } from "vael:path";
+import { dirname, join, relative } from "vael:path";
 
 function fileExists(path: string): boolean {
   try {
@@ -483,6 +484,149 @@ function expectedPackageDependencies(
   return Object.fromEntries(Object.entries(dependencies).sort());
 }
 
+function isDirectoryPath(path: string): boolean {
+  try {
+    return statSync(path).isDirectory;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Declared runtime requirements: `dependencies` plus non-optional
+ * `peerDependencies` (npm auto-installs peers for consumers — e.g. `asn1js`
+ * for `@peculiar/asn1-schema`; a dependencies-only walk would leave the x509
+ * consumer broken). `devDependencies` are never consulted.
+ */
+function runtimeDependenciesAt(dir: string): Record<string, string> {
+  try {
+    const manifest = JSON.parse(readTextFileSync(join(dir, "package.json"))) as {
+      dependencies?: Record<string, string>;
+      peerDependencies?: Record<string, string>;
+      peerDependenciesMeta?: Record<string, { optional?: boolean }>;
+    };
+    const peers: Record<string, string> = {};
+    for (const [name, range] of Object.entries(manifest.peerDependencies ?? {})) {
+      if (manifest.peerDependenciesMeta?.[name]?.optional) continue;
+      peers[name] = range;
+    }
+    return { ...peers, ...(manifest.dependencies ?? {}) };
+  } catch {
+    return {};
+  }
+}
+
+/**
+ * Copy one package tree, dereferencing a symlinked package root and skipping
+ * its nested `node_modules` (those installed packages are placed below by
+ * declared-dependency recursion only, never copied wholesale).
+ */
+function copyPackageTreeSync(
+  from: string,
+  to: string,
+  ancestors: Set<string> = new Set(),
+): void {
+  let source = from;
+  try {
+    source = realpathSync(from);
+  } catch {
+    // Keep the original spelling; walkSync reports the real problem.
+  }
+  if (ancestors.has(source)) return;
+  const nextAncestors = new Set(ancestors).add(source);
+  ensureDirSync(to);
+  for (const entry of walkSync(source, { includeDirs: true, includeFiles: true })) {
+    const rel = relative(source, entry.path);
+    if (rel === "") continue;
+    if (rel.split("/")[0] === "node_modules") continue;
+    const dest = join(to, rel);
+    if (entry.isDirectory) {
+      ensureDirSync(dest);
+    } else if (entry.isFile) {
+      copyFileSync(entry.path, dest);
+    } else if (entry.isSymlink) {
+      try {
+        const target = statSync(entry.path);
+        if (target.isDirectory) copyPackageTreeSync(entry.path, dest, nextAncestors);
+        else if (target.isFile) copyFileSync(entry.path, dest);
+      } catch {
+        // Dangling symlink (e.g. a `.bin` shim) — not a runtime file.
+      }
+    }
+  }
+}
+
+function extractTarballSync(tarball: string, destDir: string): void {
+  ensureDirSync(destDir);
+  run(["tar", "-xzf", tarball, "-C", destDir, "--strip-components=1"], destDir);
+}
+
+/**
+ * Recursively copy ONLY the declared runtime requirements of a package
+ * (`package.json.dependencies` plus non-optional `peerDependencies`, never
+ * `devDependencies`) from the repo's installed `node_modules` into the
+ * consumer's `node_modules` — no registry, no npm cache. Resolution mirrors
+ * Node: a dependency nested under its dependent in the source tree stays
+ * nested in the consumer (`<dependent>/node_modules/<dep>`), otherwise the
+ * hoisted copy at the consumer root is used. Scoped names (`@scope/pkg`)
+ * keep their scope directory via ordinary path joins.
+ */
+function copyRuntimeDependenciesSync(
+  sourcePackageDir: string,
+  consumerNodeModules: string,
+  mappings: Array<{ source: string; dest: string }>,
+  visited: Set<string>,
+): void {
+  const rootNodeModules = join(root, "node_modules");
+  for (const dependencyName of Object.keys(runtimeDependenciesAt(sourcePackageDir))) {
+    let resolvedSource: string | undefined;
+    let cursor = sourcePackageDir;
+    while (true) {
+      const candidate = join(cursor, "node_modules", dependencyName);
+      if (isDirectoryPath(candidate)) {
+        resolvedSource = candidate;
+        break;
+      }
+      if (cursor === root) break;
+      const parent = dirname(cursor);
+      if (parent === cursor) break;
+      cursor = parent;
+    }
+    // Packages outside the repo tree (the broken-control copy in scratch)
+    // never climb to the repo root; fall back to its installed tree.
+    if (!resolvedSource && isDirectoryPath(join(rootNodeModules, dependencyName))) {
+      resolvedSource = join(rootNodeModules, dependencyName);
+    }
+    if (!resolvedSource) {
+      throw new Error(
+        `cannot resolve runtime dependency ${dependencyName} of ${sourcePackageDir} from ${rootNodeModules}`,
+      );
+    }
+    // Destination: longest known source->consumer mapping prefixing the
+    // resolved source (root node_modules -> consumer node_modules, or a
+    // dependent package dir -> its extracted/copied dir).
+    let dest: string | undefined;
+    let bestLength = -1;
+    for (const mapping of mappings) {
+      const relToMapping = relative(mapping.source, resolvedSource);
+      if (
+        relToMapping === "" || relToMapping === ".." ||
+        relToMapping.startsWith(`..${"/"}`) || relToMapping.startsWith("/")
+      ) continue;
+      if (mapping.source.length > bestLength) {
+        bestLength = mapping.source.length;
+        dest = join(mapping.dest, relToMapping);
+      }
+    }
+    dest ??= join(consumerNodeModules, dependencyName);
+    if (visited.has(dest)) continue;
+    visited.add(dest);
+    copyPackageTreeSync(resolvedSource, dest);
+    mappings.push({ source: resolvedSource, dest });
+    copyRuntimeDependenciesSync(resolvedSource, consumerNodeModules, mappings, visited);
+  }
+}
+
 try {
   const tarballs: Record<string, string> = {};
   for (const name of ["crypto", "age", "keepass", "x509"] as const) {
@@ -565,17 +709,31 @@ assert.deepEqual([...validateDer(der)], [...der]);
       dir: scratch,
       prefix: `${name}-consumer-`,
     });
-    const installArgs = [
-      "npm",
-      "install",
-      "--offline",
-      "--ignore-scripts",
-      "--no-save",
-      "--package-lock=false",
-      tarballs[name],
+    // 100% offline: extract the packed tarball(s) by hand and copy only the
+    // declared runtime dependencies from the repo's installed node_modules.
+    // (`npm install --offline` would need registry packuments in the npm
+    // cache, which a fresh `npm ci` runner does not populate.)
+    const consumerNodeModules = join(consumer, "node_modules");
+    ensureDirSync(consumerNodeModules);
+    const extractedNames = name === "keepass" ? [name, "crypto"] : [name];
+    const mappings: Array<{ source: string; dest: string }> = [
+      { source: join(root, "node_modules"), dest: consumerNodeModules },
     ];
-    if (name === "keepass") installArgs.push(tarballs.crypto);
-    run(installArgs, consumer);
+    const visited = new Set<string>();
+    for (const extractedName of extractedNames) {
+      const dest = join(consumerNodeModules, "@neotales", extractedName);
+      extractTarballSync(tarballs[extractedName], dest);
+      visited.add(dest);
+      mappings.push({ source: join(root, "npm", extractedName), dest });
+    }
+    for (const extractedName of extractedNames) {
+      copyRuntimeDependenciesSync(
+        join(root, "npm", extractedName),
+        consumerNodeModules,
+        mappings,
+        visited,
+      );
+    }
     writeTextFileSync(join(consumer, "package.json"), '{"private":true,"type":"module"}\n');
     writeTextFileSync(join(consumer, "consumer.mjs"), fixtures[name].runtime);
     writeTextFileSync(join(consumer, "consumer.ts"), fixtures[name].types);
@@ -644,15 +802,19 @@ if (decodePem("-----BEGIN PUBLIC DATA-----\\nMAMCAQE=\\n-----END PUBLIC DATA----
   ], control);
   const brokenTarball = JSON.parse(brokenPack.text())[0].filename as string;
   const brokenConsumer = mkdtempSync({ dir: control, prefix: "consumer-" });
-  run([
-    "npm",
-    "install",
-    "--offline",
-    "--ignore-scripts",
-    "--no-save",
-    "--package-lock=false",
-    join(brokenPacks, brokenTarball),
-  ], brokenConsumer);
+  // Same cache-free extraction as the positive consumers: the removed
+  // dependency is absent from the broken manifest, so the declared-deps
+  // recursion never copies it (and never touches the npm cache/registry).
+  const brokenNodeModules = join(brokenConsumer, "node_modules");
+  ensureDirSync(brokenNodeModules);
+  const brokenDest = join(brokenNodeModules, controlCandidate.name);
+  extractTarballSync(join(brokenPacks, brokenTarball), brokenDest);
+  copyRuntimeDependenciesSync(
+    brokenPackage,
+    brokenNodeModules,
+    [{ source: join(root, "node_modules"), dest: brokenNodeModules }],
+    new Set([brokenDest]),
+  );
   const missingDependency = runStatus([
     "node",
     "--input-type=module",
