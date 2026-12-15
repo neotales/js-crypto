@@ -24,8 +24,8 @@ establish trust. ML-KEM is a subject-key algorithm, not a certificate-signature
 algorithm; KEM presence alone does not make a TLS or Docker client compatible.
 No ML-KEM encapsulation or decapsulation is performed here.
 
-The pinned primitive is `@noble/post-quantum@0.7.1` (npm tarball integrity
-`sha512-+P9981IiAnVh+rmcubozzVwrEy3XsN/tMhTnvsjV9VDaYpOnNCqWqKo2FLWxbu92YHfjGIlE5XnW175UK+ln+Q==`).
+The pinned primitive is `@noble/post-quantum@0.8.0` (npm tarball integrity
+`sha512-9ce7fJde2iItyW7zUS4GH3d3xhOshmLs9+a7Lv1nKyNELuLs0ylq9+wT6ASuERGjac0wH0MqaNlMcCAJRDYAtw==`).
 It is pure JavaScript and supports major runtimes, but its security notes do
 not claim constant-time execution or an independent audit. Its ML-DSA
 implementation has been tested here against generated valid/invalid signatures

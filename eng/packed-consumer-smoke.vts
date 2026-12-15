@@ -570,6 +570,17 @@ function extractTarballSync(tarball: string, destDir: string): void {
  * nested in the consumer (`<dependent>/node_modules/<dep>`), otherwise the
  * hoisted copy at the consumer root is used. Scoped names (`@scope/pkg`)
  * keep their scope directory via ordinary path joins.
+ *
+ * Guard: packages outside `root/node_modules` (extracted `@neotales/*`
+ * workspace tarballs in scratch, the broken-control copy, or a legacy
+ * `root/npm/<name>` caller) resolve their top-level dependencies ONLY from
+ * `root/node_modules` — they never climb through a stray
+ * `npm/<pkg>/node_modules` left by earlier `test:types`/`test:deno` runs,
+ * which may lack the nested pins recorded in `package-lock.json` (e.g.
+ * `age-encryption`'s nested `@noble/post-quantum@0.5.4`; the hoisted
+ * `@noble/post-quantum` must never shadow it). Packages inside
+ * `root/node_modules/...` keep ordinary Node climbing from their own
+ * directory up to `root`, so nested pins stay nested in the consumer.
  */
 function copyRuntimeDependenciesSync(
   sourcePackageDir: string,
@@ -578,9 +589,12 @@ function copyRuntimeDependenciesSync(
   visited: Set<string>,
 ): void {
   const rootNodeModules = join(root, "node_modules");
+  const insideRootNodeModules =
+    sourcePackageDir === rootNodeModules ||
+    sourcePackageDir.startsWith(`${rootNodeModules}/`);
   for (const dependencyName of Object.keys(runtimeDependenciesAt(sourcePackageDir))) {
     let resolvedSource: string | undefined;
-    let cursor = sourcePackageDir;
+    let cursor = insideRootNodeModules ? sourcePackageDir : root;
     while (true) {
       const candidate = join(cursor, "node_modules", dependencyName);
       if (isDirectoryPath(candidate)) {
@@ -724,11 +738,20 @@ assert.deepEqual([...validateDer(der)], [...der]);
       const dest = join(consumerNodeModules, "@neotales", extractedName);
       extractTarballSync(tarballs[extractedName], dest);
       visited.add(dest);
-      mappings.push({ source: join(root, "npm", extractedName), dest });
+      mappings.push({ source: dest, dest });
     }
     for (const extractedName of extractedNames) {
+      // Resolve from the ACTUAL extracted tarball's `package.json` (dest),
+      // never `root/npm/<name>`: the resolver starts at `root` for these
+      // top-level workspace packages, so a stray `npm/<pkg>/node_modules`
+      // cannot shadow the nested pins under `root/node_modules`.
+      const extractedDest = join(
+        consumerNodeModules,
+        "@neotales",
+        extractedName,
+      );
       copyRuntimeDependenciesSync(
-        join(root, "npm", extractedName),
+        extractedDest,
         consumerNodeModules,
         mappings,
         visited,
@@ -810,7 +833,7 @@ if (decodePem("-----BEGIN PUBLIC DATA-----\\nMAMCAQE=\\n-----END PUBLIC DATA----
   const brokenDest = join(brokenNodeModules, controlCandidate.name);
   extractTarballSync(join(brokenPacks, brokenTarball), brokenDest);
   copyRuntimeDependenciesSync(
-    brokenPackage,
+    brokenDest,
     brokenNodeModules,
     [{ source: join(root, "node_modules"), dest: brokenNodeModules }],
     new Set([brokenDest]),

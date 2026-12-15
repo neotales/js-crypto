@@ -2,7 +2,7 @@ import {
   ml_dsa44,
   ml_dsa65,
   ml_dsa87,
-} from "npm:@noble/post-quantum@0.7.1/ml-dsa.js";
+} from "npm:@noble/post-quantum@0.8.0/ml-dsa.js";
 import {
   OpenSshCertificateError,
   parseOpenSshCertificate,

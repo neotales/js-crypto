@@ -4,13 +4,13 @@
     "npm:@noble/ciphers@2.5.0": "2.5.0",
     "npm:@noble/curves@2.5.0": "2.5.0",
     "npm:@noble/hashes@2.5.0": "2.5.0",
-    "npm:@noble/post-quantum@0.7.1": "0.7.1",
+    "npm:@noble/post-quantum@0.8.0": "0.8.0",
     "npm:@panva/hpke-noble@1.1.9": "1.1.9_hpke@1.1.10",
     "npm:@peculiar/asn1-schema@3.1.0": "3.1.0_asn1js@4.1.0",
     "npm:@peculiar/asn1-x509@3.1.0": "3.1.0_@peculiar+asn1-schema@3.1.0_asn1js@4.1.0",
     "npm:@peculiar/x509@3.1.0": "3.1.0_@peculiar+asn1-schema@3.1.0_asn1js@4.1.0",
     "npm:@scure/base@2.5.1": "2.5.1",
-    "npm:@types/node@22.20.8": "22.20.8",
+    "npm:@types/node@26.6.12": "26.6.12",
     "npm:age-encryption@0.3.1": "0.3.1",
     "npm:hpke@1.1.10": "1.1.10",
     "npm:playwright@1.66.0": "1.66.0",
@@ -64,6 +64,13 @@
         "@noble/ciphers@2.4.0",
         "@noble/curves@2.4.0",
         "@noble/hashes@2.4.0"
+      ]
+    },
+    "@noble/post-quantum@0.8.0": {
+      "integrity": "sha512-9ce7fJde2iItyW7zUS4GH3d3xhOshmLs9+a7Lv1nKyNELuLs0ylq9+wT6ASuERGjac0wH0MqaNlMcCAJRDYAtw==",
+      "dependencies": [
+        "@noble/curves@2.5.0",
+        "@noble/hashes@2.5.0"
       ]
     },
     "@panva/hpke-noble@1.1.9_hpke@1.1.10": {
@@ -191,8 +198,8 @@
     "@scure/base@2.5.1": {
       "integrity": "sha512-pi38Cjk4fPUzffos11L3gf7w5WQMcY1PUG96T7FNb7OOdUxpvJaKg/SCSU/O8xaDqoJdcfDj1w3bz75wYW6fqQ=="
     },
-    "@types/node@22.20.8": {
-      "integrity": "sha512-HIbu2jGjtyPQptTmB/D/rtGXwdz5ZRxQ9AkMJCT/t7jNNg/+91X+pOBGV9/PC1Qt78QXrnptUfkssoDQyWgsAA==",
+    "@types/node@26.6.12": {
+      "integrity": "sha512-h66s0eBOU3ft10iH445vz5xkINr7pxStqYUwrKDsTPlSFX8cpr95NvPL7//EXRZSWHAS5lhQMp+sRWO5a3teXg==",
       "dependencies": [
         "undici-types"
       ]
@@ -365,8 +372,8 @@
       ],
       "bin": true
     },
-    "undici-types@6.21.0": {
-      "integrity": "sha512-iwDZqg0QAGrg9Rav5H4n0M64c3mkR59cJ6wQp+7C4nI0gsmExaedaYLNO44eT4AtBBwjbTiGPMlt2Md0T9H9JQ=="
+    "undici-types@8.9.0": {
+      "integrity": "sha512-KTDyRTYX8sWmKXAikPHHSyc63CRPETMctyjKFupcC6OBLXT3xsN0e9aF7m+mIXutFWpUXuedtowG7iLOzp0kQg=="
     }
   },
   "workspace": {
@@ -375,13 +382,13 @@
         "npm:@noble/ciphers@2.5.0",
         "npm:@noble/curves@2.5.0",
         "npm:@noble/hashes@2.5.0",
-        "npm:@noble/post-quantum@0.7.1",
+        "npm:@noble/post-quantum@0.8.0",
         "npm:@panva/hpke-noble@1.1.9",
         "npm:@peculiar/asn1-schema@3.1.0",
         "npm:@peculiar/asn1-x509@3.1.0",
         "npm:@peculiar/x509@3.1.0",
         "npm:@scure/base@2.5.1",
-        "npm:@types/node@22.20.8",
+        "npm:@types/node@26.6.12",
         "npm:age-encryption@0.3.1",
         "npm:hpke@1.1.10",
         "npm:playwright@1.66.0",
@@ -409,7 +416,7 @@
       },
       "jsr/x509": {
         "dependencies": [
-          "npm:@noble/post-quantum@0.7.1",
+          "npm:@noble/post-quantum@0.8.0",
           "npm:@peculiar/asn1-schema@3.1.0",
           "npm:@peculiar/asn1-x509@3.1.0",
           "npm:@peculiar/x509@3.1.0",
@@ -447,7 +454,7 @@
       "npm/x509": {
         "packageJson": {
           "dependencies": [
-            "npm:@noble/post-quantum@0.7.1",
+            "npm:@noble/post-quantum@0.8.0",
             "npm:@peculiar/asn1-schema@3.1.0",
             "npm:@peculiar/asn1-x509@3.1.0",
             "npm:@peculiar/x509@3.1.0",

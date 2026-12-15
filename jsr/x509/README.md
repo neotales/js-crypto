@@ -162,7 +162,7 @@ Supported certificate subject/CA families mirror the Rust verifier's public SSH
 set: Ed25519, RSA, ECDSA P-256/P-384/P-521, ML-DSA-44/65/87, ML-DSA-44+Ed25519,
 and ML-DSA-87+P-384. RSA signatures must use `rsa-sha2-256` or `rsa-sha2-512`.
 Hybrid signatures require both component signatures; neither component can be
-used as a fallback. ML-DSA uses the pinned `@noble/post-quantum` 0.7.1
+used as a fallback. ML-DSA uses the pinned `@noble/post-quantum` 0.8.0
 implementation; Ed25519, RSA, and ECDSA use Web Crypto. Runtime Web Crypto
 support can vary. DSA, security-key, and other composite algorithms fail with
 `UNSUPPORTED_ALGORITHM`.
