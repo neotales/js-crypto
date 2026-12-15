@@ -4,7 +4,7 @@ Publishing runs from `.github/workflows/release.yml`, driven by a bare
 annotated SemVer tag. Authentication is short-lived OIDC trusted publishing:
 there is no long-lived npm or JSR token in this repository, in `vael.jsonc`,
 or in GitHub secrets. See `CHANGELOG.md` for what changed in each release and
-`atlas/projects/js-lib/reports/release-readiness-spec.md` §3 for the spec.
+`RELEASE.md` for the spec.
 
 ## The version rule
 
@@ -205,4 +205,4 @@ workflow (`workflow_call`): npm validates the calling workflow filename
 | `preflight`: registry/network error (fail closed) | Malformed or 5xx response. Nothing published; retry when the registry answers cleanly. |
 | Publish job: OIDC token exchange fails | Trusted publisher mismatch: wrong repo, wrong workflow filename (must be `release.yml`), or environment mismatch (`production`). Fix npm settings; mind the 2-day expiry. |
 | Publish job: version already uploaded | Prior partial run succeeded for that package. Re-run the same tag — preflight turns it into a skip — unless npm integrity differs, in which case bump. |
-| `vjs check` / `actionlint` fails in CI but passed locally | Toolchain drift. CI pins VaelJS `v0.0.0-alpha.16`, Bun, Node, and Deno; reproduce with `vjs tasks` at those pins. |
+| `vjs check` / `actionlint` fails in CI but passed locally | Toolchain drift. CI pins VaelJS `v0.0.0-alpha.18`, Bun, Node, and Deno; reproduce with `vjs tasks` at those pins. |

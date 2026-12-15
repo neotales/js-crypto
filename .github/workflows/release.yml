@@ -50,7 +50,7 @@ jobs:
           set -euo pipefail
           test "${GITHUB_REF_TYPE:-}" = "tag"
           test "${GITHUB_REF:-}" = "refs/tags/${GITHUB_REF_NAME}"
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 26.15.0
           cache: npm
@@ -65,7 +65,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          version=v0.0.0-alpha.16
+          version=v0.0.0-alpha.18
           case "$(uname -s)-$(uname -m)" in
             Linux-x86_64) platform=linux-amd64 ;;
             Darwin-arm64) platform=macos-arm64 ;;
@@ -89,7 +89,7 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
-          $version = "v0.0.0-alpha.16"
+          $version = "v0.0.0-alpha.18"
           $archive = "vjs-$version-windows-amd64.zip"
           $base = "https://github.com/neotales/vaeljs/releases/download/$version"
           Invoke-WebRequest -Uri "$base/$archive" -OutFile "$env:RUNNER_TEMP\$archive"
@@ -121,6 +121,7 @@ jobs:
           set -euo pipefail
           vjs check:packages
           vjs check:pins
+          vjs check:jsdoc
           vjs test eng/release-preflight.test.vts
           vjs test:types
           vjs test:deno
@@ -142,7 +143,7 @@ jobs:
           ref: ${{ github.ref }}
           fetch-depth: 0
           persist-credentials: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 26.15.0
           cache: npm
@@ -153,7 +154,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          version=v0.0.0-alpha.16
+          version=v0.0.0-alpha.18
           archive="vjs-${version}-linux-amd64.tar.gz"
           base="https://github.com/neotales/vaeljs/releases/download/${version}"
           curl --fail --location --silent --show-error "${base}/${archive}" -o "$RUNNER_TEMP/${archive}"
@@ -224,7 +225,7 @@ jobs:
           ref: ${{ github.ref }}
           fetch-depth: 0
           persist-credentials: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 26.15.0
           cache: npm
@@ -235,7 +236,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          version=v0.0.0-alpha.16
+          version=v0.0.0-alpha.18
           archive="vjs-${version}-linux-amd64.tar.gz"
           base="https://github.com/neotales/vaeljs/releases/download/${version}"
           curl --fail --location --silent --show-error "${base}/${archive}" -o "$RUNNER_TEMP/${archive}"

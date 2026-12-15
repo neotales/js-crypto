@@ -35,7 +35,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 26.15.0
       - uses: denoland/setup-deno@22d081ff2d3a40755e97629de92e3bcbfa7cf2ed # v2.0.5
@@ -48,7 +48,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          version=v0.0.0-alpha.16
+          version=v0.0.0-alpha.18
           archive="vjs-${version}-linux-amd64.tar.gz"
           base="https://github.com/neotales/vaeljs/releases/download/${version}"
           curl --fail --location --silent --show-error "${base}/${archive}" -o "$RUNNER_TEMP/${archive}"
@@ -61,7 +61,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          version=v0.0.0-alpha.16
+          version=v0.0.0-alpha.18
           archive="vjs-lite-${version}-linux-amd64.tar.gz"
           base="https://github.com/neotales/vaeljs/releases/download/${version}"
           curl --fail --location --silent --show-error "${base}/${archive}" -o "$RUNNER_TEMP/${archive}"
@@ -86,7 +86,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 26.15.0
           cache: npm
@@ -97,7 +97,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          version=v0.0.0-alpha.16
+          version=v0.0.0-alpha.18
           archive="vjs-${version}-linux-amd64.tar.gz"
           base="https://github.com/neotales/vaeljs/releases/download/${version}"
           curl --fail --location --silent --show-error "${base}/${archive}" -o "$RUNNER_TEMP/${archive}"
@@ -117,6 +117,7 @@ jobs:
         run: |
           vjs check:packages
           vjs check:pins
+          vjs check:jsdoc
           vjs test eng/scripts/check-action-pins.test.vts
           vjs test eng/release-preflight.test.vts
       - name: Check and test Deno sources

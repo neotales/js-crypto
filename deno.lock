@@ -13,7 +13,7 @@
     "npm:@types/node@22.20.8": "22.20.8",
     "npm:age-encryption@0.3.1": "0.3.1",
     "npm:hpke@1.1.10": "1.1.10",
-    "npm:playwright@1.65.0": "1.65.0",
+    "npm:playwright@1.66.0": "1.66.0",
     "npm:reflect-metadata@0.2.2": "0.2.2",
     "npm:typescript@6.0.3": "6.0.3"
   },
@@ -216,12 +216,12 @@
     "hpke@1.1.10": {
       "integrity": "sha512-7jncBw+ZrgPtUt9CTe70sghBMggZQ1EwcIY32pwBuvRG7FMmBwmFzRUEfDEAOHnCVMafLKnW0D383USoTo5ukA=="
     },
-    "playwright-core@1.65.0": {
-      "integrity": "sha512-vNSKgH6YqtN7cdT/L334zo0a+YwkrpicyrHJlWWPIm/Q+Nn2SWInil01oT0mbu96U4GgoRtCYQD9CzJQgju+lA==",
+    "playwright-core@1.66.0": {
+      "integrity": "sha512-VjAtmvoI0E5oNYeas7l4sVNybr2Q0fW67YLQGdXQgYvG4YV2DivtSDRaKnVuJuRYhqE6lBs/Mbq7B0FELupSjA==",
       "bin": true
     },
-    "playwright@1.65.0": {
-      "integrity": "sha512-F3AMWcR44qMBt4kq+6Kb6mX7bjGXshktKFOPULd7reED6ZJWevjbNRqysP7q+AATE9kdPEZBibex1BYsvpVoeA==",
+    "playwright@1.66.0": {
+      "integrity": "sha512-GG19jftmeefQi14e+ovv4xQP+ZSZubqV7ZMcszvP27vE9Ke2SX/RlwmToHvq+IWCTZnidHuEWgdG3j8tqgwTfg==",
       "dependencies": [
         "playwright-core"
       ],
@@ -262,7 +262,7 @@
         "npm:@types/node@22.20.8",
         "npm:age-encryption@0.3.1",
         "npm:hpke@1.1.10",
-        "npm:playwright@1.65.0",
+        "npm:playwright@1.66.0",
         "npm:reflect-metadata@0.2.2",
         "npm:typescript@6.0.3"
       ]

@@ -15,7 +15,7 @@ future work.
 
 ## Tooling
 
-Use VaelJS (`vjs`, pinned `v0.0.0-alpha.16`) for repo scripts, tasks, and
+Use VaelJS (`vjs`, pinned `v0.0.0-alpha.18`) for repo scripts, tasks, and
 validation. `vael.jsonc` is the task map:
 
 ```sh

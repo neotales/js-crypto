@@ -15,8 +15,7 @@ import {
 import { current } from "vael:os/proc";
 import { dirname, join, resolve } from "vael:path";
 
-// Release preflight / publish for @neotales/js-crypto (see
-// atlas/projects/js-lib/reports/release-readiness-spec.md §3.1-3.2).
+// Release preflight / publish for @neotales/js-crypto (see RELEASE.md).
 //
 // Modes:
 //   --check-ref     strict bare-SemVer tag + annotated-tag/ref/SHA guards only

@@ -41,7 +41,7 @@ lookup.
 
 ## Develop and test
 
-Requirements: VaelJS (`vjs` `v0.0.0-alpha.16`), Deno, Node.js (`>= 22`), npm,
+Requirements: VaelJS (`vjs` `v0.0.0-alpha.18`), Deno, Node.js (`>= 22`), npm,
 and Bun. From the repository root:
 
 ```sh
@@ -61,7 +61,7 @@ generated `npm/*/mod.js` or `mod.d.ts`.
 
 Runtime compatibility smoke-test lanes, supported scopes, and selection
 commands are documented in [docs/runtime-testing.md](docs/runtime-testing.md).
-VaelJS and VaelJS Lite `v0.0.0-alpha.16` passed all 16 package/profile lanes;
+VaelJS and VaelJS Lite `v0.0.0-alpha.18` passed all 16 package/profile lanes;
 QuickJS and workerd passed 4/4, and Bun/Node/Deno run the full suites. These
 are measured smoke-test results, not blanket runtime support claims.
 ClearScript support was retired because upcoming VaelJS .NET support replaces
